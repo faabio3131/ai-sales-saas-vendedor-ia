@@ -12,9 +12,10 @@ import {EvolutionV2Client,GoogleEvolutionVault,evolutionInstance,evolutionTokenE
  type EvolutionVault} from './evolutionClient';
 import {stageEvolutionAttendance} from './evolutionAttendanceStore';
 import {attendanceHash} from './evolutionAttendance';
+import {FirestoreEvolutionProvisioning,provisionPhone,type ProvisioningRequests,type ProvisionView} from './evolutionProvisioning';
 
 export type EvolutionStatus='DISABLED'|'NOT_PROVISIONED'|'DISCONNECTED'|'PAIRING'|'CONNECTED'|'UNKNOWN';
-export type EvolutionOverview={status:EvolutionStatus;connected:boolean;qrCode?:string;expiresInSeconds?:number;commercialEnabled:false;reconciliationRequired?:boolean};
+export type EvolutionOverview={status:EvolutionStatus;connected:boolean;qrCode?:string;expiresInSeconds?:number;commercialEnabled:false;reconciliationRequired?:boolean;selfService?:ProvisionView};
 type Scope={tenantId:string;unitId:string};
 type Binding=Scope&{instanceName:string;status:EvolutionStatus;leaseId:string;leaseUntil:number;updatedAt:string;ownerPhone?:string;reconciliationRequired?:boolean;outboundLeaseId?:string;outboundLeaseUntil?:number};
 export interface EvolutionStore{
@@ -139,6 +140,7 @@ type Dependencies={
  authorizeUnit:(s:Scope,requirePlan:boolean)=>Promise<void>;
  metaActive:(s:Scope)=>Promise<boolean>;pairingEnabled:()=>boolean;inboundEnabled:()=>boolean;
  callback:(s:Scope)=>string;
+ provisioning?:ProvisioningRequests;
 };
 function overview(status:EvolutionStatus,pause=false):EvolutionOverview{return {status,connected:status==='CONNECTED',commercialEnabled:false,...(pause?{reconciliationRequired:true}:{})};}
 export class EvolutionPairingService{
@@ -150,6 +152,12 @@ export class EvolutionPairingService{
   return s;
  }
  private async credential(s:Scope){return this.deps.vault.load(s.tenantId,s.unitId);}
+ private provisioningOverview(state:ProvisionView):EvolutionOverview{return {...overview('NOT_PROVISIONED'),selfService:state};}
+ private async provisioningState(s:Scope):Promise<ProvisionView|null>{
+  if(!this.deps.provisioning)return null;
+  const state=await this.deps.provisioning.status(s);if(state)return state;
+  return await this.deps.store.get(s)?null:'REQUIRED';
+ }
  private async releaseAfterFailure(s:Scope,lease:string){
   // A settlement failure must never erase the original provider failure or unlock Meta.
   try{await this.deps.store.finish(s,lease);}catch{/* expired/failed lease remains conservative */}
@@ -157,7 +165,9 @@ export class EvolutionPairingService{
  async status(ctx:TenantContext|undefined,u:string):Promise<EvolutionOverview>{
   const s=await this.scope(ctx,u,false);
   if(!this.deps.pairingEnabled())return overview('DISABLED');
-  const c=await this.credential(s);if(!c)return overview('NOT_PROVISIONED');
+  const provision=await this.provisioningState(s);
+  if(provision&&provision!=='READY')return this.provisioningOverview(provision);
+  const c=await this.credential(s);if(!c){if(provision==='READY')throw channelError('EVOLUTION_VAULT_UNAVAILABLE','PROVIDER');return overview('NOT_PROVISIONED');}
   const binding=await this.deps.store.get(s);
   const pause=evolutionReconciliationPending(binding?.reconciliationRequired);
   if(binding&&binding.leaseUntil>Date.now())return overview('PAIRING',pause);
@@ -168,13 +178,20 @@ export class EvolutionPairingService{
    await this.deps.client.verifyWebhook(c,this.deps.callback(s));
    return overview('CONNECTED',pause);
   }
-  return overview(state==='connecting'?'PAIRING':binding&&binding.status!=='DISCONNECTED'?'UNKNOWN':'DISCONNECTED',pause);
+  return {...overview(state==='connecting'?'PAIRING':binding&&binding.status!=='DISCONNECTED'?'UNKNOWN':'DISCONNECTED',pause),...(provision==='READY'?{selfService:provision}:{})};
  }
- async connect(ctx:TenantContext|undefined,u:string):Promise<EvolutionOverview>{
+ async connect(ctx:TenantContext|undefined,u:string,phone?:unknown):Promise<EvolutionOverview>{
   const s=await this.scope(ctx,u);
   if(!this.deps.pairingEnabled())return overview('DISABLED');
   if(await this.deps.metaActive(s))throw channelError('EVOLUTION_META_ACTIVE_CONFLICT','CONFLICT');
-  const c=await this.credential(s);if(!c)return overview('NOT_PROVISIONED');
+  const provision=await this.provisioningState(s);
+  if(provision==='REQUIRED'){
+   if(phone===undefined)return this.provisioningOverview('REQUIRED');
+   return this.provisioningOverview(await this.deps.provisioning!.request(s,ctx!.userId!,provisionPhone(phone)));
+  }
+  if(provision&&provision!=='READY')return this.provisioningOverview(provision);
+  const c=await this.credential(s);if(!c){if(provision==='READY')throw channelError('EVOLUTION_VAULT_UNAVAILABLE','PROVIDER');return overview('NOT_PROVISIONED');}
+  if(phone!==undefined&&provisionPhone(phone)!==c.expectedOwnerPhone)throw channelError('EVOLUTION_PROVISION_PHONE_CONFLICT','CONFLICT');
   const lease=randomUUID();const pause=await this.deps.store.acquire(s,lease,true,'connect');
   try{
    await this.deps.client.configureWebhook(c,this.deps.callback(s));
@@ -192,6 +209,7 @@ export class EvolutionPairingService{
   const s=await this.scope(ctx,u);
   if(!this.deps.pairingEnabled())return overview('DISABLED');
   if(await this.deps.metaActive(s))throw channelError('EVOLUTION_META_ACTIVE_CONFLICT','CONFLICT');
+  const provision=await this.provisioningState(s);if(provision&&provision!=='READY')return this.provisioningOverview(provision);
   const c=await this.credential(s);if(!c)return overview('NOT_PROVISIONED');
   const lease=randomUUID();const pause=await this.deps.store.acquire(s,lease,true,'confirm');
   try{
@@ -210,6 +228,7 @@ export class EvolutionPairingService{
  async disconnect(ctx:TenantContext|undefined,u:string):Promise<EvolutionOverview>{
   const s=await this.scope(ctx,u,false);
   if(!this.deps.pairingEnabled())return overview('DISABLED');
+  const provision=await this.provisioningState(s);if(provision&&provision!=='READY')return this.provisioningOverview(provision);
   const c=await this.credential(s);if(!c)return overview('NOT_PROVISIONED');
   const lease=randomUUID();await this.deps.store.acquire(s,lease,false,'logout');
   try{
@@ -256,6 +275,7 @@ function service(){
  const meta=new FirestoreWhatsAppConnectionStore();
  return new EvolutionPairingService({
   store:new FirestoreEvolutionStore(),vault:new GoogleEvolutionVault(),
+  ...(process.env.EVOLUTION_SELF_SERVICE_ENABLED==='true'?{provisioning:new FirestoreEvolutionProvisioning()}:{}),
   client:new EvolutionV2Client(process.env.EVOLUTION_API_ORIGIN??''),
   async authorizeUnit(s,requirePlan){
    const p=await profiles.effective(s.tenantId,s.unitId,new Date().toISOString());
@@ -275,7 +295,7 @@ function service(){
 export function createEvolutionRouter(s=service()):Router{
  const r=Router();r.use((_req,res,next)=>{res.set('Cache-Control','no-store');next();});
  r.get('/units/:unitId',async(req,res,next)=>{try{res.json({ok:true,data:await s.status(req.tenantContext,req.params.unitId)});}catch(e){next(e);}});
- r.post('/units/:unitId/connect',async(req,res,next)=>{try{res.json({ok:true,data:await s.connect(req.tenantContext,req.params.unitId)});}catch(e){next(e);}});
+ r.post('/units/:unitId/connect',async(req,res,next)=>{try{res.json({ok:true,data:await s.connect(req.tenantContext,req.params.unitId,req.body?.expectedOwnerPhone)});}catch(e){next(e);}});
  r.post('/units/:unitId/confirm',async(req,res,next)=>{try{res.json({ok:true,data:await s.confirm(req.tenantContext,req.params.unitId)});}catch(e){next(e);}});
  r.post('/units/:unitId/disconnect',async(req,res,next)=>{try{res.json({ok:true,data:await s.disconnect(req.tenantContext,req.params.unitId)});}catch(e){next(e);}});
  return r;

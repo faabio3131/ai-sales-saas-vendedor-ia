@@ -35,7 +35,7 @@ export function parseActivityRows(kind:ActivityKind,data:unknown,customers:unkno
  return rows.sort((x,y)=>Date.parse(y.date)-Date.parse(x.date)||x.id.localeCompare(y.id));
 }
 export function parseActivityMessages(data:unknown,tenantId:string,conversation:Pick<ActivityRow,'id'|'customerId'>):ActivityMessage[]{
- return scopedList<Row>(data,tenantId).map(row=>{
+ return scopedList<Row>(data,tenantId).map<ActivityMessage>(row=>{
   if(row.conversationId!==conversation.id||row.customerId!==conversation.customerId)throw Error('CRM_SCOPE_INVALID');
   const direction=row.direction;
   if(direction!=='INBOUND'&&direction!=='OUTBOUND')return invalid();
