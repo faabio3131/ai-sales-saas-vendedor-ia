@@ -6,6 +6,7 @@ import { FinancialPanel } from './FinancialPanel';
 import {CapabilityManager} from './CapabilityManager';
 import { PilotOnboardingPanel } from './PilotOnboardingPanel';
 import {ProviderConnectionPanel} from './ProviderConnectionPanel';
+import {CommercialCrmPanel} from './CommercialCrmPanel';
 
 interface AttentionItem {
   kind: string;
@@ -162,7 +163,7 @@ export function ProductWorkspaceView() {
         <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <div className="mb-2 inline-flex items-center gap-2 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-3 py-1 text-xs font-semibold text-emerald-300">
-              <Bot className="h-3.5 w-3.5" /> Vendedor IA ativo
+              <Bot className="h-3.5 w-3.5" /> Ambiente comercial
             </div>
             <h1 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">Seu comercial, em um só lugar.</h1>
             <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-400">Acompanhe leads, oportunidades, follow-ups e recuperação de vendas com isolamento seguro por empresa.</p>
@@ -214,7 +215,8 @@ export function ProductWorkspaceView() {
           <article key={label} className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
             <Icon className="mb-3 h-5 w-5 text-emerald-400" />
             <div className="text-xl font-bold text-white">{value}</div>
-            <div className="mt-1 text-xs text-slate-500">{label}</div>
+            <div className="mt-1 text-sm text-slate-300">{label}</div>
+            {(role==='OWNER'||role==='ADMIN')&&['Leads','Oportunidades','Pipeline'].includes(label)&&<a href="#crm" className="mt-2 inline-block text-sm text-emerald-300 underline">Abrir CRM</a>}
           </article>
         ))}
       </section>
@@ -228,7 +230,7 @@ export function ProductWorkspaceView() {
             </div>
             <Target className="h-5 w-5 text-emerald-400" />
           </div>
-          {!dashboard?.attention.length && !loading && <p className="rounded-xl border border-slate-800 bg-slate-950/50 p-4 text-sm text-slate-400">Nenhuma ação pendente neste momento.</p>}
+          {dashboard && !dashboard.attention.length && !loading && <p className="rounded-xl border border-slate-800 bg-slate-950/50 p-4 text-sm text-slate-400">Nenhuma ação pendente neste momento.</p>}
           <div className="space-y-2">
             {dashboard?.attention.slice(0, 8).map((item) => (
               <div key={`${item.kind}-${item.entityId}`} className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
@@ -249,6 +251,7 @@ export function ProductWorkspaceView() {
         </article>
       </section>
       </div>
+      {page === 'crm' && (selectedMembership.role === 'OWNER' || selectedMembership.role === 'ADMIN') && <CommercialCrmPanel key={'crm-'+tenantId+'-'+role} tenantId={tenantId} role={role}/>}
       {(selectedMembership.role === 'OWNER' || selectedMembership.role === 'ADMIN') && (
         <div hidden={page !== 'financeiro'}>
           <FinancialPanel key={tenantId} tenantId={tenantId} role={selectedMembership.role} />

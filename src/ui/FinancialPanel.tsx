@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {BarChart3,LockKeyhole,CalendarDays,RefreshCw,Send,Wallet} from 'lucide-react';
+import {financeFailureMessage} from './commercialWorkspaceApi';
 type Period='day'|'week'|'month';
 interface FinanceData {
  tenantId:string;unitId:string;generatedAt:string;
@@ -44,19 +45,24 @@ export function FinancialPanel({tenantId,role}:{tenantId:string;role:string}){
   setQueryPending(false);
   if(!admin||!validUnit(unitId))return;
   const ctrl=new AbortController();
-  setSnapshot(null);setAnswer(null);setError(null);setPending(true);
+  setSnapshot(null);setPrefs(null);setAnswer(null);setError(null);setPending(true);
   Promise.all([
    api(tenantId,unitId,'/snapshot?period='+period,{signal:ctrl.signal}),
    api(tenantId,unitId,'/settings',{signal:ctrl.signal}),
   ]).then(async([report,settings])=>{
-   if(!report.ok||!settings.ok)throw new Error('Dados financeiros indisponíveis ou acesso não autorizado.');
-   const rp=await report.json() as {ok:boolean;data:FinanceData};
-   const sp=await settings.json() as {ok:boolean;data:FinancePrefs};
-   if(!rp.ok||!sp.ok)throw new Error('Relatório não certificado pelo servidor.');
+   const rp=await report.json() as {ok:boolean;data:FinanceData;error?:{code?:string}};
+   const sp=await settings.json() as {ok:boolean;data:FinancePrefs;error?:{code?:string}};
+   if(!report.ok||!rp.ok)throw new Error(financeFailureMessage(rp.error?.code));
+   if(!settings.ok||!sp.ok)throw new Error(financeFailureMessage(sp.error?.code));
+   if(rp.data.tenantId!==tenantId||rp.data.unitId!==unitId)throw new Error(financeFailureMessage('FINANCE_SCOPE_VIOLATION'));
    if(ctrl.signal.aborted)return;
    setSnapshot(rp.data);setPrefs(sp.data);
-  }).catch(()=>{
-   if(!ctrl.signal.aborted)setError('Não foi possível obter dados financeiros verificados para esta unidade.');
+  }).catch((e:unknown)=>{
+   if(!ctrl.signal.aborted){
+    const safeCodes=['CAPABILITY_EXECUTION_NOT_AUTHORIZED','FINANCE_BUSINESS_PROFILE_REQUIRED','FINANCE_SOURCE_LIMIT_EXCEEDED','FINANCE_SCOPE_VIOLATION','TENANT_ACCESS_DENIED'];
+    const safeMessages=safeCodes.map(financeFailureMessage);
+    setError(e instanceof Error&&safeMessages.includes(e.message)?e.message:financeFailureMessage(undefined));
+   }
   }).finally(()=>{if(!ctrl.signal.aborted)setPending(false);});
   return ()=>ctrl.abort();
  },[admin,tenantId,unitId,period]);
