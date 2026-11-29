@@ -5,7 +5,7 @@ import type {OrderPayment} from '../orderPayments/model';
 import type {UnitFulfillmentSettings} from '../fulfillment/model';
 import type {Customer} from '../customers/model';
 import type {Conversation,Message} from '../conversations/model';
-import {commercialRequest,scopedList,scopedRecord,commercialError} from './commercialWorkspaceApi';
+import {commercialRequest,scopedList,commercialError} from './commercialWorkspaceApi';
 
 const BOX='rounded-xl border border-slate-700 bg-slate-950/50 p-4 space-y-3';
 const FIELD='block w-full rounded-lg border border-slate-600 bg-slate-950 px-3 py-2 text-sm text-white';
@@ -70,7 +70,13 @@ function CatalogEditor({latest,save,busy}:{latest:UnitCatalogRevision|null;save:
   setProblem('');
   if(!items.some(x=>x.active)){setProblem('Ative pelo menos um produto revisado.');return;}
   if(items.some(x=>!x.name.trim()||x.active&&x.kind!=='PIZZA'&&(!Number.isSafeInteger(x.priceMinor)||Number(x.priceMinor)<=0))){setProblem('Informe todos os nomes e preços positivos dos itens ativos.');return;}
-  if(items.some(x=>x.active&&x.kind==='PIZZA'&&(!x.pizza?.sizes.some(s=>s.active)||!x.pizza.flavors.some(f=>f.active)||x.pizza.flavors.filter(f=>f.active).some(f=>x.pizza!.sizes.filter(s=>s.active).some(s=>!Number.isSafeInteger(f.pricesBySize[s.id])||f.pricesBySize[s.id]<=0)))){setProblem('Revise tamanhos, sabores e todos os preços ativos das pizzas.');return;}
+  const invalidPizza=items.some(x=>{
+   if(!x.active||x.kind!=='PIZZA')return false;
+   const p=x.pizza;if(!p)return true;
+   const sizes=p.sizes.filter(s=>s.active),flavors=p.flavors.filter(f=>f.active);
+   return !sizes.length||!flavors.length||flavors.some(f=>sizes.some(s=>!Number.isSafeInteger(f.pricesBySize[s.id])||f.pricesBySize[s.id]<=0));
+  });
+  if(invalidPizza){setProblem('Revise tamanhos, sabores e todos os preços ativos das pizzas.');return;}
   const now=new Date().toISOString();
   if(latest&&latest.effectiveFrom>=now){setProblem('Existe revisão futura; reconcilie-a antes de publicar.');return;}
   if(expires&&(!Number.isFinite(Date.parse(expires))||new Date(expires).toISOString()<=now)){setProblem('A validade deve ser futura ou vazia, mediante decisão explícita.');return;}
@@ -131,7 +137,7 @@ export function deliveryFor(address:string,settings:UnitFulfillmentSettings|null
 function OrderDetail({order,conversation,role,tenantId,unitId,request,onChanged}:{order:Order;conversation:Conversation|undefined;role:string;tenantId:string;unitId:string;request:Requester;onChanged:()=>void}){
  const base='/api/orders/units/'+encodeURIComponent(unitId)+'/'+encodeURIComponent(order.id);
  const pay='/api/order-payments/units/'+encodeURIComponent(unitId)+'/orders/'+encodeURIComponent(order.id);
- const [payment,setPayment]=useState<OrderPayment|null>(null),[known,setKnown]=useState(false),[proof,setProof]=useState(''),[method,setMethod]=useState<'CASH_ON_DELIVERY'|'CARD_ON_DELIVERY'>('CASH_ON_DELIVERY'),[receipt,setReceipt]=useState(''),[received,setReceived]=useState(order.totalMinor),[busy,setBusy]=useState(false),[note,setNote]=useState(''),[error,setError]=useState('');
+ const [payment,setPayment]=useState<OrderPayment|null>(null),[known,setKnown]=useState(false),[proof,setProof]=useState(''),[method,setMethod]=useState<'CASH_ON_DELIVERY'|'CARD_ON_DELIVERY'>('CASH_ON_DELIVERY'),[receipt,setReceipt]=useState(''),[received,setReceived]=useState(0),[busy,setBusy]=useState(false),[note,setNote]=useState(''),[error,setError]=useState('');
  const [cancelReason,setCancelReason]=useState('');
  const mount=useRef(true);
  useEffect(()=>{mount.current=true;return()=>{mount.current=false;};},[]);
@@ -148,7 +154,7 @@ function OrderDetail({order,conversation,role,tenantId,unitId,request,onChanged}
   setNote(found?'Mensagem localizada. O servidor ainda verificará sua origem autenticada ao confirmar.':'Nenhuma confirmação exata desta revisão foi localizada. Não confirme por conta própria.');
  }
  async function mutate(path:string,body?:unknown){await request(path,'POST',body);await readPayment();onChanged();setNote('Operação registrada; estado atualizado pelo servidor.');}
- const summary=order.lines.map(l=>l.quantity+' × '+l.name+(l.size?' ('+l.size.name+')':'')+(l.flavors?.length?' — '+l.flavors.map(f=>f.name).join(' / '):'')+(l.variant?' — '+l.variant.name:'')+(l.border?' — borda '+l.border.name:'')+(l.addons?.length?' — '+l.addons.map(a=>a.name).join(', '):'')+': '+money(l.totalMinor)).join('\n')+'\n'+(order.fulfillment.kind==='DELIVERY'?'Entrega: '+order.fulfillment.address+' · '+money(order.deliveryFeeMinor):'Retirada no estabelecimento')+'\nTotal: '+money(order.totalMinor)+'\nPara confirmar, responda exatamente:\n'+exactOrderMessage(order);
+ const summary=order.lines.map(l=>l.quantity+' × '+l.name+(l.size?' ('+l.size.name+')':'')+(l.flavors?.length?' — '+l.flavors.map(f=>f.name).join(' / '):'')+(l.variant?' — '+l.variant.name:'')+(l.border?' — borda '+l.border.name:'')+(l.addons?.length?' — '+l.addons.map(a=>a.name).join(', '):'')+': '+money(l.totalMinor)).join('\n')+'\n'+(order.fulfillment.kind==='DELIVERY'?'Entrega: '+order.fulfillment.address+' · '+money(order.deliveryFeeMinor):'Retirada no estabelecimento')+(order.discountMinor>0?'\nDesconto aplicado: '+money(order.discountMinor):'')+'\nTotal: '+money(order.totalMinor)+(order.status==='DRAFT'?'\nPara confirmar, responda exatamente:\n'+exactOrderMessage(order):'');
  return <article className={BOX}><h3 className="text-lg font-semibold text-white">Pedido nº {order.orderNumber} — {orderLabels[order.status]}</h3>
   <p className="text-sm text-slate-300">Cozinha: {productionLabels[order.productionState]} · Revisão {order.version}</p>
   <pre className="whitespace-pre-wrap break-words rounded-lg bg-slate-900 p-3 text-sm text-white">{summary}</pre>
@@ -174,7 +180,10 @@ function OrderDetail({order,conversation,role,tenantId,unitId,request,onChanged}
  </article>;
 }
 interface Data {catalog:UnitCatalogRevision|null;latest:UnitCatalogRevision|null;orders:Order[];customers:Customer[];conversations:Conversation[];settings:UnitFulfillmentSettings|null;}
-export function FoodOperationsPanel({tenantId,unitId,role}:{tenantId:string;unitId:string;role:string}){
+export function FoodOperationsPanel(props:{tenantId:string;unitId:string;role:string}){
+ return <ScopedFoodOperations key={JSON.stringify([props.tenantId,props.unitId,props.role])} {...props}/>;
+}
+function ScopedFoodOperations({tenantId,unitId,role}:{tenantId:string;unitId:string;role:string}){
  const admin=ADMIN.includes(role),allowed=OPERATORS.includes(role);
  const root='/units/'+encodeURIComponent(unitId);
  const [data,setData]=useState<Data|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[note,setNote]=useState(''),[customerId,setCustomerId]=useState(''),[lines,setLines]=useState<OrderLineSelection[]>([]),[kind,setKind]=useState<'PICKUP'|'DELIVERY'>('PICKUP'),[address,setAddress]=useState(''),[selected,setSelected]=useState(''),[reload,setReload]=useState(0),[pending,setPending]=useState<CreateOrderInput|null>(null);
@@ -201,8 +210,11 @@ export function FoodOperationsPanel({tenantId,unitId,role}:{tenantId:string;unit
  const orderConversation=data?.conversations.find(x=>x.customerId===current?.customerId);
  const fulfillment:OrderFulfillmentInput|null=kind==='PICKUP'?{kind:'PICKUP'}:deliveryFor(address,data?.settings??null,data?.catalog??null);
  async function createDraft(){
-  if(!data?.catalog||!customerId||!lines.length||!fulfillment)return;
-  const input=pending??{customerId,expectedCatalogVersion:data.catalog.version,lines,fulfillment,idempotencyKey:'assist_'+id()};
+  let input=pending;
+  if(!input){
+   if(!data?.catalog||!customerId||!lines.length||!fulfillment)return;
+   input={customerId,expectedCatalogVersion:data.catalog.version,lines,fulfillment,idempotencyKey:'assist_'+id()};
+  }
   setPending(input);
   const raw=await request('/api/orders'+root,'POST',input);
   const o=scope<Order>(raw,tenantId,unitId);
@@ -227,7 +239,7 @@ export function FoodOperationsPanel({tenantId,unitId,role}:{tenantId:string;unit
     <label className="text-sm text-slate-300">Recebimento<select className={FIELD} value={kind} disabled={busy||!!pending} onChange={e=>setKind(e.target.value as typeof kind)}><option value="PICKUP">Retirada</option><option value="DELIVERY">Entrega</option></select></label>
     {kind==='DELIVERY'&&<><label className="text-sm text-slate-300">Endereço completo com CEP<input className={FIELD} value={address} disabled={busy||!!pending} onChange={e=>setAddress(e.target.value)} maxLength={300}/></label><p className="text-sm text-slate-300">{fulfillment?'Zona de entrega localizada; o servidor verificará a cobertura e calculará a taxa.':'Informe um CEP pertencente à cobertura configurada.'}</p></>}
     {pending&&<p role="alert" className="text-sm text-amber-200">Solicitação pendente de verificação. Repetir usa a mesma chave; não crie um novo pedido sem reconciliar o anterior.</p>}
-    <button className={PRIMARY} type="button" disabled={busy||!customerId||!lines.length||!fulfillment} onClick={()=>void run(createDraft)}>{pending?'Consultar/repetir mesma solicitação':'Calcular e registrar rascunho'}</button>
+    <button className={PRIMARY} type="button" disabled={busy||!pending&&(!customerId||!lines.length||!fulfillment)} onClick={()=>void run(createDraft)}>{pending?'Consultar/repetir mesma solicitação':'Calcular e registrar rascunho'}</button>
    </div>}
    <div className={BOX}><h3 className="text-lg font-semibold text-white">Pedidos registrados</h3>
     {data.orders.length===0&&<p className="text-sm text-slate-300">Nenhum pedido registrado nesta unidade.</p>}

@@ -265,6 +265,17 @@ jobs:
           if EVOLUTION_ATTENDANCE_ENABLED=true node dist/evolution-attendance-worker.cjs --recover-only demo-atendevende-t10; then exit 1; fi
           if EVOLUTION_ATTENDANCE_ENABLED=false node dist/evolution-attendance-worker.cjs --unknown-mode; then exit 1; fi
           echo EVOLUTION_RECOVERY_INVALID_MODE_REJECTED
+      - name: Assisted food order browser journey (synthetic)
+        run: |
+          set -euo pipefail
+          D=$(mktemp -d)
+          trap 'rm -rf "$D"' EXIT
+          ./node_modules/.bin/esbuild tests/t13FoodOperationsUiBrowser.fixture.tsx --bundle --platform=browser --format=iife --define:process.env.NODE_ENV='"production"' --outfile="$D/fixture.js"
+          printf '%s\n' '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"></head><body><div id="app"></div><script src="fixture.js"></script></body></html>' > "$D/index.html"
+          CHROME=$(command -v google-chrome || command -v chromium)
+          timeout 60 "$CHROME" --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --disable-background-networking --disable-sync --no-first-run --no-default-browser-check --user-data-dir="$D/profile" --virtual-time-budget=20000 --dump-dom "file://$D/index.html" > "$D/result.html" 2>"$D/browser.log"
+          if ! grep -qF 'data-food-ui="PASS"' "$D/result.html"; then cat "$D/result.html" "$D/browser.log"; exit 1; fi
+          echo FOOD_OPERATIONS_BROWSER_FIXTURE_PASS
       - name: Finance browser interaction across six verticals (synthetic)
         run: |
           set -euo pipefail
