@@ -140,7 +140,8 @@ export class ResilientAIRouter implements AIRouterInterface {
         const result=await Promise.race([pending,timeout]);
         if(!result.ok||!result.data||result.data.provider!==provider.id||
           typeof result.data.model!=='string'||!result.data.model.trim()||
-          (typeof result.data.content!=='string' && result.data.structuredData===undefined)) {
+          (typeof result.data.content!=='string' && result.data.structuredData===undefined) ||
+          (req.responseSchema!==undefined&&(result.data.finishReason==='incomplete'||!result.data.structuredData||typeof result.data.structuredData!=='object'||Array.isArray(result.data.structuredData)))) {
           throw new Error('invalid_cognitive_provider_result');
         }
         this.success(state);
