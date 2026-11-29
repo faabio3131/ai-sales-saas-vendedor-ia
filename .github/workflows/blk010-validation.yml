@@ -281,6 +281,21 @@ jobs:
         env:
           NODE_ENV: test
         run: npm test -- tests/t12Multisector.test.ts
+      - name: Select previously qualified Java 21 for Firestore emulator
+        run: |
+          set -euo pipefail
+          echo "RUNNER_DEFAULT_JAVA"
+          java -version 2>&1
+          test -n "${JAVA_HOME_21_X64:-}"
+          test -x "$JAVA_HOME_21_X64/bin/java"
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          test "$(readlink -f "$(command -v java)")" = "$(readlink -f "$JAVA_HOME/bin/java")"
+          java -version 2>&1 | tee /tmp/t13-firestore-java-version.txt
+          grep -Eq 'version "21(\.|")' /tmp/t13-firestore-java-version.txt
+          printf 'JAVA_HOME=%s\n' "$JAVA_HOME" >> "$GITHUB_ENV"
+          printf '%s\n' "$JAVA_HOME/bin" >> "$GITHUB_PATH"
+          echo T13_FIRESTORE_JAVA_21_SELECTED
       - name: T10 T11 T12 isolated Firestore transactional acceptance
         env:
           NODE_ENV: test
@@ -289,6 +304,8 @@ jobs:
           FIREBASE_PROJECT_ID: demo-atendevende-t10
         run: |
           set -euo pipefail
+          test "$(readlink -f "$(command -v java)")" = "$(readlink -f "$JAVA_HOME_21_X64/bin/java")"
+          java -version 2>&1 | grep -E 'version "21(\.|")'
           curl --fail --location --retry 3 --retry-delay 1 --output /tmp/firestore-emulator.jar https://storage.googleapis.com/firebase-preview-drop/emulator/cloud-firestore-emulator-v1.19.8.jar
           node scripts/t13FirestoreEmulatorIntegrity.mjs /tmp/firestore-emulator.jar
           bash -n scripts/t13FirestoreEmulatorHarness.sh
@@ -301,11 +318,19 @@ jobs:
           node scripts/t13CoverageGate.mjs --evolution-emulator coverage/evolution-emulator/coverage-summary.json
           run_fresh t13-financial npm test -- tests/t13FinancialEmulator.test.ts
           # Fixed SDK-only control: 3/8 contenders x 3 repetitions x 4 cells.
+          # Collect every planned cell, including failures; the gate stays strict.
+          sdk_status=0
           for scope in shared disjoint; do
             for reads in parallel batched; do
-              run_fresh "sdk-${scope}-${reads}" env DIAG_SCOPE="$scope" DIAG_READS="$reads" timeout 300s node scripts/t13FirestoreSdkContention.mjs
+              if run_fresh "sdk-${scope}-${reads}" env DIAG_SCOPE="$scope" DIAG_READS="$reads" timeout 300s node scripts/t13FirestoreSdkContention.mjs; then
+                echo "SDK_CELL_PASS:$scope:$reads"
+              else
+                echo "SDK_CELL_FAIL:$scope:$reads" >&2
+                sdk_status=1
+              fi
             done
           done
+          test "$sdk_status" = 0
       - name: Evolution upload emulator coverage
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -320,6 +345,8 @@ jobs:
           FIREBASE_PROJECT_ID: demo-atendevende-t13
         run: |
           set -euo pipefail
+          test "$(readlink -f "$(command -v java)")" = "$(readlink -f "$JAVA_HOME_21_X64/bin/java")"
+          java -version 2>&1 | grep -E 'version "21(\.|")'
           java -jar /tmp/firestore-emulator.jar --host 127.0.0.1 --port 8090 --project_id demo-atendevende-t13 --rules deploy/t13-server-only.firestore.rules > /tmp/t13-rules-emulator.log 2>&1 &
           PID=$!
           trap 'cat /tmp/t13-rules-emulator.log; kill "$PID" >/dev/null 2>&1 || true' EXIT
