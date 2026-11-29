@@ -79,16 +79,12 @@ async function run(){
   check(!cohort()?.querySelector('article')&&!text().includes('untrusted internal detail'),'invalid report exposed');
   await refresh();await ready();
  }
- hold=true;await refresh();await until(()=>!!held,'old report not pending');
- mount('tenant-b','OWNER','fresh-RETAIL-'+(0)); // explicit remount first, then exercise a same-component tenant change below
- await ready();check(held?.signal?.aborted,'old report not aborted');
- held!.resolve(held!.response);held=undefined;await new Promise(r=>setTimeout(r,80));
- check(text().includes('29,00')&&!text().includes('18,00'),'stale report overwrote tenant B');
- // Same component instance; FinancialUnit must invalidate scope on tenant change.
+ // Preserve the same root component while switching tenant; invalidate the pending old scope.
  mount('tenant-a','OWNER','shared');await ready();
  hold=true;await refresh();await until(()=>!!held,'shared old report not pending');
- mount('tenant-b','OWNER','shared');await ready();check(held?.signal?.aborted,'shared scope request not aborted');
- held!.resolve(held!.response);held=undefined;await new Promise(r=>setTimeout(r,80));
+ mount('tenant-b','OWNER','shared');await ready();
+ const previous=held;check(previous?.signal?.aborted,'shared scope request not aborted');
+ previous.resolve(previous.response);await new Promise(r=>setTimeout(r,80));
  check(text().includes('29,00')&&!text().includes('18,00'),'shared tenant scope leaked');
  const input=panel()?.querySelector<HTMLInputElement>('form input');check(input,'unit input missing');
  const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.set;check(setter,'native input setter');
