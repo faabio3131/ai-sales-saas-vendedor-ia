@@ -23,3 +23,7 @@ Esta é uma candidata em construção, não declaração de conclusão. Nenhum d
 Integração comercial com o Command identificada como lacuna em 29/11/2026. Por determinação do Diretor, executar depois da tarefa funcional atual, sem alterar os dois ambientes nem antecipar a integração nesta candidata. Não perder o item no fechamento da V1.0.
 
 A apresentação financeira preserva as autoridades já aprovadas em ADR-006 e T12. A nova metadata de perfil do relatório é aditiva, não modifica cálculo nem autoriza operação real. Não considerar a lacuna financeira encerrada por esta mudança de interface.
+
+## Evidências e próximos gates
+
+CI 46272017191, HEAD 6b88344519a94e3e58e491c91f1eef9560fd19d7: SUCCESS, 44/44 etapas. Nova candidata acrescenta fixture Chromium de Financeiro (seis verticais, RBAC, mudança de unidade/tenant, falhas e T05 condicionado), matriz real Firestore Emulator de sete templates em ambos os modos e montagem da tela somente quando acessada. Testes novos ainda sujeitos à CI do novo HEAD. A proposta ADR financeira está em docs/PROPOSTA_ADR_T13_7_FINANCEIRO_HORIZONTAL.md; aguarda decisão antes de alteração de contratos, não representa implementação do ledger. Nenhum vínculo legado atribuído arbitrariamente. Command permanece posterior.

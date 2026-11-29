@@ -252,10 +252,8 @@ export function ProductWorkspaceView() {
       </section>
       </div>
       {page === 'crm' && (selectedMembership.role === 'OWNER' || selectedMembership.role === 'ADMIN') && <CommercialCrmPanel key={'crm-'+tenantId+'-'+role} tenantId={tenantId} role={role}/>}
-      {(selectedMembership.role === 'OWNER' || selectedMembership.role === 'ADMIN') && (
-        <div hidden={page !== 'financeiro'}>
-          <FinancialPanel key={tenantId} tenantId={tenantId} role={selectedMembership.role} />
-        </div>
+      {page === 'financeiro' && (selectedMembership.role === 'OWNER' || selectedMembership.role === 'ADMIN') && (
+        <FinancialPanel key={tenantId+'-'+role} tenantId={tenantId} role={selectedMembership.role} />
       )}
       {selectedMembership.role === 'OWNER' && (
         <div hidden={page !== 'piloto'}>

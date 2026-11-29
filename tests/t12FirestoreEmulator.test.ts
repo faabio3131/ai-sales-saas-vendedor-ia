@@ -36,6 +36,24 @@ async function setup(t='t12_'+randomUUID().replace(/-/g,'').slice(0,20)){
  return {db,t,ctx,u,subs,sub,onboarding,retail,profile,caps,scheduling,activate:()=>subs.upsert(sub)};
 }
 describe.skipIf(!enabled)('T12 isolated Firestore onboarding, inventory and multisegment certification',()=>{
+ it.each([
+  ['restaurant','FOOD_SERVICE'],['retail','RETAIL'],['services','SERVICES'],
+  ['salon','BEAUTY'],['barbershop','BEAUTY'],['aesthetics','HEALTH_SERVICE'],['general','OTHER'],
+ ])('finance cohort remains scoped for %s in both operational modes',async(template,vertical)=>{
+  for(const mode of ['NATIVE_OPERATIONS','INTEGRATED_OPERATIONS']){
+   const h=await setup();await h.activate();
+   await h.onboarding.create(h.ctx,h.u,input(template,mode));
+   for(const period of ['day','week','month']){
+    const report=await multisectorReport(h.ctx,h.u,{period});
+    expect(report).toMatchObject({tenantId:h.t,unitId:h.u,vertical,profileVersion:1,mode,source:'CANONICAL_CURRENT_STATE_COHORT',commercialGoLiveAuthorized:false,window:{period,timezone:'America/Sao_Paulo'}});
+    expect(report.metrics.food.orders).toBe(0);
+    expect(report.metrics.retail.orders).toBe(0);
+    expect(report.metrics.services.appointments).toBe(0);
+   }
+   await expect(multisectorReport({...h.ctx,role:'STAFF'},h.u,{period:'month'})).rejects.toMatchObject({code:'BUSINESS_MANAGEMENT_DENIED'});
+   await expect(multisectorReport(h.ctx,'unconfigured',{period:'month'})).rejects.toMatchObject({code:'REPORT_PROFILE_REQUIRED'});
+  }
+ },60000);
  it('atomic profile + assignment onboarding, inactive subscription rejects all writes, parallel retries produce one version',async()=>{
   const h=await setup(),k=key(h.t,h.u);
   await expect(h.onboarding.create(h.ctx,h.u,input())).rejects.toMatchObject({code:'ONBOARDING_ACTIVE_PLAN_REQUIRED'});
