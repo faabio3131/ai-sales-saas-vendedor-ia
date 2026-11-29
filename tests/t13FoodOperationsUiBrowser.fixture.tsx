@@ -3,6 +3,7 @@ import {flushSync} from 'react-dom';
 import {FoodOperationsPanel,exactOrderMessage} from '../src/ui/FoodOperationsPanel';
 import type {Order,CreateOrderInput} from '../src/orders/model';
 import type {OrderPayment} from '../src/orderPayments/model';
+import {ProductionBoard} from '../src/ui/ProductionBoard';
 const root=createRoot(document.getElementById('app')!);
 const customerId='evo_'+'a'.repeat(64),conversationId='evo_'+'b'.repeat(64);
 const before=new Date(Date.now()-60000).toISOString(),at=new Date().toISOString();
@@ -20,6 +21,9 @@ window.fetch=async(input,init)=>{
  if(url==='/api/customers')return ok([{tenantId:tenant,id:customerId,name:tenant==='tenant-b'?'Cliente B':'Cliente A',phone:'5511999999999',status:'ACTIVE',externalIdentities:[{source:'evolution',value:unit+':5511999999999'}]}]);
  if(url==='/api/conversations')return ok([{tenantId:tenant,id:conversationId,customerId,channel:'WHATSAPP',externalConversationId:conversationId,status:'OPEN',handlingMode:mode}]);
  if(url.includes('/catalog'))return ok({...s,version:1,effectiveFrom:before,items:[{id:'meal',name:tenant==='tenant-b'?'Prato B':'Marmita A',active:true,kind:'ITEM',priceMinor:2590}],deliveryZones:[{id:'centro',active:true,name:'Centro',feeMinor:500}],promotions:[]});
+ if(url.startsWith('/api/business/units/')&&url.endsWith('/active'))return ok({capabilityRegistry:{operationMode:'NATIVE_OPERATIONS'}});
+ if(url.endsWith('/queue'))return ok([{...s,orderId:'kds_fixture',orderNumber:9,customerId,state:'QUEUED',version:1,operationMode:'NATIVE_OPERATIONS',fulfillment:{kind:'DELIVERY',zoneId:'centro',address:'Rua Teste 123 CEP 01001000'},assessment:{etaMinutes:35,etaSource:'MERCHANT_CONFIGURED_WINDOW',gpsValidated:false},lines:[{name:'Pizza',quantity:1,size:{name:'Grande'},flavors:[{name:'Calabresa'},{name:'Mussarela'}],border:{name:'Catupiry'},addons:[{name:'Bacon'}]},{name:'Marmita',quantity:1,variant:{name:'Executiva'}},{name:'Combo',quantity:1,comboComponents:[{quantity:2,name:'Refrigerante'}]}]}]);
+ if(url.endsWith('/settings')&&unit==='kds-fixture')return ok(null);
  if(url.endsWith('/settings'))return ok({...s,version:1,operationMode:'NATIVE_OPERATIONS',postalRanges:[{zoneId:'centro',fromCep:'01000000',toCep:'01099999'}]});
  if(url.endsWith('/handoff')){check(method==='POST','handoff not explicit');mode='HUMAN';return ok({...s,conversationId,handlingMode:'HUMAN'});}
  if(url==='/api/orders/units/'+unit&&method==='GET')return ok(tenant==='tenant-a'&&order?[foreign?{...order,tenantId:'foreign'}:order]:[]);
@@ -82,5 +86,12 @@ async function run(){
  check(!text().includes('Pedido nº 1'),'foreign order displayed');
  foreign=false;mount('tenant-b','OWNER');await until(()=>text().includes('Cliente B'),'tenant B not loaded');check(!text().includes('Cliente A')&&!text().includes('Pedido nº 1'),'cross-tenant UI leak');
  check(calls.filter(x=>x.method==='POST'&&x.url==='/api/orders/units/main').length===2,'wrong create call count');
+ flushSync(()=>root.render(<ProductionBoard tenantId="tenant-b" role="OWNER" fixedUnitId="kds-fixture"/>));
+ await until(()=>text().includes('Pedido nº 9'),'kitchen queue absent');
+ check(text().includes('Nenhuma faixa cadastrada')&&!text().includes('Remover faixa'),'invented default delivery range');
+ click('Adicionar faixa de CEP');check(field<HTMLInputElement>('CEP inicial').value===''&&field<HTMLInputElement>('CEP final').value==='','postal range prefilled');
+ click('Remover faixa');check(text().includes('Nenhuma faixa cadastrada'),'postal range removal failed');
+ check(['Grande','Calabresa','Mussarela','Catupiry','Bacon','Executiva','Refrigerante','Rua Teste 123 CEP 01001000'].every(x=>text().includes(x)),'incomplete kitchen or delivery detail');
+ check(calls.some(x=>x.url==='/api/fulfillment/units/kds-fixture/queue'&&x.tenant==='tenant-b'),'wrong kitchen scope');
 }
 run().then(()=>{document.body.dataset.foodUi='PASS';}).catch(e=>{document.body.dataset.foodUi='FAIL';const out=document.createElement('pre');out.textContent=String(e);document.body.append(out);});
