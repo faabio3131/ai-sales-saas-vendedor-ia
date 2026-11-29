@@ -74,6 +74,7 @@ describe.skipIf(!enabled)('T12 isolated Firestore onboarding, inventory and mult
   expect((await unit.collection('movements').get()).size).toBe(3);
   expect((await unit.get()).get('activeOrders')).toBe(0);
   const report=await multisectorReport(h.ctx,h.u,{period:'month'});
+  expect(report).toMatchObject({tenantId:h.t,unitId:h.u,vertical:'RETAIL',profileVersion:expect.any(Number),source:'CANONICAL_CURRENT_STATE_COHORT',commercialGoLiveAuthorized:false});
   expect(report.metrics.retail).toMatchObject({completed:1,completedValueMinor:10000,manuallyRecordedCompletedMinor:10000,verifiedCompletedMinor:0});
   expect(report.metrics.services.appointments).toBe(0);
   await h.caps.publish(h.ctx,h.u,retire);

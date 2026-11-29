@@ -1,6 +1,8 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {BarChart3,LockKeyhole,CalendarDays,RefreshCw,Send,Wallet} from 'lucide-react';
 import {financeFailureMessage} from './commercialWorkspaceApi';
+import {CohortFinancialPanel} from './CohortFinancialPanel';
+import {financialScopeMessage,parseFinanceProfile,parseFoodLedgerAccess,readFinanceSource,type FinanceProfile} from './financeWorkspace';
 type Period='day'|'week'|'month';
 interface FinanceData {
  tenantId:string;unitId:string;generatedAt:string;
@@ -15,8 +17,8 @@ interface FinanceData {
  };
  reconciliation:{orders:number;events:number;distinctPayments:number;verifiedEvents:number;errors:number};
 }
-interface Answer {answer:string;source:'DETERMINISTIC_LEDGER';metric:string;}
-interface FinancePrefs {version:number;weekStartsOn:number;}
+interface Answer {answer:string;source:'DETERMINISTIC_LEDGER';metric:string;snapshot:FinanceData;}
+interface FinancePrefs {tenantId:string;unitId:string;version:number;weekStartsOn:number;}
 const money=(minor:number)=>new Intl.NumberFormat('pt-BR',{
  style:'currency',currency:'BRL',
 }).format(minor/100);
@@ -27,9 +29,7 @@ function api(tenantId:string,unitId:string,suffix:string,init?:RequestInit){
   headers:{'x-tenant-id':tenantId,...(init?.headers??{})},
  });
 }
-export function FinancialPanel({tenantId,role}:{tenantId:string;role:string}){
- const [unitDraft,setUnitDraft]=useState('main');
- const [unitId,setUnitId]=useState('main');
+function FoodLedgerPanel({tenantId,unitId,role}:{tenantId:string;unitId:string;role:string}){
  const [period,setPeriod]=useState<Period>('day');
  const [snapshot,setSnapshot]=useState<FinanceData|null>(null);
  const [prefs,setPrefs]=useState<FinancePrefs|null>(null);
@@ -37,12 +37,14 @@ export function FinancialPanel({tenantId,role}:{tenantId:string;role:string}){
  const [answer,setAnswer]=useState<Answer|null>(null);
  const [pending,setPending]=useState(false);
  const [queryPending,setQueryPending]=useState(false);
- const queryEpoch=useRef(0);
+ const [settingsPending,setSettingsPending]=useState(false),[reload,setReload]=useState(0);
+ const queryEpoch=useRef(0),questionController=useRef<AbortController|null>(null),settingsController=useRef<AbortController|null>(null);
+ useEffect(()=>()=>{questionController.current?.abort();settingsController.current?.abort();},[]);
  const [error,setError]=useState<string|null>(null);
  const admin=role==='OWNER'||role==='ADMIN';
  useEffect(()=>{
   queryEpoch.current++;
-  setQueryPending(false);
+  questionController.current?.abort();setQueryPending(false);
   if(!admin||!validUnit(unitId))return;
   const ctrl=new AbortController();
   setSnapshot(null);setPrefs(null);setAnswer(null);setError(null);setPending(true);
@@ -54,7 +56,9 @@ export function FinancialPanel({tenantId,role}:{tenantId:string;role:string}){
    const sp=await settings.json() as {ok:boolean;data:FinancePrefs;error?:{code?:string}};
    if(!report.ok||!rp.ok)throw new Error(financeFailureMessage(rp.error?.code));
    if(!settings.ok||!sp.ok)throw new Error(financeFailureMessage(sp.error?.code));
-   if(rp.data.tenantId!==tenantId||rp.data.unitId!==unitId)throw new Error(financeFailureMessage('FINANCE_SCOPE_VIOLATION'));
+   if(rp.data?.tenantId!==tenantId||rp.data.unitId!==unitId||rp.data.source!=='CANONICAL_ORDERS_AND_TRANSACTIONAL_PAYMENT_OUTBOX'||rp.data.coverage!=='T03_T04_ORDER_PAYMENTS_ONLY'||rp.data.window?.period!==period||
+      sp.data?.tenantId!==tenantId||sp.data.unitId!==unitId||!Number.isSafeInteger(sp.data.version)||sp.data.version<0||!Number.isInteger(sp.data.weekStartsOn)||sp.data.weekStartsOn<0||sp.data.weekStartsOn>6)
+    throw new Error(financeFailureMessage('FINANCE_SCOPE_VIOLATION'));
    if(ctrl.signal.aborted)return;
    setSnapshot(rp.data);setPrefs(sp.data);
   }).catch((e:unknown)=>{
@@ -65,47 +69,46 @@ export function FinancialPanel({tenantId,role}:{tenantId:string;role:string}){
    }
   }).finally(()=>{if(!ctrl.signal.aborted)setPending(false);});
   return ()=>ctrl.abort();
- },[admin,tenantId,unitId,period]);
+ },[admin,tenantId,unitId,period,reload]);
  if(!admin)return null;
  async function sendQuestion(e:FormEvent){
   e.preventDefault();
-  if(!validUnit(unitId)||question.trim().length<4||queryPending)return;
-  const epoch=++queryEpoch.current;
+  if(!validUnit(unitId)||!snapshot||pending||settingsPending||question.trim().length<4||queryPending||questionController.current)return;
+  const epoch=++queryEpoch.current,ctrl=new AbortController();questionController.current=ctrl;
   setAnswer(null);setQueryPending(true);setError(null);
   try{
    const response=await api(tenantId,unitId,'/ask',{
-    method:'POST',headers:{'content-type':'application/json'},
+    method:'POST',signal:ctrl.signal,headers:{'content-type':'application/json'},
     body:JSON.stringify({question,period}),
    });
    if(!response.ok)throw new Error('Consulta indisponível.');
    const result=await response.json() as {ok:boolean;data:Answer};
-   if(!result.ok||result.data.source!=='DETERMINISTIC_LEDGER')
+   if(!result.ok||result.data?.source!=='DETERMINISTIC_LEDGER'||result.data.snapshot?.tenantId!==tenantId||result.data.snapshot.unitId!==unitId||result.data.snapshot.source!=='CANONICAL_ORDERS_AND_TRANSACTIONAL_PAYMENT_OUTBOX'||result.data.snapshot.coverage!=='T03_T04_ORDER_PAYMENTS_ONLY')
     throw new Error('Resultado sem evidência financeira.');
-   if(queryEpoch.current===epoch)setAnswer(result.data);
+   if(!ctrl.signal.aborted&&queryEpoch.current===epoch)setAnswer(result.data);
   }catch{
-   if(queryEpoch.current===epoch)setError('Não foi possível responder com dados financeiros verificados.');
+   if(!ctrl.signal.aborted&&queryEpoch.current===epoch)setError('Não foi possível responder com dados financeiros verificados.');
   }finally{
-   if(queryEpoch.current===epoch)setQueryPending(false);
+   if(questionController.current===ctrl)questionController.current=null;
+   if(!ctrl.signal.aborted&&queryEpoch.current===epoch)setQueryPending(false);
   }
  }
  async function setWeekStart(value:number){
-  if(!prefs)return;
+  if(!prefs||pending||settingsController.current||settingsPending)return;
+  const ctrl=new AbortController();settingsController.current=ctrl;setSettingsPending(true);
+  queryEpoch.current++;questionController.current?.abort();setQueryPending(false);
+  setAnswer(null);setSnapshot(null);setError(null);
   try{
    const response=await api(tenantId,unitId,'/settings',{
-    method:'PUT',headers:{'content-type':'application/json'},
+    method:'PUT',signal:ctrl.signal,headers:{'content-type':'application/json'},
     body:JSON.stringify({expectedVersion:prefs.version,weekStartsOn:value}),
    });
    if(!response.ok)throw new Error('Falha ao atualizar.');
    const data=await response.json() as {ok:boolean;data:FinancePrefs};
-   if(!data.ok)throw new Error('Falha ao atualizar.');
-   setPrefs(data.data);setPeriod('day');setSnapshot(null);
-   // Explicitly refresh current period without falsely retaining older figures.
-   const verified=await api(tenantId,unitId,'/snapshot?period=day');
-   if(!verified.ok)throw new Error('Falha ao atualizar o relatório.');
-   const result=await verified.json() as {ok:boolean;data:FinanceData};
-   if(!result.ok)throw new Error('Falha ao atualizar o relatório.');
-   setSnapshot(result.data);
-  }catch{setError('A preferência da semana não pôde ser validada. Atualize o painel.');}
+   if(!data.ok||data.data?.tenantId!==tenantId||data.data.unitId!==unitId||data.data.version!==prefs.version+1||data.data.weekStartsOn!==value)throw new Error('Falha ao atualizar.');
+   if(!ctrl.signal.aborted){setPrefs(data.data);setReload(n=>n+1);}
+  }catch{if(!ctrl.signal.aborted){setPrefs(null);setError('A preferência não pôde ser confirmada. Atualize antes de consultar novamente.');}}
+  finally{if(settingsController.current===ctrl)settingsController.current=null;if(!ctrl.signal.aborted)setSettingsPending(false);}
  }
  return (
   <section className="mt-6 rounded-3xl border border-slate-700/80 bg-slate-900/70 p-5 sm:p-6" aria-label="Painel financeiro administrativo">
@@ -115,29 +118,18 @@ export function FinancialPanel({tenantId,role}:{tenantId:string;role:string}){
       <LockKeyhole className="h-4 w-4"/> Acesso financeiro restrito
      </div>
      <h2 className="mt-2 flex items-center gap-2 text-xl font-semibold text-white">
-      <BarChart3 className="h-5 w-5 text-emerald-400"/> Gestão financeira comercial
+      <BarChart3 className="h-5 w-5 text-emerald-400"/> Pedidos e recebimentos — alimentação
      </h2>
      <p className="mt-1 max-w-xl text-sm text-slate-400">
       Indicadores de pedidos e pagamentos confirmados, calculados no servidor. Valores não são lucro nem extrato bancário.
      </p>
     </div>
-    <form onSubmit={e=>{e.preventDefault();if(validUnit(unitDraft)){
-      queryEpoch.current++;setAnswer(null);setQueryPending(false);setUnitId(unitDraft);
-     }else setError('Unidade inválida.');}}
-     className="flex items-end gap-2">
-     <label className="text-xs text-slate-400">Unidade
-      <input value={unitDraft} onChange={e=>setUnitDraft(e.target.value)} maxLength={96}
-       className="mt-1 block w-32 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-white"/>
-     </label>
-     <button type="submit" className="rounded-lg border border-slate-600 px-3 py-2 text-sm text-white hover:bg-slate-800">
-      Selecionar
-     </button>
-    </form>
+
    </header>
    <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
     <div className="flex gap-2">
      {(['day','week','month'] as Period[]).map(p=>
-      <button type="button" key={p} onClick={()=>setPeriod(p)}
+      <button type="button" key={p} disabled={settingsPending} onClick={()=>{if(period!==p){setSnapshot(null);setPrefs(null);setAnswer(null);setPeriod(p);}else{setSnapshot(null);setReload(n=>n+1);}}}
        aria-pressed={p===period}
        className={'rounded-lg px-3 py-2 text-sm '+(p===period?
         'bg-emerald-500 text-slate-950 font-semibold':'bg-slate-800 text-slate-300')}>
@@ -146,19 +138,19 @@ export function FinancialPanel({tenantId,role}:{tenantId:string;role:string}){
     </div>
     {prefs&&<label className="text-xs text-slate-400 flex items-center gap-2">
      <CalendarDays className="h-4 w-4"/> Início da semana
-     <select value={prefs.weekStartsOn} onChange={e=>void setWeekStart(Number(e.target.value))}
+     <select value={prefs.weekStartsOn} disabled={pending||settingsPending} onChange={e=>void setWeekStart(Number(e.target.value))}
       className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-white">
       <option value={1}>Segunda-feira</option><option value={0}>Domingo</option>
      </select>
     </label>}
    </div>
-   {pending&&<p className="mt-4 flex items-center gap-2 text-sm text-slate-400">
+   {(pending||settingsPending)&&<p className="mt-4 flex items-center gap-2 text-sm text-slate-400">
     <RefreshCw className="h-4 w-4 animate-spin"/> Consultando fonte financeira...
    </p>}
    {error&&<p className="mt-4 rounded-lg border border-rose-700/40 bg-rose-950/30 p-3 text-sm text-rose-300">
     {error}
    </p>}
-   {snapshot&&<>
+   {snapshot&&snapshot.window.period===period&&!settingsPending&&<>
     <p className="mt-4 text-xs text-slate-500">
      {snapshot.window.timezone} · {snapshot.window.startLocalDate} a {snapshot.window.endLocalDate} (fim exclusivo).
     </p>
@@ -211,7 +203,7 @@ export function FinancialPanel({tenantId,role}:{tenantId:string;role:string}){
      <input id="finance-question" value={question} onChange={e=>setQuestion(e.target.value)}
       maxLength={260} className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white"
       placeholder="Digite sua pergunta" />
-     <button disabled={queryPending||question.trim().length<4} type="submit"
+     <button disabled={!snapshot||pending||settingsPending||queryPending||question.trim().length<4} type="submit"
       className="rounded-lg bg-emerald-500 px-4 text-slate-950 disabled:opacity-40">
       <Send className="h-4 w-4"/>
      </button>
@@ -222,4 +214,46 @@ export function FinancialPanel({tenantId,role}:{tenantId:string;role:string}){
    </form>
   </section>
  );
+}
+
+const sectors:Record<FinanceProfile['vertical'],string>={FOOD_SERVICE:'Alimentação',RETAIL:'Varejo',SERVICES:'Serviços',BEAUTY:'Beleza',HEALTH_SERVICE:'Saúde',OTHER:'Outros segmentos'};
+function FinancialUnit({tenantId,unitId,role}:{tenantId:string;unitId:string;role:string}){
+ const [profile,setProfile]=useState<FinanceProfile|null>(null),[foodAccess,setFoodAccess]=useState(false),[pending,setPending]=useState(true),[error,setError]=useState(''),[reload,setReload]=useState(0);
+ useEffect(()=>{
+  const controller=new AbortController(),scope={tenantId,unitId};
+  setProfile(null);setFoodAccess(false);setPending(true);setError('');
+  (async()=>{
+   const verified=parseFinanceProfile(await readFinanceSource(scope,'profile',controller.signal),scope);
+   if(!verified){if(!controller.signal.aborted)setError('Cadastre um perfil vigente para esta unidade em Empresa e módulos.');return;}
+   const allowed=verified.vertical==='FOOD_SERVICE'?
+    parseFoodLedgerAccess(await readFinanceSource(scope,'foodAccess',controller.signal),scope):false;
+   if(!controller.signal.aborted){setProfile(verified);setFoodAccess(allowed);}
+  })().catch(e=>{if(!controller.signal.aborted)setError(financialScopeMessage(e));})
+   .finally(()=>{if(!controller.signal.aborted)setPending(false);});
+  return()=>controller.abort();
+ },[tenantId,unitId,reload]);
+ return <div className="mt-4 space-y-4">
+  <div className="flex flex-wrap items-center gap-3"><button type="button" disabled={pending} className="min-h-11 rounded-lg border border-slate-600 px-3 py-2 text-sm text-white disabled:opacity-50" onClick={()=>{setProfile(null);setFoodAccess(false);setReload(n=>n+1);}}>Atualizar unidade</button>
+   {profile&&<p className="text-sm text-slate-300">Segmento: {sectors[profile.vertical]} · {profile.mode==='NATIVE_OPERATIONS'?'Operação nativa':'Operação integrada'}</p>}</div>
+  {pending&&<p role="status" className="text-sm text-slate-300">Verificando perfil e permissões da unidade...</p>}
+  {error&&<p role="alert" className="rounded-lg border border-rose-700 p-3 text-sm text-rose-200">{error}</p>}
+  {profile&&<>{profile.vertical==='FOOD_SERVICE'&&(foodAccess?<FoodLedgerPanel tenantId={tenantId} unitId={unitId} role={role}/>:<p className="rounded-lg border border-amber-700 p-3 text-sm text-amber-200">O ledger T05 não está autorizado para esta unidade. Confira os módulos e a assinatura. Os indicadores T12 abaixo não substituem o ledger de recebimentos.</p>)}
+   <CohortFinancialPanel profile={profile}/></>}
+ </div>;
+}
+export function FinancialPanel({tenantId,role}:{tenantId:string;role:string}){
+ const [unitDraft,setUnitDraft]=useState('main'),[unitId,setUnitId]=useState('main'),[notice,setNotice]=useState('');
+ if(role!=='OWNER'&&role!=='ADMIN')return null;
+ return <section className="mt-6 rounded-3xl border border-slate-700 bg-slate-900/70 p-5 sm:p-6" aria-label="Painel financeiro administrativo">
+  <header className="flex flex-wrap items-start justify-between gap-4">
+   <div><div className="flex items-center gap-2 text-sm font-semibold text-emerald-300"><LockKeyhole className="h-4 w-4"/> Acesso financeiro restrito</div>
+   <h2 className="mt-2 text-xl font-semibold text-white">Gestão financeira comercial</h2>
+   <p className="mt-1 max-w-xl text-sm text-slate-300">Fontes verificadas por empresa, unidade e segmento. Recebimentos, vendas e valores de serviços não são somados indiscriminadamente.</p></div>
+   <form className="flex items-end gap-2" onSubmit={e=>{e.preventDefault();const next=unitDraft.trim();if(!validUnit(next)){setNotice('Unidade inválida.');return;}setNotice('');setUnitId(next);}}>
+    <label className="text-sm text-slate-300">Unidade<input value={unitDraft} maxLength={96} onChange={e=>setUnitDraft(e.target.value)} className="mt-1 block w-32 rounded-lg border border-slate-600 bg-slate-950 px-3 py-2 text-white"/></label>
+    <button type="submit" className="min-h-11 rounded-lg border border-slate-600 px-3 py-2 text-sm text-white">Selecionar</button></form>
+  </header>
+  {notice&&<p role="alert" className="mt-2 text-sm text-rose-200">{notice}</p>}
+  <FinancialUnit key={JSON.stringify([tenantId,unitId,role])} tenantId={tenantId} unitId={unitId} role={role}/>
+ </section>;
 }

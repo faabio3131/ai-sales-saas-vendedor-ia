@@ -72,7 +72,8 @@ export async function multisectorReport(ctx:TenantContext,u:string,raw:unknown){
    if(rows.some(x=>x.tenantId!==s.tenantId||x.unitId!==s.unitId))return reject('REPORT_SCOPE_CORRUPT','INTERNAL');
    return rows;
   };
-  return {...s,window,source:'CANONICAL_CURRENT_STATE_COHORT' as const,commercialGoLiveAuthorized:false as const,
+  return {...s,window,vertical:profile.capabilityRegistry.vertical,profileVersion:profile.version,
+   source:'CANONICAL_CURRENT_STATE_COHORT' as const,commercialGoLiveAuthorized:false as const,
    plan:plan?{code:plan.code,features:[...plan.features]}:null,
    capabilities:valid?grant!.enabledCapabilities:[],mode:profile.capabilityRegistry.operationMode,
    metrics:summarize(scoped(food.docs.map(d=>d.data() as Order)),scoped(retail.docs.map(d=>d.data() as RetailOrder)),scoped(bookings.docs.map(d=>d.data() as Booking))),
