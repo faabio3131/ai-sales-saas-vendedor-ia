@@ -19,9 +19,11 @@ async function json(response:Response):Promise<unknown>{
 export interface ProvisioningVaultWriter{
  ensureCredential(job:ProvisionRequest):Promise<EvolutionCredential>;
  grantRuntime(c:EvolutionCredential):Promise<void>;
+ readVerifiedCredential?(job:ProvisionRequest):Promise<EvolutionCredential>;
 }
 export interface ProvisioningProvider{
  ensureUnpaired(c:EvolutionCredential):Promise<void>;
+ verifyUnpaired?(c:EvolutionCredential):Promise<void>;
 }
 export class EvolutionProvisioningBackend implements ProvisioningBackend{
  constructor(private readonly vault:ProvisioningVaultWriter,private readonly provider:ProvisioningProvider){}
@@ -30,6 +32,12 @@ export class EvolutionProvisioningBackend implements ProvisioningBackend{
   if(c.expectedOwnerPhone!==job.expectedOwnerPhone)throw fail();
   await this.provider.ensureUnpaired(c);
   await this.vault.grantRuntime(c);
+ }
+ async verify(job:ProvisionRequest){
+  if(!this.vault.readVerifiedCredential||!this.provider.verifyUnpaired)throw fail();
+  const c=validateEvolutionCredential(job.tenantId,job.unitId,await this.vault.readVerifiedCredential(job));
+  if(c.expectedOwnerPhone!==job.expectedOwnerPhone)throw fail();
+  await this.provider.verifyUnpaired(c);
  }
 }
 /** Only the isolated provisioner uses this writer. No credential leaves its process. */
@@ -73,13 +81,26 @@ export class GoogleEvolutionProvisioningWriter implements ProvisioningVaultWrite
   const readback=this.decode(job,await this.call('GET',ref+'/versions/latest:access'));
   if(!exact(c,readback))throw fail();return c;
  }
+ private runtimePolicyCorrect(value:unknown):boolean{
+  if(!Array.isArray(value)||value.length!==1)return false;
+  const b=obj(value[0]);return b.role==='roles/secretmanager.secretAccessor'&&Array.isArray(b.members)&&b.members.length===1&&b.members[0]==='serviceAccount:'+this.runtimeEmail&&!b.condition;
+ }
+ async readVerifiedCredential(job:ProvisionRequest):Promise<EvolutionCredential>{
+  const ref=this.ref(job),id=evolutionSecretId(job.tenantId,job.unitId);
+  const metadata=obj(await this.call('GET',ref)),labels=obj(metadata.labels);
+  if(labels.managed_by!=='atendevende-evolution'||labels.scope!==id.slice(6))throw fail();
+  const version=obj(await this.call('GET',ref+'/versions/latest:access'));
+  if(typeof version.name!=='string'||!version.name.endsWith('/secrets/'+id+'/versions/1'))throw fail();
+  const credential=this.decode(job,version);
+  if(credential.expectedOwnerPhone!==job.expectedOwnerPhone)throw fail();
+  const policy=obj(await this.call('GET',ref+':getIamPolicy?options.requestedPolicyVersion=3'));
+  if(!this.runtimePolicyCorrect(policy.bindings))throw fail();
+  return credential;
+ }
  async grantRuntime(c:EvolutionCredential){
   const ref=this.ref(c),binding={role:'roles/secretmanager.secretAccessor',members:['serviceAccount:'+this.runtimeEmail]};
   const policy=obj(await this.call('GET',ref+':getIamPolicy?options.requestedPolicyVersion=3'));
-  const correct=(x:unknown)=>{
-   if(!Array.isArray(x)||x.length!==1)return false;
-   const b=obj(x[0]);return b.role===binding.role&&Array.isArray(b.members)&&b.members.length===1&&b.members[0]===binding.members[0]&&!b.condition;
-  };
+  const correct=(x:unknown)=>this.runtimePolicyCorrect(x);
   const existing=policy.bindings??[];
   if(!Array.isArray(existing)||(!correct(existing)&&existing.length!==0)||typeof policy.etag!=='string'||!policy.etag)throw fail();
   if(existing.length===0)await this.call('POST',ref+':setIamPolicy',{policy:{version:3,etag:policy.etag,bindings:[binding]}});
@@ -109,6 +130,14 @@ export class PrivateEvolutionProvisioningProvider implements ProvisioningProvide
   if(state.instanceName!==c.instanceName||state.state!=='close'||!Array.isArray(rows)||rows.length!==1||
    obj(rows[0]).name!==c.instanceName||obj(rows[0]).ownerJid)throw fail();
   await this.call('POST','/settings/set/'+c.instanceName,c.apiKey,EVOLUTION_PRIVATE_PAIRING_SETTINGS);
+  verifyPrivatePairingSettings(await this.call('GET','/settings/find/'+c.instanceName,c.apiKey));
+ }
+ async verifyUnpaired(c:EvolutionCredential){
+  validateEvolutionCredential(c.tenantId,c.unitId,c);
+  const state=obj(obj(await this.call('GET','/instance/connectionState/'+c.instanceName,c.apiKey)).instance);
+  const rows=await this.call('GET','/instance/fetchInstances?instanceName='+encodeURIComponent(c.instanceName),c.apiKey);
+  if(state.instanceName!==c.instanceName||state.state!=='close'||!Array.isArray(rows)||rows.length!==1||
+   obj(rows[0]).name!==c.instanceName||obj(rows[0]).ownerJid)throw fail();
   verifyPrivatePairingSettings(await this.call('GET','/settings/find/'+c.instanceName,c.apiKey));
  }
 }

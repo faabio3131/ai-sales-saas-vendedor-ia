@@ -254,6 +254,9 @@ jobs:
           if ! grep -qF 'data-evolution-ui="PASS"' "$D/result.html"; then cat "$D/result.html" "$D/browser.log"; exit 1; fi
           echo EVOLUTION_BROWSER_FIXTURE_PASS
           EVOLUTION_ATTENDANCE_ENABLED=false node dist/evolution-attendance-worker.cjs | grep -x evolution_attendance_disabled
+          EVOLUTION_PROVISIONING_WORKER_ENABLED=false node dist/evolution-provisioning-worker.cjs | grep -x evolution_provisioning_disabled
+          if EVOLUTION_PROVISIONING_WORKER_ENABLED=true FIRESTORE_EMULATOR_HOST=127.0.0.1:8089 node dist/evolution-provisioning-worker.cjs; then exit 1; fi
+          echo EVOLUTION_PROVISIONING_WORKER_DEFAULT_AND_EMULATOR_FENCE_PASS
           printf '%s' 'synthetic-only-fixture-value' > "$D/test-key"
           chmod 600 "$D/test-key"
           ln -s "$D/test-key" "$D/test-link"

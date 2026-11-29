@@ -51,6 +51,63 @@ describe.skipIf(!enabled)('Evolution real Firestore atomic inbound, CRM and outb
   const deny=await fetch('http://127.0.0.1:8089/v1/projects/demo-atendevende-t10/databases/(default)/documents/'+EVOLUTION_PROVISIONING_COLLECTION+'/'+key);
   expect(deny.status).toBe(403);
  },60000);
+ it('recovers only fenced pre-write and readback-verified interruptions; blocks ambiguous and legacy leases',async()=>{
+  const db=getFirestore(ensureFirebaseAdminApp()),queue=new FirestoreEvolutionProvisioning(db);
+  const stamp=randomUUID().replace(/-/g,''),basePhone=100000000+Math.floor(Math.random()*899999900);
+  const cases=['AUTHORIZING','REMOTE_STARTED','REMOTE_VERIFIED','legacy','exhausted'] as const;
+  const scopes=await Promise.all(cases.map(async (checkpoint,i)=>{
+   const s={tenantId:'recovery_'+stamp+'_'+i,unitId:'main'},userId='owner_'+stamp+'_'+i;
+   const ref=db.collection(EVOLUTION_PROVISIONING_COLLECTION).doc(channelDocId(s.tenantId,s.unitId));
+   await db.collection('users').doc(userId).create({tenantId:s.tenantId,role:'OWNER',status:'ACTIVE'});
+   await queue.request(s,userId,'5511'+String(basePhone+i));
+   // Simulate interruption using a historical snapshot; never real resources.
+   const pending=(await ref.get()).data()!;
+   if(checkpoint==='legacy'){
+    const {checkpoint:_checkpoint,attempts:_attempts,...legacy}=pending;
+    await ref.set({...legacy,status:'PROCESSING',leaseId:'expired',leaseUntil:Date.now()-1});
+   }else{
+    await ref.update({status:'PROCESSING',checkpoint:checkpoint==='exhausted'?'AUTHORIZING':checkpoint,attempts:checkpoint==='exhausted'?3:1,leaseId:'expired',leaseUntil:Date.now()-1});
+   }
+   return {s,ref};
+  }));
+  const ensure=vi.fn(async(_job:import('../src/channels/evolutionProvisioning').ProvisionRequest)=>{});
+  const verify=vi.fn(async(_job:import('../src/channels/evolutionProvisioning').ProvisionRequest)=>{});
+  expect(await queue.status(scopes[0].s)).toBe('PENDING');
+  expect(await queue.status(scopes[1].s)).toBe('BLOCKED');
+  expect(await queue.status(scopes[2].s)).toBe('PENDING');
+  await queue.runOnce({ensure,verify},async()=>{});
+  expect(ensure).toHaveBeenCalledTimes(1);expect(ensure.mock.calls[0][0].tenantId).toBe(scopes[0].s.tenantId);
+  expect(verify).toHaveBeenCalledTimes(1);expect(verify.mock.calls[0][0].tenantId).toBe(scopes[2].s.tenantId);
+  for(const i of [0,2]){expect(await queue.status(scopes[i].s)).toBe('READY');expect((await scopes[i].ref.get()).get('checkpoint')).toBe('REMOTE_VERIFIED');}
+  for(const i of [1,3,4]){
+   expect((await scopes[i].ref.get()).get('status')).toBe('BLOCKED');
+   const binding=db.collection('merchantEvolutionConnections').doc(channelDocId(scopes[i].s.tenantId,scopes[i].s.unitId));
+   expect((await binding.get()).get('status')).toBe('UNKNOWN');
+  }
+  await queue.runOnce({ensure,verify},async()=>{});
+  expect(ensure).toHaveBeenCalledTimes(1);expect(verify).toHaveBeenCalledTimes(1);
+ },60000);
+ it('fences a delayed authorizer after its lease is reclaimed, without duplicate remote effects',async()=>{
+  const db=getFirestore(ensureFirebaseAdminApp()),queue=new FirestoreEvolutionProvisioning(db);
+  const stamp=randomUUID().replace(/-/g,''),s={tenantId:'stale_'+stamp,unitId:'main'},userId='owner_'+stamp;
+  const ref=db.collection(EVOLUTION_PROVISIONING_COLLECTION).doc(channelDocId(s.tenantId,s.unitId));
+  await db.collection('users').doc(userId).create({tenantId:s.tenantId,role:'OWNER',status:'ACTIVE'});
+  await queue.request(s,userId,'5511'+String(Math.floor(100000000+Math.random()*899999999)));
+  let release!:()=>void,entered!:()=>void;
+  const gate=new Promise<void>(r=>{release=r;}),started=new Promise<void>(r=>{entered=r;});
+  const oldEnsure=vi.fn(async()=>{}),newEnsure=vi.fn(async()=>{});
+  const old=queue.runOnce({ensure:oldEnsure},async()=>{entered();await gate;});
+  try{
+   await started;
+   expect((await ref.get()).get('checkpoint')).toBe('AUTHORIZING');
+   await ref.update({leaseUntil:Date.now()-1});
+   await queue.runOnce({ensure:newEnsure},async()=>{});
+   expect(newEnsure).toHaveBeenCalledTimes(1);
+   expect(await queue.status(s)).toBe('READY');
+  }finally{release();await old;}
+  expect(oldEnsure).not.toHaveBeenCalled();
+  expect(await queue.status(s)).toBe('READY');
+ },60000);
  it('persists one conversation and message under concurrent duplicate webhook delivery, reserves one send',async()=>{
   const db=getFirestore(ensureFirebaseAdminApp());
   const t='evo_test_'+randomUUID().replace(/-/g,'').slice(0,16),u='main';

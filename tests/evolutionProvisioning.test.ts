@@ -12,6 +12,32 @@ describe('Evolution self-service internal contract',()=>{
   expect(provisionView(job,999)).toBe('PENDING');expect(provisionView(job,1000)).toBe('BLOCKED');
   expect(provisionView({...job,status:'READY'},1000)).toBe('READY');
  });
+ it('shows recoverable interrupted checkpoints as pending and blocks unknown or exhausted phases',()=>{
+  expect(provisionView({...job,checkpoint:'AUTHORIZING',attempts:1},1000)).toBe('PENDING');
+  expect(provisionView({...job,checkpoint:'REMOTE_VERIFIED',attempts:2},1000)).toBe('PENDING');
+  expect(provisionView({...job,checkpoint:'REMOTE_STARTED',attempts:1},1000)).toBe('BLOCKED');
+  expect(provisionView({...job,checkpoint:'AUTHORIZING',attempts:3},1000)).toBe('BLOCKED');
+ });
+ it('reconciles completed remote phase using only verified secret, IAM and unpaired instance GETs',async()=>{
+  const id=evolutionSecretId(job.tenantId,job.unitId);
+  const binding={role:'roles/secretmanager.secretAccessor',members:['serviceAccount:runtime@demo-evolution-ci.iam.gserviceaccount.com']};
+  const secret=vi.fn<typeof fetch>().mockResolvedValueOnce(response({labels:{managed_by:'atendevende-evolution',scope:id.slice(6)}}))
+   .mockResolvedValueOnce(response({name:'projects/fixture/secrets/'+id+'/versions/1',payload:{data:Buffer.from(JSON.stringify(c)).toString('base64')}}))
+   .mockResolvedValueOnce(response({bindings:[binding]}));
+  const settings={syncFullHistory:false,readMessages:false,readStatus:false,groupsIgnore:true,alwaysOnline:false,rejectCall:false};
+  const provider=vi.fn<typeof fetch>().mockResolvedValueOnce(response({instance:{instanceName:c.instanceName,state:'close'}}))
+   .mockResolvedValueOnce(response([{name:c.instanceName,ownerJid:null}])).mockResolvedValueOnce(response(settings));
+  const writer=new GoogleEvolutionProvisioningWriter('demo-evolution-ci','runtime@demo-evolution-ci.iam.gserviceaccount.com',secret,async()=> 'fixture-token');
+  const backend=new EvolutionProvisioningBackend(writer,new PrivateEvolutionProvisioningProvider('Z'.repeat(48),provider));
+  await backend.verify(job);
+  expect(secret.mock.calls).toHaveLength(3);expect(provider.mock.calls).toHaveLength(3);
+  expect([...secret.mock.calls,...provider.mock.calls].every(x=>x[1]?.method==='GET')).toBe(true);
+  expect(provider.mock.calls.every(x=>new Headers(x[1]?.headers).get('apikey')===c.apiKey)).toBe(true);
+  secret.mockResolvedValueOnce(response({labels:{managed_by:'atendevende-evolution',scope:id.slice(6)}}))
+   .mockResolvedValueOnce(response({name:'projects/fixture/secrets/'+id+'/versions/2',payload:{data:Buffer.from(JSON.stringify(c)).toString('base64')}}));
+  await expect(backend.verify(job)).rejects.toThrow();
+  expect(provider.mock.calls).toHaveLength(3);
+ });
  it('never grants runtime access until the exact unpaired instance has been verified',async()=>{
   const vault={ensureCredential:vi.fn(async()=>c),grantRuntime:vi.fn(async()=>{})};
   const provider={ensureUnpaired:vi.fn(async()=>{})};
