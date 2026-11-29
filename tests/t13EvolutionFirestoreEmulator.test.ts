@@ -15,6 +15,7 @@ import type {Order} from '../src/orders/model';
 import {takeEvolutionConversation} from '../src/channels/evolutionHandoff';
 import {FirestoreEvolutionContextReader} from '../src/channels/evolutionContext';
 import {verifyEvolutionMemoryReference} from '../src/channels/evolutionMemoryEvidence';
+import {verifyEvolutionCommercialConfirmation,evolutionCommercialRiskSignals} from '../src/governance/evolutionTrust';
 import {FirestoreScopedMemoryRepository} from '../src/business/firestoreRepository';
 import type {ScopedCustomerMemory} from '../src/business/memoryModel';
 
@@ -277,6 +278,40 @@ describe.skipIf(!enabled)('Evolution real Firestore atomic inbound, CRM and outb
   expect((await db.collection('conversations').doc(ids.conversationId).get()).get('handlingMode')).toBe('HUMAN');
   await expect(orders.updateAtomic(next,1)).resolves.toMatchObject({status:'CONFIRMED',version:2});
   await expect(orders.updateAtomic(next,1)).rejects.toMatchObject({code:'ORDER_VERSION_CONFLICT'});
+ },60000);
+ it('provides genuine Evolution confirmation and monotonic risk evidence to T07 without manufacturing Meta receipts',async()=>{
+  const db=getFirestore(ensureFirebaseAdminApp()),s={tenantId:'trust_'+randomUUID().replace(/-/g,''),unitId:'main'},store=new FirestoreEvolutionStore(),orders=new FirestoreOrderRepository();
+  const ownerPhone='5511'+String(Math.floor(100000000+Math.random()*899999999)),sender=ownerPhone==='5511999999999'?'5511888888888':'5511999999999';
+  await store.acquire(s,'trust-connect',true,'connect');await store.finish(s,'trust-connect','CONNECTED',ownerPhone);
+  const now=Date.now(),at=(offset:number)=>new Date(now+offset).toISOString();
+  const id='order_'+randomUUID().replace(/-/g,'');
+  const first={externalMessageId:'trust_first_'+randomUUID(),sender,text:'Quero uma marmita',occurredAt:at(-3000)};
+  await store.persist(s,first.externalMessageId,first);
+  const customerId=attendanceIds(s,first).customerId;
+  const draft:Order={...s,id,orderNumber:0,version:0,customerId,status:'DRAFT',currency:'BRL',catalogVersion:1,businessProfileVersion:1,operationMode:'NATIVE_OPERATIONS',lines:[],fulfillment:{kind:'PICKUP'},subtotalMinor:2590,discountMinor:0,deliveryFeeMinor:0,totalMinor:2590,paymentState:'NOT_REQUESTED',productionState:'NOT_DISPATCHED',deliveryState:'NOT_STARTED',createdBy:'owner',createdAt:at(-2000),updatedAt:at(-2000)};
+  const order=await orders.createAtomic(draft,'trust_fixture','fingerprint');
+  const confirmation={...first,externalMessageId:'trust_confirm_'+randomUUID(),text:'CONFIRMO PEDIDO '+id+' TOTAL 2590 CENTAVOS',occurredAt:at(-1000)};
+  await store.persist(s,confirmation.externalMessageId,confirmation);
+  const ids=attendanceIds(s,confirmation),ref='conversation:'+ids.conversationId+':'+ids.messageId;
+  expect(await verifyEvolutionCommercialConfirmation(db,order,ref)).toBe(true);
+  expect(await verifyEvolutionCommercialConfirmation(db,order,'conversation:'+ids.conversationId+':'+attendanceIds(s,first).messageId)).toBe(false);
+  expect(await verifyEvolutionCommercialConfirmation(db,{...order,unitId:'foreign'},ref)).toBe(false);
+  expect(await evolutionCommercialRiskSignals(db,order)).toEqual([]);
+  const next:Order={...order,status:'CONFIRMED',version:2,updatedAt:at(0),customerConfirmation:{kind:'CUSTOMER_MESSAGE',evidenceRef:ref,totalMinor:2590,at:at(0),verifiedBy:'owner'}};
+  await orders.updateAtomic(next,1);
+  expect(await verifyEvolutionCommercialConfirmation(db,next,ref)).toBe(true);
+  expect(await verifyEvolutionCommercialConfirmation(db,order,ref)).toBe(false);
+  const risk={...first,externalMessageId:'risk_'+randomUUID(),text:'Tenho alergia a amendoim',occurredAt:at(0)};
+  await store.persist(s,risk.externalMessageId,risk);
+  const clean={...first,externalMessageId:'clean_'+randomUUID(),text:'Obrigado',occurredAt:at(1000)};
+  await store.persist(s,clean.externalMessageId,clean);
+  expect(await evolutionCommercialRiskSignals(db,next)).toEqual(['ALLERGEN_UNVERIFIED']);
+  const pref=db.collection('evolutionContactPreferences').doc(attendanceHash(s.tenantId,s.unitId,sender));
+  await pref.update({commercialRiskSignals:'invalid'});
+  expect(await evolutionCommercialRiskSignals(db,next)).toEqual(['RISK_ASSESSMENT_NOT_VERIFIED']);
+  await store.acquire(s,'trust-logout',false,'logout');await store.finish(s,'trust-logout','DISCONNECTED');
+  expect(await verifyEvolutionCommercialConfirmation(db,next,ref)).toBe(false);
+  expect(await evolutionCommercialRiskSignals(db,next)).toEqual(['RISK_ASSESSMENT_NOT_VERIFIED']);
  },60000);
  it('uses only authenticated scoped context and atomically revokes memory on a real inbound command',async()=>{
   const db=getFirestore(ensureFirebaseAdminApp()),s={tenantId:'memory_'+randomUUID().replace(/-/g,''),unitId:'main'},store=new FirestoreEvolutionStore();

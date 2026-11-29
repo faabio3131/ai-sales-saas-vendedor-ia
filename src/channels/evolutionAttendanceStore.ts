@@ -8,6 +8,7 @@ import type {Customer} from '../customers/model';
 import type {Conversation,Message} from '../conversations/model';
 import type {Subscription} from '../plans/model';
 import {getPlanDefinition} from '../plans/catalog';
+import {mergeEvolutionRisks} from '../governance/risk';
 import {memoryCommand,recordPointer,shouldRecordMemoryDecision,type MemoryDecision} from './evolutionMemoryCommand';
 import {validSessionEpoch} from './evolutionAttendance';
 import {evolutionMemoryKey} from './evolutionMemoryEvidence';
@@ -38,7 +39,8 @@ function bound(b:FirebaseFirestore.DocumentData|undefined,j:AttendanceJob){
  return sameScope(b,j)&&b!.instanceName===j.instanceName&&b!.status==='CONNECTED'&&!evolutionReconciliationPending(b!.reconciliationRequired)&&sameAttendanceSession(b!.sessionEpoch,j.sessionEpoch);
 }
 /** Called only from the authenticated Evolution webhook transaction.
- * No Meta trust proof, memory consent, booking or payment authorization is created. */
+ * No Meta trust proof, booking or payment authorization is created. Explicit
+ * memory decisions and monotonic risk evidence are independent private projections. */
 export async function stageEvolutionAttendance(db:Firestore,tx:Transaction,s:AttendanceScope,e:AttendanceEvent,now:number,sessionEpoch?:string):Promise<void>{
  const ids=attendanceIds(s,e),timestamp=new Date(now).toISOString();
  const job:AttendanceJob={...s,...e,...ids,receivedAt:timestamp,state:'RECEIVED',nextAttemptAt:now,...(sessionEpoch===undefined?{}:{sessionEpoch})};
@@ -65,6 +67,9 @@ export async function stageEvolutionAttendance(db:Firestore,tx:Transaction,s:Att
  const update:FirebaseFirestore.DocumentData={...s,recipient:e.sender};
  if(validSessionEpoch(sessionEpoch)){
   update.contextEpoch=sessionEpoch;
+  update.commercialRiskSignals=mergeEvolutionRisks(preference?.commercialRiskSignals,!!conversation,e.text);
+  update.riskEpoch=sessionEpoch;
+  update.riskEvidenceId=job.id;
   update.recentInboundEvents=recordPointer(preference?.contextEpoch===sessionEpoch?preference?.recentInboundEvents:undefined,{id:job.id,occurredAt:e.occurredAt});
  }
  if(cmd&&(!preference||typeof preference.recordedAt!=='string'||preference.recordedAt<e.occurredAt||

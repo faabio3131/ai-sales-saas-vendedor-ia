@@ -146,6 +146,17 @@ export class GovernedAutonomyService{
    const current=await this.policy(ctx,unitId);
    if(current.version!==policy.version||!current.allowedTools.includes(command.tool))
     deny('AUTONOMY_POLICY_VERSION_CONFLICT','CONFLICT');
+   // Evolution authority can change while the tool receipt is being reserved.
+   // Recheck the exact order, authenticated proof and risk before dispatch.
+   if(canonical?.customerId.startsWith('evo_')&&command.tool!=='ORDER_STATUS'){
+    const fresh=await this.ports.orderStatus(s,orderId!);
+    if(fresh.tenantId!==s.tenantId||fresh.unitId!==s.unitId||fresh.customerId!==canonical.customerId||
+      fresh.version!==canonical.version||fresh.status!==canonical.status||fresh.totalMinor!==canonical.totalMinor)
+     deny('AUTONOMY_ORDER_VERSION_CONFLICT','CONFLICT');
+    const ref=command.tool==='ORDER_CONFIRM'?String((p.confirmation as Record<string,unknown>).evidenceRef):await this.confirmationRef(s,orderId!);
+    if(!await this.ports.verifyTrustedInbound(s.tenantId,s.unitId,orderId!,ref)|| (await this.ports.riskSignals(s.tenantId,s.unitId,orderId!)).length)
+     deny('AUTONOMY_EVOLUTION_AUTHORITY_CHANGED','CONFLICT');
+   }
    const result=await this.dispatch(ctx,unitId,command,canonical,policy);
    const finalized=await this.store.finish(receipt,'COMPLETED',this.clock().toISOString(),result);
    if(finalized.status!=='COMPLETED')deny('AUTONOMY_EXECUTION_UNCERTAIN','CONFLICT');

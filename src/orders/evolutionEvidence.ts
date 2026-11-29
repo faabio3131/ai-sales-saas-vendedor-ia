@@ -30,7 +30,7 @@ export function verifyEvolutionOrderEvidence(before:Order,next:Order,customer:Do
  const expectedText='CONFIRMO PEDIDO '+before.id+' TOTAL '+before.totalMinor+' CENTAVOS';
  if(!match||!confirmation||confirmation.kind!=='CUSTOMER_MESSAGE'||confirmation.totalMinor!==before.totalMinor||
   next.totalMinor!==before.totalMinor||before.status!=='DRAFT'||next.status!=='CONFIRMED'||
-  !receipt||receipt.provider!=='EVOLUTION'||!message||!conversation||!binding||!claim)throw bad();
+  !receipt||receipt.provider!=='EVOLUTION'||receipt.state==='QUARANTINED'||!message||!conversation||!binding||!claim)throw bad();
  const j=receipt as AttendanceJob;
  try{assertAttendanceJob(j);}catch{throw bad();}
  if(j.tenantId!==s.tenantId||j.unitId!==s.unitId||j.customerId!==s.customerId||j.sender!==phone||
