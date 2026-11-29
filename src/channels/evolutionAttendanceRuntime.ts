@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {getFirestore} from 'firebase-admin/firestore';
 import {ensureFirebaseAdminApp} from '../infrastructure/firebaseAdmin';
 import {FirestoreBusinessProfileRepository} from '../business/firestoreRepository';
+import {FirestoreUnitCatalogRepository} from '../commerce/firestoreRepository';
 import {FirestoreCapabilityRepository} from '../capabilities/firestoreRepository';
 import {CapabilityRegistryService} from '../capabilities/service';
 import {FirestoreSubscriptionRepository} from '../plans/firestoreRepository';
@@ -15,7 +16,7 @@ import {EvolutionAttendanceWorker,attendanceHash,assertAttendanceJob,recentAtten
 
 /** Worker only. No HTTP endpoint can initiate a send or bypass the commercial gate. */
 export function createEvolutionAttendanceRuntime(env:NodeJS.ProcessEnv=process.env){
- const profiles=new FirestoreBusinessProfileRepository();
+ const profiles=new FirestoreBusinessProfileRepository(),catalogs=new FirestoreUnitCatalogRepository();
  const caps=new CapabilityRegistryService(new FirestoreCapabilityRepository(),profiles);
  const plans=new FeatureEntitlementService(new FirestoreSubscriptionRepository());
  const meta=new FirestoreWhatsAppConnectionStore();
@@ -58,7 +59,9 @@ export function createEvolutionAttendanceRuntime(env:NodeJS.ProcessEnv=process.e
     })]);
    if(!profile||!cap.authorized||!customers.authorized||!knowledge.authorized||!cap.assignmentVersion||!canUse||
     !await binding(j))return null;
-   return {profile,capabilityVersion:cap.assignmentVersion};
+   const food=profile.capabilityRegistry.vertical==='FOOD_SERVICE'?await caps.resolve(ctx,j.unitId,'FOOD_ORDERING'):null;
+   const catalog=food?.authorized&&food.assignmentVersion===cap.assignmentVersion?await catalogs.effective(j.tenantId,j.unitId,new Date().toISOString()):null;
+   return {profile,capabilityVersion:cap.assignmentVersion,...(catalog?{foodCatalog:catalog}:{})};
   },
   async send(j,text){
    if(!enabled())throw channelError('EVOLUTION_ATTENDANCE_DISABLED');
@@ -69,6 +72,10 @@ export function createEvolutionAttendanceRuntime(env:NodeJS.ProcessEnv=process.e
    if(!c||out.get('status')!=='RESERVED'||out.get('claimId')!==j.claimId||
     out.get('tenantId')!==j.tenantId||out.get('unitId')!==j.unitId||out.get('recipient')!==j.sender||!sameAttendanceSession(out.get('sessionEpoch'),j.sessionEpoch)||
     out.get('payloadHash')!==attendanceHash(j.id,j.sender,text))throw channelError('EVOLUTION_ATTENDANCE_RESERVATION_INVALID');
+   if(out.get('source')==='APPROVED_CATALOG'){
+    const current=await catalogs.effective(j.tenantId,j.unitId,new Date().toISOString());
+    if(!current||current.version!==out.get('catalogVersion'))throw channelError('EVOLUTION_ATTENDANCE_CATALOG_STALE');
+   }
    const fence=await db.collection('merchantEvolutionConnections').doc(channelDocId(j.tenantId,j.unitId)).get();
    if(fence.get('outboundLeaseId')!==j.claimId||fence.get('outboundLeaseUntil')<=Date.now()||
     fence.get('status')!=='CONNECTED'||!sameAttendanceSession(fence.get('sessionEpoch'),j.sessionEpoch)||evolutionReconciliationPending(fence.get('reconciliationRequired'))||fence.get('leaseUntil')>Date.now())throw channelError('EVOLUTION_ATTENDANCE_RESERVATION_INVALID');

@@ -3,6 +3,7 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { ensureFirebaseAdminApp } from '../infrastructure/firebaseAdmin';
 import { ApplicationError } from '../infrastructure/errors';
 import type { Order,OrderRepository } from './model';
+import {requireEvolutionCustomer,requireEvolutionConfirmation} from './evolutionEvidence';
 
 const db=()=>getFirestore(ensureFirebaseAdminApp());
 const key=(...values:string[])=>createHash('sha256')
@@ -41,6 +42,7 @@ export class FirestoreOrderRepository implements OrderRepository {
       .doc(key(draft.tenantId,draft.unitId,idempotencyKey));
     const counterRef=db().collection('orderSequences').doc(key(draft.tenantId,draft.unitId));
     return db().runTransaction(async tx=>{
+      await requireEvolutionCustomer(tx,db(),draft);
       const idem=await tx.get(idemRef);
       if(idem.exists){
         if(idem.get('tenantId')!==draft.tenantId||idem.get('unitId')!==draft.unitId||
@@ -82,6 +84,8 @@ export class FirestoreOrderRepository implements OrderRepository {
       if(current.status==='CANCELLED'||(current.status==='CONFIRMED'&&next.status!=='CANCELLED')||
         (current.status==='DRAFT'&&!['DRAFT','CONFIRMED','CANCELLED'].includes(next.status)))
         conflict('ORDER_TRANSITION_INVALID');
+      await requireEvolutionCustomer(tx,db(),current);
+      await requireEvolutionConfirmation(tx,db(),current,next);
       tx.set(ref,next);
       return next;
     });

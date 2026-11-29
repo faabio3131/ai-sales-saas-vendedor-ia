@@ -2,6 +2,8 @@ import {createHash} from 'node:crypto';
 import type {AIRouterInterface} from '../ai/contracts';
 import {hasInjectionMarkers,redactCommercialText} from '../ai/cognitiveContext';
 import type {BusinessProfileRevision} from '../business/model';
+import type {UnitCatalogRevision} from '../commerce/model';
+import {foodCatalogReply} from './evolutionFoodCatalog';
 import {normalizedQuestion} from '../business/service';
 import {channelDocId,channelError} from './whatsappConnections';
 import {evolutionInstance,evolutionEventId} from './evolutionClient';
@@ -15,8 +17,8 @@ export interface AttendanceJob extends AttendanceScope,AttendanceEvent {
  /** Legacy jobs omit the epoch; they may not cross into a newly verified session. */
  sessionEpoch?:string;
 }
-export interface AttendanceReply {text:string;source:'APPROVED_FACT'|'GREETING'|'HANDOFF';profileVersion:number;}
-export interface AttendanceAuthorization {profile:BusinessProfileRevision;capabilityVersion:number;}
+export interface AttendanceReply {text:string;source:'APPROVED_FACT'|'APPROVED_CATALOG'|'GREETING'|'HANDOFF';profileVersion:number;catalogVersion?:number;}
+export interface AttendanceAuthorization {profile:BusinessProfileRevision;capabilityVersion:number;foodCatalog?:UnitCatalogRevision;}
 export const attendanceHash=(...pieces:string[])=>createHash('sha256').update(JSON.stringify(pieces)).digest('hex');
 export function attendanceIds(s:AttendanceScope,e:AttendanceEvent){
  channelDocId(s.tenantId,s.unitId);
@@ -56,14 +58,18 @@ const priceOrTransaction=/\b(preco|valor|quanto|custa|pix|pagamento|paguei|cobra
 const fallback='Vou encaminhar sua solicitação para a equipe, para que receba uma informação correta.';
 /** The model selects an approved FAQ, never generates a price, promise or tool action.
  * Outbound text is rendered by the server from the current profile, not from model output. */
-export async function attendanceReply(j:AttendanceJob,profile:BusinessProfileRevision,ai:AIRouterInterface):Promise<AttendanceReply>{
+export async function attendanceReply(j:AttendanceJob,profile:BusinessProfileRevision,ai:AIRouterInterface,catalog?:UnitCatalogRevision):Promise<AttendanceReply>{
  assertAttendanceJob(j);
  if(profile.tenantId!==j.tenantId||profile.unitId!==j.unitId||
   !Number.isSafeInteger(profile.version)||profile.policy.prohibitUnverifiedClaims!==true)
   throw channelError('EVOLUTION_ATTENDANCE_PROFILE_MISMATCH');
  const result=(text:string,source:AttendanceReply['source']):AttendanceReply=>({text,source,profileVersion:profile.version});
  const q=normalizedQuestion(j.text);
- if(hasInjectionMarkers(j.text)||priceOrTransaction.test(q)||j.text.length>500)return result(fallback,'HANDOFF');
+ if(hasInjectionMarkers(j.text)||j.text.length>500)return result(fallback,'HANDOFF');
+ if(catalog&&catalog.tenantId===j.tenantId&&catalog.unitId===j.unitId&&profile.capabilityRegistry.vertical==='FOOD_SERVICE'){
+  const text=foodCatalogReply(j.text,catalog);if(text)return {...result(text,'APPROVED_CATALOG'),catalogVersion:catalog.version};
+ }
+ if(priceOrTransaction.test(q))return result(fallback,'HANDOFF');
  if(/^(oi|ola|bom dia|boa tarde|boa noite|oi tudo bem|ola tudo bem)$/.test(q))
   return result('Olá! Sou '+profile.identity.assistantName+', assistente virtual da empresa. Como posso ajudar?','GREETING');
  const safeFacts=profile.facts.filter(f=>f.answer.length<=1800&&!hasInjectionMarkers(f.answer)&&
@@ -125,14 +131,14 @@ export class EvolutionAttendanceWorker {
     }
     const auth=await this.ports.authorize(job);
     if(!auth){await this.store.finish(job,'SUPPRESSED',this.now());continue;}
-    const reply=await attendanceReply(job,auth.profile,this.ports.ai);
+    const reply=await attendanceReply(job,auth.profile,this.ports.ai,auth.foodCatalog);
     // Never send a generic or speculative response automatically. Human handoff is durable.
     if(reply.source==='HANDOFF'){await this.store.finish(job,'HANDOFF',this.now());counters.handoff++;continue;}
     const fresh=await this.ports.authorize(job);
     if(!fresh||!recentAttendance(job,this.now())){
      await this.store.finish(job,'SUPPRESSED',this.now());continue;
     }
-    if(fresh.profile.version!==auth.profile.version||fresh.capabilityVersion!==auth.capabilityVersion){
+    if(fresh.profile.version!==auth.profile.version||fresh.capabilityVersion!==auth.capabilityVersion||reply.source==='APPROVED_CATALOG'&&fresh.foodCatalog?.version!==reply.catalogVersion){
      await this.store.defer(job,this.now());continue;
     }
     const decision=await this.store.reserve(job,reply,fresh,this.now());

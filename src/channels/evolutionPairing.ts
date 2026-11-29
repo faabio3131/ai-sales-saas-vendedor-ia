@@ -12,6 +12,7 @@ import {EvolutionV2Client,GoogleEvolutionVault,evolutionInstance,evolutionTokenE
  type EvolutionVault} from './evolutionClient';
 import {stageEvolutionAttendance} from './evolutionAttendanceStore';
 import {attendanceHash} from './evolutionAttendance';
+import {takeEvolutionConversation} from './evolutionHandoff';
 import {FirestoreEvolutionProvisioning,EVOLUTION_PROVISIONING_COLLECTION,provisionPhone,type ProvisioningRequests,type ProvisionView} from './evolutionProvisioning';
 
 export type EvolutionStatus='DISABLED'|'NOT_PROVISIONED'|'DISCONNECTED'|'PAIRING'|'CONNECTED'|'UNKNOWN';
@@ -332,6 +333,7 @@ export function createEvolutionRouter(s=service()):Router{
  r.get('/units/:unitId',async(req,res,next)=>{try{res.json({ok:true,data:await s.status(req.tenantContext,req.params.unitId)});}catch(e){next(e);}});
  r.post('/units/:unitId/connect',async(req,res,next)=>{try{res.json({ok:true,data:await s.connect(req.tenantContext,req.params.unitId,req.body?.expectedOwnerPhone)});}catch(e){next(e);}});
  r.post('/units/:unitId/confirm',async(req,res,next)=>{try{res.json({ok:true,data:await s.confirm(req.tenantContext,req.params.unitId)});}catch(e){next(e);}});
+ r.post('/units/:unitId/conversations/:id/handoff',async(req,res,next)=>{try{res.json({ok:true,data:await takeEvolutionConversation(req.tenantContext,req.params.unitId,req.params.id)});}catch(e){next(e);}});
  r.post('/units/:unitId/disconnect',async(req,res,next)=>{try{res.json({ok:true,data:await s.disconnect(req.tenantContext,req.params.unitId)});}catch(e){next(e);}});
  return r;
 }

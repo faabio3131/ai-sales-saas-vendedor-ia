@@ -140,6 +140,13 @@ export class FirestoreEvolutionAttendanceStore implements AttendanceStore{
     !recentAttendance(j,now)||!sameScope(profile.data(),j)||!sameScope(cap.data(),j)||
     profile.get('latestVersion')!==authorization.profile.version||cap.get('latestVersion')!==authorization.capabilityVersion||
     reply.profileVersion!==authorization.profile.version)return 'SUPPRESSED';
+   if(reply.source==='APPROVED_CATALOG'){
+    if(!authorization.foodCatalog||reply.catalogVersion!==authorization.foodCatalog.version||authorization.foodCatalog.tenantId!==j.tenantId||authorization.foodCatalog.unitId!==j.unitId)return 'SUPPRESSED';
+    const root=this.db.collection('unitCommerceCatalogs').doc(channelDocId(j.tenantId,j.unitId));
+    const pointer=await tx.get(root);
+    const rev=await tx.get(root.collection('versions').doc(String(reply.catalogVersion)));
+    if(!sameScope(pointer.data(),j)||pointer.get('latestVersion')!==reply.catalogVersion||!sameScope(rev.data(),j)||rev.get('version')!==reply.catalogVersion||typeof rev.get('effectiveFrom')!=='string'||rev.get('effectiveFrom')>timestamp||rev.get('expiresAt')&&rev.get('expiresAt')<=timestamp)return 'SUPPRESSED';
+   }
    const plan=sub.data() as Subscription|undefined;
    if(!plan||plan.tenantId!==j.tenantId||plan.status!=='ACTIVE'||
     !(Date.parse(plan.periodStart)<=now&&Date.parse(plan.periodEnd)>now)||
@@ -152,7 +159,7 @@ export class FirestoreEvolutionAttendanceStore implements AttendanceStore{
    tx.create(r.outbox,{tenantId:j.tenantId,unitId:j.unitId,jobId:j.id,claimId:j.claimId,
     conversationId:j.conversationId,customerId:j.customerId,recipient:j.sender,
     payloadHash:attendanceHash(j.id,j.sender,reply.text),text:reply.text,source:reply.source,
-    profileVersion:reply.profileVersion,status:'RESERVED',createdAt:timestamp,...(j.sessionEpoch===undefined?{}:{sessionEpoch:j.sessionEpoch})});
+    profileVersion:reply.profileVersion,...(reply.catalogVersion===undefined?{}:{catalogVersion:reply.catalogVersion}),status:'RESERVED',createdAt:timestamp,...(j.sessionEpoch===undefined?{}:{sessionEpoch:j.sessionEpoch})});
    tx.update(r.inbox,{state:'RESERVED',leaseUntil:now+60000});return 'RESERVED';
   });
  }

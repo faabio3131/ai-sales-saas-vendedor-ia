@@ -2,6 +2,8 @@ import {describe,it,expect,vi} from 'vitest';
 import {attendanceIds,attendanceReply,assertAttendanceJob,contactCommand,EvolutionAttendanceWorker,sameAttendanceSession,
  type AttendanceJob,type AttendanceStore,type AttendancePorts,type AttendanceReply,type AttendanceReservation} from '../src/channels/evolutionAttendance';
 import type {BusinessProfileRevision} from '../src/business/model';
+import type {UnitCatalogRevision} from '../src/commerce/model';
+import {foodCatalogReply} from '../src/channels/evolutionFoodCatalog';
 import type {AIRouterInterface} from '../src/ai/contracts';
 
 const scope={tenantId:'tenant-a',unitId:'main'};
@@ -55,6 +57,20 @@ describe('Evolution attendance bridge',()=>{
    expect(sameAttendanceSession(a,b)).toBe(false);
   expect(()=>assertAttendanceJob({...job(),sessionEpoch:'invalid'})).toThrow();
   expect(()=>assertAttendanceJob({...job(),sessionEpoch:first})).not.toThrow();
+ });
+ it('renders only the active, scoped catalog with deterministic prices and hands off order requests',async()=>{
+  const food:BusinessProfileRevision={...profile,capabilityRegistry:{...profile.capabilityRegistry,vertical:'FOOD_SERVICE'}};
+  const catalog:UnitCatalogRevision={...scope,version:2,effectiveFrom:'2026-01-01T00:00:00.000Z',createdAt:event.occurredAt,createdBy:'owner',currency:'BRL',
+   items:[{id:'meal',name:'Marmita de frango',kind:'ITEM',active:true,priceMinor:2590},{id:'hidden',name:'Indisponível',kind:'ITEM',active:false,priceMinor:1},
+    {id:'pizza',name:'Pizza',kind:'PIZZA',active:true,pizza:{sizes:[{id:'large',name:'Grande',active:true}],flavors:[{id:'cheese',name:'Mussarela',active:true,pricesBySize:{large:4890}}],borders:[],addons:[],maxFlavors:2,halfHalfPricing:'MAX_FLAVOR'}}],
+   deliveryZones:[],promotions:[]};
+  const result=await attendanceReply(job('cardápio'),food,model(),catalog);
+  expect(result).toMatchObject({source:'APPROVED_CATALOG',catalogVersion:2});
+  expect(result.text).toContain('25,90');expect(result.text).toContain('48,90');expect(result.text).not.toContain('Indisponível');
+  expect((await attendanceReply(job('quanto custa Marmita de frango'),food,model(),catalog)).text).toContain('25,90');
+  expect((await attendanceReply(job('quero comprar dois'),food,model(),catalog)).source).toBe('HANDOFF');
+  expect((await attendanceReply(job('preço de Marmita de frango'),food,model(),{...catalog,unitId:'foreign'})).source).toBe('HANDOFF');
+  expect(foodCatalogReply('preço de desconhecido',catalog)).toBeNull();
  });
  it('renders the approved answer selected by AI, never model prose',async()=>{
   const ai=model();
