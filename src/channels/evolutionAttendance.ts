@@ -4,6 +4,7 @@ import {hasInjectionMarkers,redactCommercialText} from '../ai/cognitiveContext';
 import type {BusinessProfileRevision} from '../business/model';
 import type {UnitCatalogRevision} from '../commerce/model';
 import {foodCatalogReply} from './evolutionFoodCatalog';
+import {classifyCommercialRisks} from '../governance/risk';
 import {normalizedQuestion} from '../business/service';
 import {channelDocId,channelError} from './whatsappConnections';
 import {evolutionInstance,evolutionEventId} from './evolutionClient';
@@ -65,7 +66,7 @@ export async function attendanceReply(j:AttendanceJob,profile:BusinessProfileRev
   throw channelError('EVOLUTION_ATTENDANCE_PROFILE_MISMATCH');
  const result=(text:string,source:AttendanceReply['source']):AttendanceReply=>({text,source,profileVersion:profile.version});
  const q=normalizedQuestion(j.text);
- if(hasInjectionMarkers(j.text)||j.text.length>500)return result(fallback,'HANDOFF');
+ if(hasInjectionMarkers(j.text)||j.text.length>500||classifyCommercialRisks(j.text).length)return result(fallback,'HANDOFF');
  if(catalog&&catalog.tenantId===j.tenantId&&catalog.unitId===j.unitId&&profile.capabilityRegistry.vertical==='FOOD_SERVICE'){
   const text=foodCatalogReply(j.text,catalog);if(text)return {...result(text,'APPROVED_CATALOG'),catalogVersion:catalog.version};
  }

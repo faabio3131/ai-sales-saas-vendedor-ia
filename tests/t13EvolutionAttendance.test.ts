@@ -71,6 +71,9 @@ describe('Evolution attendance bridge',()=>{
   expect((await attendanceReply(job('quero comprar dois'),food,model(),catalog)).source).toBe('HANDOFF');
   expect((await attendanceReply(job('preço de Marmita de frango'),food,model(),{...catalog,unitId:'foreign'})).source).toBe('HANDOFF');
   expect(foodCatalogReply('preço de desconhecido',catalog)).toBeNull();
+  expect(foodCatalogReply('preço de Mussarela',catalog)).toContain('48,90');
+  expect((await attendanceReply(job('Tenho alergia a amendoim, posso comer?'),food,model(),catalog)).source).toBe('HANDOFF');
+  expect((await attendanceReply(job('Paguei duas vezes'),food,model(),catalog)).source).toBe('HANDOFF');
  });
  it('renders the approved answer selected by AI, never model prose',async()=>{
   const ai=model();

@@ -4,7 +4,6 @@ import {FoodOperationsPanel,exactOrderMessage} from '../src/ui/FoodOperationsPan
 import type {Order,CreateOrderInput} from '../src/orders/model';
 import type {OrderPayment} from '../src/orderPayments/model';
 const root=createRoot(document.getElementById('app')!);
-const scope={tenantId:'tenant-a',unitId:'main'};
 const customerId='evo_'+'a'.repeat(64),conversationId='evo_'+'b'.repeat(64);
 const before=new Date(Date.now()-60000).toISOString(),at=new Date().toISOString();
 let order:Order|null=null,payment:OrderPayment|null=null,mode='AI',foreign=false,firstDraft=true;

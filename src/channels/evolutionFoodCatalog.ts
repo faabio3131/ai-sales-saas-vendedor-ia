@@ -38,6 +38,17 @@ export function foodCatalogReply(text:string,catalog:UnitCatalogRevision):string
  if(!menu&&!exact)return null;
  const available=catalog.items.filter(x=>x.active&&(x.kind!=='COMBO'||!!x.components?.length&&x.components.every(c=>catalog.items.some(i=>i.id===c.itemId&&i.active&&i.kind==='ITEM'))));
  const matching=menu?available:available.filter(x=>normalizedQuestion(x.name)===exact);
+ if(!menu&&!matching.length){
+  // A pizza catalog may hold dozens of flavors under a single SKU.
+  // Resolve only one unambiguous active flavor and list its size-specific values.
+  const flavors=available.flatMap(item=>item.pizza?item.pizza.flavors.filter(x=>x.active&&normalizedQuestion(x.name)===exact).map(flavor=>({item,flavor})):[]);
+  if(flavors.length!==1)return null;
+  const {item,flavor}=flavors[0],p=item.pizza!;
+  const prices=p.sizes.filter(s=>s.active&&safeMoney(flavor.pricesBySize[s.id])).map(s=>s.name+' · '+flavor.name+' '+money(flavor.pricesBySize[s.id]));
+  if(!prices.length)return null;
+  const response=item.name+'\n'+prices.join('\n')+'\n\n'+footer;
+  return response.length<=MAX?response:null;
+ }
  if(!matching.length||!menu&&matching.length!==1)return null;
  let body=heading,printed=0,partial=false;
  for(const item of matching){
