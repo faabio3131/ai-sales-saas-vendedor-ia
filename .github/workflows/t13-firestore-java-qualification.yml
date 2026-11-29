@@ -1,0 +1,82 @@
+name: T13 Firestore Java runtime qualification (diagnostic only)
+on:
+  push:
+    branches: [diagnose/t13-firestore-java-runtime-20261129]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [runner-default, java21]
+        repetition: [1, 2, 3]
+    env:
+      NODE_ENV: test
+      T10_FIRESTORE_EMULATOR: 'true'
+      FIRESTORE_EMULATOR_HOST: 127.0.0.1:8089
+      FIREBASE_PROJECT_ID: demo-atendevende-t10
+      DIAG_RUNTIME: ${{ matrix.runtime }}
+      DIAG_REPETITION: ${{ matrix.repetition }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Verify exact scope and immutable dependencies
+        run: |
+          set -euo pipefail
+          mkdir -p diagnostic-evidence
+          test "$GITHUB_REF" = refs/heads/diagnose/t13-firestore-java-runtime-20261129
+          git diff --exit-code fe010e374505652e09f138e070818c8ab9677be7 -- src tests scripts deploy package.json package-lock.json .github/workflows/blk010-validation.yml
+          test -z "${GOOGLE_APPLICATION_CREDENTIALS:-}"
+          npm ci --no-audit --no-fund
+          curl --fail --location --retry 3 --retry-delay 1 --output /tmp/firestore-emulator.jar https://storage.googleapis.com/firebase-preview-drop/emulator/cloud-firestore-emulator-v1.19.8.jar
+          node scripts/t13FirestoreEmulatorIntegrity.mjs /tmp/firestore-emulator.jar
+          printf 'base=fe010e374505652e09f138e070818c8ab9677be7\nruntime=%s\nrepetition=%s\n' "$DIAG_RUNTIME" "$DIAG_REPETITION" > diagnostic-evidence/manifest.txt
+          sha256sum /tmp/firestore-emulator.jar package-lock.json scripts/t13FirestoreSdkContention.mjs scripts/t13FirestoreEmulatorHarness.sh >> diagnostic-evidence/manifest.txt
+          node --version >> diagnostic-evidence/manifest.txt
+          java -version 2>&1 | tee diagnostic-evidence/default-java.log
+      - name: Fixed 24-scenario SDK matrix with no retries
+        run: |
+          set -euo pipefail
+          test -z "${GOOGLE_APPLICATION_CREDENTIALS:-}"
+          case "$DIAG_RUNTIME" in
+            runner-default) ;;
+            java21)
+              test -n "${JAVA_HOME_21_X64:-}"
+              export JAVA_HOME="$JAVA_HOME_21_X64"
+              export PATH="$JAVA_HOME/bin:$PATH"
+              test "$(readlink -f "$(command -v java)")" = "$(readlink -f "$JAVA_HOME/bin/java")"
+              java -version 2>&1 | grep -E 'version "21(\.|")'
+              ;;
+            *) exit 1 ;;
+          esac
+          java -version 2>&1 | tee diagnostic-evidence/selected-java.log
+          command -v java >> diagnostic-evidence/manifest.txt
+          status=0
+          for scope in shared disjoint; do
+            for reads in parallel batched; do
+              label="sdk-$scope-$reads"
+              if bash scripts/t13FirestoreEmulatorHarness.sh "$label" env DIAG_SCOPE="$scope" DIAG_READS="$reads" timeout 300s node scripts/t13FirestoreSdkContention.mjs 2>&1 | tee "diagnostic-evidence/$label.log"; then
+                echo "$label PASS" | tee -a diagnostic-evidence/results.txt
+              else
+                echo "$label FAIL" | tee -a diagnostic-evidence/results.txt
+                status=1
+              fi
+            done
+          done
+          exit "$status"
+      - name: Preserve all results, including failed rounds
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: java-${{ matrix.runtime }}-r${{ matrix.repetition }}
+          path: diagnostic-evidence/
+          if-no-files-found: error
+          retention-days: 30
