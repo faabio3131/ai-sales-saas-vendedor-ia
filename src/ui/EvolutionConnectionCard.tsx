@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {QrCode} from 'lucide-react';
 type Status='DISABLED'|'NOT_PROVISIONED'|'DISCONNECTED'|'PAIRING'|'CONNECTED'|'UNKNOWN';
-type Overview={status:Status;connected:boolean;qrCode?:string;expiresInSeconds?:number;commercialEnabled:false;reconciliationRequired?:boolean;selfService?:'REQUIRED'|'PENDING'|'READY'|'BLOCKED'};
+type Overview={status:Status;connected:boolean;qrCode?:string;expiresInSeconds?:number;commercialEnabled:false;reconciliationRequired?:boolean;selfService?:'REQUIRED'|'PENDING'|'READY'|'BLOCKED';confirmationAvailable?:true};
 const labels:Record<Status,string>={DISABLED:'Homologação pendente',NOT_PROVISIONED:'Aguardando configuração segura',DISCONNECTED:'Desconectado',PAIRING:'Aguardando leitura ou confirmação',CONNECTED:'Sessão conectada',UNKNOWN:'Estado remoto não confirmado'};
 const messages:Record<string,string>={
  EVOLUTION_PROVISION_PHONE_INVALID:'Informe um número brasileiro válido, com DDD.',
@@ -56,6 +56,8 @@ export function EvolutionConnectionCard({tenantId,unitId}:{tenantId:string;unitI
    if(ctrl.signal.aborted)return;
    if(!response.ok||result?.ok!==true||!result.data||typeof result.data.status!=='string'||!Object.hasOwn(labels,result.data.status)||
     (result.data.selfService!==undefined&&!['REQUIRED','PENDING','READY','BLOCKED'].includes(result.data.selfService))||
+    (result.data.confirmationAvailable!==undefined&&(result.data.confirmationAvailable!==true||result.data.selfService!=='READY'||result.data.status!=='PAIRING'||!!result.data.reconciliationRequired))||
+    (result.data.qrCode!==undefined&&(action!=='connect'||result.data.status!=='PAIRING'||typeof result.data.qrCode!=='string'||!/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(result.data.qrCode)||result.data.qrCode.length>220100||!Number.isInteger(result.data.expiresInSeconds)||result.data.expiresInSeconds!<1||result.data.expiresInSeconds!>30))||
     result.data.connected!==(result.data.status==='CONNECTED')||result.data.commercialEnabled!==false||result.data.reconciliationRequired!==undefined&&typeof result.data.reconciliationRequired!=='boolean'){
     const code=result?.error?.code;
     if(action==='disconnect'&&(code==='EVOLUTION_LOGOUT_RECONCILIATION_REQUIRED'||code==='EVOLUTION_LOGOUT_UNCONFIRMED'))
@@ -63,17 +65,21 @@ export function EvolutionConnectionCard({tenantId,unitId}:{tenantId:string;unitI
     setError(typeof code==='string'&&Object.hasOwn(messages,code)?messages[code]:genericError);return;
    }
    const d=result.data;
-   setData(d);
+   // A read-only poll must not erase the current QR or extend its lifetime.
+   const retainQr=action===''&&d.status==='PAIRING'&&d.selfService==='READY'&&!d.reconciliationRequired&&expires>Date.now();
+   setData(old=>retainQr&&old?.qrCode?{...d,qrCode:old.qrCode}:d);
    if(d.selfService==='BLOCKED'||d.connected||d.qrCode)autoQr.current=false;
    if(d.selfService==='PENDING')setPhone('');
-   const seconds=d.status==='PAIRING'&&d.qrCode?.startsWith('data:image/png;base64,')?Math.min(30,d.expiresInSeconds??0):0;
-   setRemaining(seconds);setExpires(seconds?Date.now()+seconds*1000:0);
+   if(!retainQr){
+    const seconds=d.status==='PAIRING'&&d.qrCode?d.expiresInSeconds??0:0;
+    setRemaining(seconds);setExpires(seconds?Date.now()+seconds*1000:0);
+   }
   }catch{if(!ctrl.signal.aborted)setError(genericError);}
   finally{if(active.current===ctrl){active.current=null;if(!ctrl.signal.aborted)setBusy(false);}}
  }
  useEffect(()=>{autoQr.current=false;pollCount.current=0;setPhone('');void request('');return ()=>{active.current?.abort();active.current=null;autoQr.current=false;};},[root,tenantId]);
  useEffect(()=>{
-  if(data?.selfService==='READY'&&autoQr.current&&!busy&&!error){autoQr.current=false;void request('connect');return;}
+  if(data?.selfService==='READY'&&data.status==='DISCONNECTED'&&autoQr.current&&!busy&&!error){autoQr.current=false;void request('connect');return;}
   if(data?.selfService!=='PENDING'||error)return;
   const timer=window.setInterval(()=>{
    if(active.current)return;
@@ -81,7 +87,15 @@ export function EvolutionConnectionCard({tenantId,unitId}:{tenantId:string;unitI
    pollCount.current++;void request('');
   },2500);
   return ()=>window.clearInterval(timer);
- },[data?.selfService,busy,error,root,tenantId]);
+ },[data?.selfService,data?.status,busy,error,root,tenantId]);
+ useEffect(()=>{
+  // Automatic confirmation is limited to the current explicitly requested QR,
+  // stops on error/expiry, and never runs for a legacy or paused session.
+  if(data?.selfService!=='READY'||data.status!=='PAIRING'||data.reconciliationRequired||busy||error||expires<=Date.now())return;
+  if(data.confirmationAvailable){void request('confirm');return;}
+  const timer=window.setInterval(()=>{if(!active.current&&Date.now()<expires)void request('');},2500);
+  return ()=>window.clearInterval(timer);
+ },[data?.selfService,data?.status,data?.confirmationAvailable,data?.reconciliationRequired,busy,error,expires,root,tenantId]);
  useEffect(()=>{
   if(!expires)return;
   const tick=()=>{const left=Math.max(0,Math.ceil((expires-Date.now())/1000));setRemaining(left);
@@ -105,6 +119,7 @@ export function EvolutionConnectionCard({tenantId,unitId}:{tenantId:string;unitI
   {data?.qrCode&&remaining>0&&<div className="mt-3 rounded-lg bg-white p-3">
    <img alt="QR Code temporário para conectar o WhatsApp" src={data.qrCode} className="mx-auto h-48 w-48" />
    <p className="mt-2 text-center text-sm text-slate-950">WhatsApp → Aparelhos conectados → Conectar aparelho. Expira em {remaining}s.</p>
+   {data.selfService==='READY'&&!data.reconciliationRequired&&<p className="mt-1 text-center text-xs text-slate-800">Após a leitura, a confirmação será automática.</p>}
   </div>}
   <div className="mt-3 flex flex-wrap gap-2">
    <button type="button" disabled={busy||pendingProvision||blockedProvision||(!available&&!required)||data?.connected||(required&&!validPhone)} onClick={()=>{if(required){autoQr.current=true;pollCount.current=0;void request('connect','55'+localPhone);}else void request('connect');}} className="min-h-11 rounded-lg bg-emerald-500 px-3 text-sm font-semibold text-slate-950 disabled:opacity-50">{data?.status==='PAIRING'?'Gerar novo QR Code':'Conectar WhatsApp'}</button>

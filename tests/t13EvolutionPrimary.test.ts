@@ -190,6 +190,31 @@ describe('Evolution primary channel — provider contract and isolated QR',()=>{
   x.client.state.mockResolvedValueOnce('open');
   await expect(x.service.confirm(ctx(),u)).resolves.toMatchObject({status:'CONNECTED',commercialEnabled:false});
  });
+ it('exposes an open-session confirmation hint only for a fresh self-service QR without changing the binding',async()=>{
+  const provisioning={status:vi.fn(async()=>'READY' as const),request:vi.fn(async()=>'READY' as const)};
+  const x=setup(provisioning);
+  await expect(x.service.connect(ctx(),u)).resolves.toMatchObject({status:'PAIRING',selfService:'READY',qrCode:qr,connected:false});
+  const binding=await x.store.get({tenantId:t,unitId:u});
+  expect(binding?.status).toBe('PAIRING');
+  expect(await x.service.status(ctx(),u)).toMatchObject({status:'PAIRING',selfService:'READY',connected:false});
+  expect((await x.service.status(ctx(),u)).confirmationAvailable).toBeUndefined();
+  x.client.state.mockResolvedValue('connecting');
+  expect((await x.service.status(ctx(),u)).confirmationAvailable).toBeUndefined();
+  x.client.state.mockResolvedValue('open');
+  expect(await x.service.status(ctx(),u)).toMatchObject({status:'PAIRING',selfService:'READY',confirmationAvailable:true,connected:false,commercialEnabled:false});
+  expect(await x.store.get({tenantId:t,unitId:u})).toEqual(binding);
+  expect(x.client.ownerPhone).not.toHaveBeenCalled();
+  x.client.ownerPhone.mockRejectedValueOnce(channelError('EVOLUTION_OWNER_UNVERIFIED'));
+  await expect(x.service.confirm(ctx(),u)).rejects.toMatchObject({code:'EVOLUTION_OWNER_UNVERIFIED'});
+  expect((await x.store.get({tenantId:t,unitId:u}))?.status).not.toBe('CONNECTED');
+  await expect(x.service.confirm(ctx(),u)).resolves.toMatchObject({status:'CONNECTED',connected:true,commercialEnabled:false});
+  expect((await x.service.status(ctx(),u)).confirmationAvailable).toBeUndefined();
+  // A normal GET never releases an uncertain logout or advertises automatic confirmation.
+  x.client.logout.mockRejectedValueOnce(channelError('EVOLUTION_LOGOUT_UNCONFIRMED','CONFLICT'));
+  await expect(x.service.disconnect(ctx(),u)).rejects.toMatchObject({code:'EVOLUTION_LOGOUT_UNCONFIRMED'});
+  expect(await x.service.status(ctx(),u)).toMatchObject({status:'PAIRING',reconciliationRequired:true,connected:false});
+  expect((await x.service.status(ctx(),u)).confirmationAvailable).toBeUndefined();
+ });
  it('returns a temporary QR only after webhook configuration; confirms actual open state after scan',async()=>{
   const x=setup();
   expect(await x.service.connect(ctx(),u)).toEqual({status:'PAIRING',connected:false,qrCode:qr,expiresInSeconds:30,commercialEnabled:false});

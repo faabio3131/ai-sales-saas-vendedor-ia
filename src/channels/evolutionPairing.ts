@@ -15,7 +15,7 @@ import {attendanceHash} from './evolutionAttendance';
 import {FirestoreEvolutionProvisioning,EVOLUTION_PROVISIONING_COLLECTION,provisionPhone,type ProvisioningRequests,type ProvisionView} from './evolutionProvisioning';
 
 export type EvolutionStatus='DISABLED'|'NOT_PROVISIONED'|'DISCONNECTED'|'PAIRING'|'CONNECTED'|'UNKNOWN';
-export type EvolutionOverview={status:EvolutionStatus;connected:boolean;qrCode?:string;expiresInSeconds?:number;commercialEnabled:false;reconciliationRequired?:boolean;selfService?:ProvisionView};
+export type EvolutionOverview={status:EvolutionStatus;connected:boolean;qrCode?:string;expiresInSeconds?:number;commercialEnabled:false;reconciliationRequired?:boolean;selfService?:ProvisionView;confirmationAvailable?:true};
 type Scope={tenantId:string;unitId:string};
 type Binding=Scope&{instanceName:string;status:EvolutionStatus;leaseId:string;leaseUntil:number;updatedAt:string;ownerPhone?:string;reconciliationRequired?:boolean;outboundLeaseId?:string;outboundLeaseUntil?:number};
 export interface EvolutionStore{
@@ -174,15 +174,23 @@ export class EvolutionPairingService{
   const c=await this.credential(s);if(!c){if(provision==='READY')throw channelError('EVOLUTION_VAULT_UNAVAILABLE','PROVIDER');return overview('NOT_PROVISIONED');}
   const binding=await this.deps.store.get(s);
   const pause=evolutionReconciliationPending(binding?.reconciliationRequired);
-  if(binding&&binding.leaseUntil>Date.now())return overview('PAIRING',pause);
+  const selfService=provision==='READY'?{selfService:provision}:{};
+  if(binding&&binding.leaseUntil>Date.now())return {...overview('PAIRING',pause),...selfService};
   const state=await this.deps.client.state(c);
   if(state==='open'){
-   if(!binding||binding.status!=='CONNECTED')return overview('PAIRING',pause);
+   if(!binding||binding.status!=='CONNECTED'){
+    // Read-only hint: remote open is NOT a verified owner or connected session.
+    // Only a fresh self-service pairing without a reconciliation/outbound fence
+    // can be automatically confirmed through the existing authorized POST.
+    const ready=provision==='READY'&&binding?.status==='PAIRING'&&!pause&&!binding.outboundLeaseId;
+    return {...overview('PAIRING',pause),...selfService,...(ready?{confirmationAvailable:true as const}:{})};
+   }
    if(await this.deps.client.ownerPhone(c)!==binding.ownerPhone)throw channelError('EVOLUTION_OWNER_UNVERIFIED');
    await this.deps.client.verifyWebhook(c,this.deps.callback(s));
-   return overview('CONNECTED',pause);
+   return {...overview('CONNECTED',pause),...selfService};
   }
-  return {...overview(state==='connecting'?'PAIRING':binding&&binding.status!=='DISCONNECTED'?'UNKNOWN':'DISCONNECTED',pause),...(provision==='READY'?{selfService:provision}:{})};
+  const waiting=provision==='READY'&&binding?.status==='PAIRING'&&!pause;
+  return {...overview(state==='connecting'||waiting?'PAIRING':binding&&binding.status!=='DISCONNECTED'?'UNKNOWN':'DISCONNECTED',pause),...selfService};
  }
  async connect(ctx:TenantContext|undefined,u:string,phone?:unknown):Promise<EvolutionOverview>{
   const s=await this.scope(ctx,u);
@@ -210,7 +218,7 @@ export class EvolutionPairingService{
    }
    const qrCode=await this.deps.client.qr(c);
    await this.deps.store.finish(s,lease,'PAIRING');
-   return {...overview('PAIRING',pause),qrCode,expiresInSeconds:30};
+   return {...overview('PAIRING',pause),qrCode,expiresInSeconds:30,...(provision==='READY'?{selfService:provision}:{})};
   }catch(e){await this.releaseAfterFailure(s,lease);throw e;}
  }
  async confirm(ctx:TenantContext|undefined,u:string):Promise<EvolutionOverview>{
