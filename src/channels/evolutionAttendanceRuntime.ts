@@ -61,7 +61,8 @@ export function createEvolutionAttendanceRuntime(env:NodeJS.ProcessEnv=process.e
     !await binding(j))return null;
    const food=profile.capabilityRegistry.vertical==='FOOD_SERVICE'?await caps.resolve(ctx,j.unitId,'FOOD_ORDERING'):null;
    const catalog=food?.authorized&&food.assignmentVersion===cap.assignmentVersion?await catalogs.effective(j.tenantId,j.unitId,new Date().toISOString()):null;
-   return {profile,capabilityVersion:cap.assignmentVersion,...(catalog?{foodCatalog:catalog}:{})};
+   const scopedCatalog=catalog&&catalog.tenantId===j.tenantId&&catalog.unitId===j.unitId&&Number.isSafeInteger(catalog.version)&&catalog.version>0?catalog:null;
+   return {profile,capabilityVersion:cap.assignmentVersion,...(scopedCatalog?{foodCatalog:scopedCatalog}:{})};
   },
   async send(j,text){
    if(!enabled())throw channelError('EVOLUTION_ATTENDANCE_DISABLED');
@@ -74,7 +75,7 @@ export function createEvolutionAttendanceRuntime(env:NodeJS.ProcessEnv=process.e
     out.get('payloadHash')!==attendanceHash(j.id,j.sender,text))throw channelError('EVOLUTION_ATTENDANCE_RESERVATION_INVALID');
    if(out.get('source')==='APPROVED_CATALOG'){
     const current=await catalogs.effective(j.tenantId,j.unitId,new Date().toISOString());
-    if(!current||current.version!==out.get('catalogVersion'))throw channelError('EVOLUTION_ATTENDANCE_CATALOG_STALE');
+    if(!current||current.tenantId!==j.tenantId||current.unitId!==j.unitId||current.version!==out.get('catalogVersion'))throw channelError('EVOLUTION_ATTENDANCE_CATALOG_STALE');
    }
    const fence=await db.collection('merchantEvolutionConnections').doc(channelDocId(j.tenantId,j.unitId)).get();
    if(fence.get('outboundLeaseId')!==j.claimId||fence.get('outboundLeaseUntil')<=Date.now()||

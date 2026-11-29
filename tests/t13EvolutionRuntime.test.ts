@@ -2,6 +2,8 @@ import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {createEvolutionAttendanceRuntime} from '../src/channels/evolutionAttendanceRuntime';
 import {FirestoreEvolutionAttendanceStore} from '../src/channels/evolutionAttendanceStore';
 import {FirestoreBusinessProfileRepository} from '../src/business/firestoreRepository';
+import {FirestoreUnitCatalogRepository} from '../src/commerce/firestoreRepository';
+import type {UnitCatalogRevision} from '../src/commerce/model';
 import {CapabilityRegistryService} from '../src/capabilities/service';
 import {FeatureEntitlementService} from '../src/plans/service';
 import {FirestoreWhatsAppConnectionStore,channelDocId} from '../src/channels/whatsappConnections';
@@ -27,12 +29,14 @@ const env:NodeJS.ProcessEnv={NODE_ENV:'production',EVOLUTION_PAIRING_ENABLED:'tr
  ATENDEVENDE_PILOT_LIVE_ENABLED:'true',ATENDEVENDE_PILOT_GO_LIVE_APPROVED:'true',
  ATENDEVENDE_PILOT_ALLOWED_UNITS:JSON.stringify({[s.tenantId]:{[s.unitId]:['WHATSAPP_OUTBOUND']}}),
  PUBLIC_APP_URL:'https://app.atendevendeia.com.br',EVOLUTION_API_ORIGIN:'https://evolution-app.atendevendeia.com.br'};
-function fixture(expiredFence=false){
- const at=new Date().toISOString(),event={externalMessageId:'fixture-in',sender:'5511999999999',text:'Oi',occurredAt:at};
+function fixture(expiredFence=false,food=false,text='Oi'){
+ const at=new Date().toISOString(),event={externalMessageId:'fixture-in',sender:'5511999999999',text,occurredAt:at};
  const job:AttendanceJob={...s,...event,...attendanceIds(s,event),receivedAt:at,state:'RECEIVED'};
  const profile:BusinessProfileRevision={...s,version:1,effectiveFrom:at,createdAt:at,createdBy:'fixture',
-  identity:{assistantName:'Fixture',voiceStyle:'PROFESSIONAL'},capabilityRegistry:{vertical:'OTHER',capabilities:[],operationMode:'NATIVE_OPERATIONS',integrationStatus:'NOT_CONFIGURED'},
+  identity:{assistantName:'Fixture',voiceStyle:'PROFESSIONAL'},capabilityRegistry:{vertical:food?'FOOD_SERVICE':'OTHER',capabilities:[],operationMode:'NATIVE_OPERATIONS',integrationStatus:'NOT_CONFIGURED'},
   policy:{timezone:'America/Sao_Paulo',locale:'pt-BR',memoryRetentionDays:90,personalMemoryDefault:'DENY',prohibitUnverifiedClaims:true},facts:[]};
+ const catalog:UnitCatalogRevision={...s,version:1,currency:'BRL',effectiveFrom:at,createdAt:at,createdBy:'fixture',items:[{id:'meal',name:'Marmita',kind:'ITEM',active:true,priceMinor:2590}],deliveryZones:[],promotions:[]};
+ const readCatalog=vi.spyOn(FirestoreUnitCatalogRepository.prototype,'effective').mockResolvedValue(catalog);
  const cred={...s,instanceName:evolutionInstance(s.tenantId,s.unitId),apiKey:'A'.repeat(40),webhookToken:'B'.repeat(40),expectedOwnerPhone:owner};
  fake.docs.set(key,{...s,instanceName:cred.instanceName,status:'CONNECTED',ownerPhone:owner,leaseUntil:0,outboundLeaseId:''});
  fake.docs.set('evolutionPhoneReservations/'+attendanceHash(owner),{...s,instanceName:cred.instanceName,ownerPhone:owner});
@@ -40,15 +44,15 @@ function fixture(expiredFence=false){
  const recover=vi.spyOn(store,'recover').mockResolvedValue(0);
  const pending=vi.spyOn(store,'pending').mockResolvedValue([job]);
  vi.spyOn(store,'claim').mockImplementation(async(j,claimId,now)=>({...j,claimId,leaseUntil:now+120000,state:'PROCESSING'}));
- vi.spyOn(store,'reserve').mockImplementation(async(j,reply,_auth,now)=>{
+ const reserve=vi.spyOn(store,'reserve').mockImplementation(async(j,reply,_auth,now)=>{
   fake.docs.set(key,{...fake.docs.get(key),outboundLeaseId:j.claimId,outboundLeaseUntil:now+(expiredFence?-1:60000)});
-  fake.docs.set('evolutionAttendanceOutbox/'+j.id,{...s,status:'RESERVED',claimId:j.claimId,recipient:j.sender,payloadHash:attendanceHash(j.id,j.sender,reply.text)});
+  fake.docs.set('evolutionAttendanceOutbox/'+j.id,{...s,status:'RESERVED',claimId:j.claimId,recipient:j.sender,payloadHash:attendanceHash(j.id,j.sender,reply.text),source:reply.source,catalogVersion:reply.catalogVersion});
   return 'RESERVED';
  });
  const finish=vi.spyOn(store,'finish').mockResolvedValue(undefined);
  vi.spyOn(store,'defer').mockResolvedValue(undefined);
  vi.spyOn(FirestoreBusinessProfileRepository.prototype,'effective').mockResolvedValue(profile);
- vi.spyOn(CapabilityRegistryService.prototype,'resolve').mockImplementation(async(ctx,unitId,capability)=>({tenantId:ctx.tenantId,unitId,capability:capability as CapabilityId,authorized:true,status:'ALLOWED_INTERNAL',assignmentVersion:1,commercialGoLiveAuthorized:false}));
+ const resolve=vi.spyOn(CapabilityRegistryService.prototype,'resolve').mockImplementation(async(ctx,unitId,capability)=>({tenantId:ctx.tenantId,unitId,capability:capability as CapabilityId,authorized:true,status:'ALLOWED_INTERNAL',assignmentVersion:1,commercialGoLiveAuthorized:false}));
  const plan=vi.spyOn(FeatureEntitlementService.prototype,'canUse').mockResolvedValue(true);
  vi.spyOn(FirestoreWhatsAppConnectionStore.prototype,'get').mockResolvedValue(null);
  vi.spyOn(GoogleEvolutionVault.prototype,'load').mockResolvedValue(cred);
@@ -56,7 +60,7 @@ function fixture(expiredFence=false){
  vi.spyOn(EvolutionV2Client.prototype,'ownerPhone').mockResolvedValue(owner);
  vi.spyOn(EvolutionV2Client.prototype,'verifyWebhook').mockResolvedValue(undefined);
  const send=vi.spyOn(EvolutionV2Client.prototype,'sendText').mockResolvedValue('fixture-out');
- return {recover,pending,finish,plan,send};
+ return {recover,pending,finish,plan,send,resolve,readCatalog,catalog,reserve};
 }
 beforeEach(()=>{fake.docs.clear();fake.reads.mockClear();});
 afterEach(()=>vi.restoreAllMocks());
@@ -92,6 +96,54 @@ describe('Evolution composed runtime (isolated ports)',()=>{
    expect(result.sent).toBe(0);expect(f.finish).toHaveBeenCalledWith(expect.objectContaining(s),'SUPPRESSED',expect.any(Number));
   }
   expect(f.send).not.toHaveBeenCalled();
+ });
+ it('uses the authorized unit catalog across classification, reservation and final send',async()=>{
+  const f=fixture(false,true,'cardápio');
+  const r=await createEvolutionAttendanceRuntime(env).runOnce();
+  expect(r.sent).toBe(1);
+  expect(f.readCatalog).toHaveBeenCalledTimes(3);
+  expect(f.readCatalog.mock.calls.every(x=>x[0]===s.tenantId&&x[1]===s.unitId)).toBe(true);
+  expect(f.reserve).toHaveBeenCalledWith(expect.objectContaining(s),expect.objectContaining({source:'APPROVED_CATALOG',catalogVersion:1}),expect.objectContaining({foodCatalog:f.catalog}),expect.any(Number));
+  expect(f.send.mock.calls[0][2]).toContain('25,90');
+ });
+ it('suppresses catalog access when the food capability is denied or has a different assignment version',async()=>{
+  for(const mismatch of [false,true]){
+   const f=fixture(false,true,'cardápio');
+   const original=f.resolve.getMockImplementation()!;
+   f.resolve.mockImplementation(async(...args)=>{
+    const cap=await original(...args);
+    return args[2]==='FOOD_ORDERING'?{...cap,authorized:mismatch,assignmentVersion:mismatch?2:1}:cap;
+   });
+   const r=await createEvolutionAttendanceRuntime(env).runOnce();
+   expect(r.sent).toBe(0);expect(r.handoff).toBe(1);
+   expect(f.readCatalog).not.toHaveBeenCalled();expect(f.reserve).not.toHaveBeenCalled();expect(f.send).not.toHaveBeenCalled();
+   vi.restoreAllMocks();fake.docs.clear();
+  }
+ });
+ it('rejects absent or foreign catalog at authorization, and detects a revision change before reservation',async()=>{
+  for(const scenario of ['missing','foreign','changed'] as const){
+   const f=fixture(false,true,'cardápio');
+   if(scenario==='missing')f.readCatalog.mockResolvedValue(null);
+   if(scenario==='foreign')f.readCatalog.mockResolvedValue({...f.catalog,tenantId:'foreign'});
+   if(scenario==='changed')f.readCatalog.mockResolvedValueOnce(f.catalog).mockResolvedValue({...f.catalog,version:2});
+   const r=await createEvolutionAttendanceRuntime(env).runOnce();
+   expect(r.sent).toBe(0);expect(f.reserve).not.toHaveBeenCalled();expect(f.send).not.toHaveBeenCalled();
+   if(scenario==='changed')expect(f.finish).not.toHaveBeenCalled();
+   else expect(r.handoff).toBe(1);
+   vi.restoreAllMocks();fake.docs.clear();
+  }
+ });
+ it('never sends reserved prices after the catalog expires, changes or returns outside its unit',async()=>{
+  for(const scenario of ['expired','changed','foreign'] as const){
+   const f=fixture(false,true,'cardápio');
+   f.readCatalog.mockResolvedValueOnce(f.catalog).mockResolvedValueOnce(f.catalog)
+    .mockResolvedValueOnce(scenario==='expired'?null:scenario==='changed'?{...f.catalog,version:2}:{...f.catalog,unitId:'foreign'});
+   const r=await createEvolutionAttendanceRuntime(env).runOnce();
+   expect(f.reserve).toHaveBeenCalledTimes(1);expect(f.send).not.toHaveBeenCalled();
+   expect(r.uncertain).toBe(1);
+   expect(f.finish).toHaveBeenCalledWith(expect.objectContaining(s),'UNKNOWN',expect.any(Number));
+   vi.restoreAllMocks();fake.docs.clear();
+  }
  });
  it('fails closed on expired outbound fencing and never retries an uncertain send',async()=>{
   const f=fixture(true),result=await createEvolutionAttendanceRuntime(env).runOnce();
