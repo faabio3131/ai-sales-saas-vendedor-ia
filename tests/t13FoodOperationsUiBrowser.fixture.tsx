@@ -55,9 +55,11 @@ window.fetch=async(input,init)=>{
  throw Error('unexpected endpoint '+url);
 };
 const text=()=>document.body.textContent??'';
-function button(label:string){const b=[...document.querySelectorAll<HTMLButtonElement>('button')].find(x=>x.textContent?.trim()===label);check(b&&!b.disabled,'button unavailable '+label);return b;}
+function findButton(label:string){return [...document.querySelectorAll<HTMLButtonElement>('button')].find(x=>x.textContent?.trim()===label);}
+function button(label:string){const b=findButton(label);check(b&&!b.disabled,'button unavailable '+label);return b;}
 function click(label:string){flushSync(()=>button(label).click());}
 async function until(predicate:()=>unknown,msg:string){for(let i=0;i<200;i++){if(predicate())return;await new Promise(r=>setTimeout(r,20));}throw Error(msg+' '+text().slice(0,1800));}
+async function readyButton(label:string){await until(()=>{const b=findButton(label);return !!b&&!b.disabled;},'button did not become enabled: '+label);}
 function field<T extends HTMLInputElement|HTMLSelectElement>(label:string):T{
  const l=[...document.querySelectorAll('label')].find(x=>x.textContent?.trim().startsWith(label));const e=l?.querySelector<T>('input, select');check(e,'missing field '+label);return e;
 }
@@ -74,14 +76,18 @@ async function run(){
  change(product,'meal');click('Adicionar ao pedido');
  change(field<HTMLSelectElement>('Recebimento'),'DELIVERY');change(field<HTMLInputElement>('Endereço completo'),'Rua Teste 123 CEP 01001000');
  click('Calcular e registrar rascunho');await until(()=>text().includes('Solicitação pendente de verificação'),'uncertain create not retained');
+ // The pending operation is visible before the request settles. A real user
+ // must wait for the retry control to become enabled; do not bypass disabled.
+ await readyButton('Consultar/repetir mesma solicitação');
+ check(calls.filter(x=>x.method==='POST'&&x.url==='/api/orders/units/main').length===1,'duplicate create before retry');
  click('Consultar/repetir mesma solicitação');await until(()=>text().includes('Pedido nº 1 — Rascunho'),'draft missing');
  check(created===1&&text().includes('30,90'),'duplicate or wrong total');
- click('Consultar confirmação recebida');await until(()=>text().includes('Mensagem localizada.'),'proof not read');
- click('Confirmar pedido com evidência');await until(()=>text().includes('Pedido nº 1 — Confirmado')&&text().includes('Nenhum pagamento registrado'),'confirm missing');
- click('Registrar forma de pagamento combinada');await until(()=>text().includes('Aguardando recebimento')&&text().includes('Confirmar recebimento presencial'),'pending COD absent');
+ await readyButton('Consultar confirmação recebida');click('Consultar confirmação recebida');await until(()=>text().includes('Mensagem localizada.'),'proof not read');
+ await readyButton('Confirmar pedido com evidência');click('Confirmar pedido com evidência');await until(()=>text().includes('Pedido nº 1 — Confirmado')&&text().includes('Nenhum pagamento registrado'),'confirm missing');
+ await readyButton('Registrar forma de pagamento combinada');click('Registrar forma de pagamento combinada');await until(()=>text().includes('Aguardando recebimento')&&text().includes('Confirmar recebimento presencial'),'pending COD absent');
  change(field<HTMLInputElement>('Referência do comprovante'),'caixa-fixture');change(field<HTMLInputElement>('Valor efetivamente recebido'),'3090');window.confirm=()=>true;
- click('Confirmar recebimento presencial');await until(()=>text().includes('Recebimento registrado'),'collection missing');
- click('Liberar para cozinha');await until(()=>text().includes('Cozinha: Na fila'),'kitchen release absent');
+ await readyButton('Confirmar recebimento presencial');click('Confirmar recebimento presencial');await until(()=>text().includes('Recebimento registrado'),'collection missing');
+ await readyButton('Liberar para cozinha');click('Liberar para cozinha');await until(()=>text().includes('Cozinha: Na fila'),'kitchen release absent');
  foreign=true;click('Atualizar cardápio e pedidos');await until(()=>!!document.querySelector('[role=alert]'),'foreign order not rejected');
  check(!text().includes('Pedido nº 1'),'foreign order displayed');
  foreign=false;mount('tenant-b','OWNER');await until(()=>text().includes('Cliente B'),'tenant B not loaded');check(!text().includes('Cliente A')&&!text().includes('Pedido nº 1'),'cross-tenant UI leak');
