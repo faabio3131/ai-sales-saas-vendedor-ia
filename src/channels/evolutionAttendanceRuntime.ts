@@ -12,6 +12,7 @@ import {createRuntimeAIRouter} from '../ai/runtime';
 import {channelDocId,channelError,evolutionReconciliationPending,FirestoreWhatsAppConnectionStore} from './whatsappConnections';
 import {EvolutionV2Client,GoogleEvolutionVault} from './evolutionClient';
 import {FirestoreEvolutionAttendanceStore} from './evolutionAttendanceStore';
+import {FirestoreEvolutionContextReader} from './evolutionContext';
 import {EvolutionAttendanceWorker,attendanceHash,assertAttendanceJob,recentAttendance,sameAttendanceSession,type AttendanceJob} from './evolutionAttendance';
 
 /** Worker only. No HTTP endpoint can initiate a send or bypass the commercial gate. */
@@ -20,7 +21,7 @@ export function createEvolutionAttendanceRuntime(env:NodeJS.ProcessEnv=process.e
  const caps=new CapabilityRegistryService(new FirestoreCapabilityRepository(),profiles);
  const plans=new FeatureEntitlementService(new FirestoreSubscriptionRepository());
  const meta=new FirestoreWhatsAppConnectionStore();
- const db=getFirestore(ensureFirebaseAdminApp());
+ const db=getFirestore(ensureFirebaseAdminApp()),contextReader=new FirestoreEvolutionContextReader(db);
  const vault=new GoogleEvolutionVault();
  const client=new EvolutionV2Client(env.EVOLUTION_API_ORIGIN??'');
  const enabled=()=>env.EVOLUTION_PAIRING_ENABLED==='true'&&env.EVOLUTION_INBOUND_ENABLED==='true'&&
@@ -62,7 +63,7 @@ export function createEvolutionAttendanceRuntime(env:NodeJS.ProcessEnv=process.e
    const food=profile.capabilityRegistry.vertical==='FOOD_SERVICE'?await caps.resolve(ctx,j.unitId,'FOOD_ORDERING'):null;
    const catalog=food?.authorized&&food.assignmentVersion===cap.assignmentVersion?await catalogs.effective(j.tenantId,j.unitId,new Date().toISOString()):null;
    const scopedCatalog=catalog&&catalog.tenantId===j.tenantId&&catalog.unitId===j.unitId&&Number.isSafeInteger(catalog.version)&&catalog.version>0?catalog:null;
-   return {profile,capabilityVersion:cap.assignmentVersion,...(scopedCatalog?{foodCatalog:scopedCatalog}:{})};
+   return {profile,capabilityVersion:cap.assignmentVersion,...(scopedCatalog?{foodCatalog:scopedCatalog}:{}),context:await contextReader.read(j,profile,Date.now())};
   },
   async send(j,text){
    if(!enabled())throw channelError('EVOLUTION_ATTENDANCE_DISABLED');
@@ -76,6 +77,11 @@ export function createEvolutionAttendanceRuntime(env:NodeJS.ProcessEnv=process.e
    if(out.get('source')==='APPROVED_CATALOG'){
     const current=await catalogs.effective(j.tenantId,j.unitId,new Date().toISOString());
     if(!current||current.tenantId!==j.tenantId||current.unitId!==j.unitId||current.version!==out.get('catalogVersion'))throw channelError('EVOLUTION_ATTENDANCE_CATALOG_STALE');
+   }
+   if(out.get('memoryVersion')!==undefined){
+    const profile=await profiles.effective(j.tenantId,j.unitId,new Date().toISOString());
+    if(!profile||profile.version!==out.get('profileVersion'))throw channelError('EVOLUTION_ATTENDANCE_MEMORY_STALE');
+    await contextReader.requireMemoryVersion(j,out.get('memoryVersion'),profile,Date.now());
    }
    const fence=await db.collection('merchantEvolutionConnections').doc(channelDocId(j.tenantId,j.unitId)).get();
    if(fence.get('outboundLeaseId')!==j.claimId||fence.get('outboundLeaseUntil')<=Date.now()||

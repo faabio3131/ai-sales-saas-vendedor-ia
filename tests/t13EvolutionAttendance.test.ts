@@ -1,6 +1,6 @@
 import {describe,it,expect,vi} from 'vitest';
 import {attendanceIds,attendanceReply,assertAttendanceJob,contactCommand,EvolutionAttendanceWorker,sameAttendanceSession,
- type AttendanceJob,type AttendanceStore,type AttendancePorts,type AttendanceReply,type AttendanceReservation} from '../src/channels/evolutionAttendance';
+ type AttendanceJob,type AttendanceStore,type AttendancePorts,type AttendanceReply,type AttendanceReservation,type AttendanceContext} from '../src/channels/evolutionAttendance';
 import type {BusinessProfileRevision} from '../src/business/model';
 import type {UnitCatalogRevision} from '../src/commerce/model';
 import {foodCatalogReply} from '../src/channels/evolutionFoodCatalog';
@@ -74,6 +74,23 @@ describe('Evolution attendance bridge',()=>{
   expect(foodCatalogReply('preço de Mussarela',catalog)).toContain('48,90');
   expect((await attendanceReply(job('Tenho alergia a amendoim, posso comer?'),food,model(),catalog)).source).toBe('HANDOFF');
   expect((await attendanceReply(job('Paguei duas vezes'),food,model(),catalog)).source).toBe('HANDOFF');
+ });
+ it('passes only scoped untrusted conversational context and memory version, never foreign history',async()=>{
+  const epoch='01234567-89ab-4def-8abc-0123456789ab',j={...job(),sessionEpoch:epoch};
+  const ctx:AttendanceContext={...scope,customerId:j.customerId,sessionEpoch:epoch,previousTurns:['Qual o horário?'],memory:{version:2,summary:'Prefere retirada.',interests:[],preferences:[]}};
+  const ai=model(),result=await attendanceReply(j,profile,ai,undefined,ctx);
+  expect(result).toMatchObject({source:'APPROVED_FACT',memoryVersion:2});
+  const request=vi.mocked(ai.execute).mock.calls[0][0];
+  expect(request.input).toMatchObject({priorCustomerQuestions:['Qual o horário?'],customerMemory:{version:2}});
+  for(const changed of [{...ctx,tenantId:'foreign'},{...ctx,unitId:'foreign'},{...ctx,customerId:'foreign'},{...ctx,sessionEpoch:'11234567-89ab-4def-8abc-0123456789ab'}]){
+   const other=model(),answer=await attendanceReply(j,profile,other,undefined,changed);
+   expect(answer.memoryVersion).toBeUndefined();expect(vi.mocked(other.execute).mock.calls[0][0].input).not.toHaveProperty('customerMemory');
+  }
+  const h=harness(j);
+  vi.mocked(h.ports.authorize).mockResolvedValueOnce({profile,capabilityVersion:1,context:ctx}).mockResolvedValue({profile,capabilityVersion:1,context:{...ctx,memory:undefined}});
+  expect((await h.worker.runOnce()).sent).toBe(0);expect(h.store.defer).toHaveBeenCalledOnce();expect(h.ports.send).not.toHaveBeenCalled();
+  const revoke=harness(job('REVOGO A MEMÓRIA COMERCIAL'));
+  expect((await revoke.worker.runOnce()).sent).toBe(0);expect(revoke.ports.ai.execute).not.toHaveBeenCalled();
  });
  it('renders the approved answer selected by AI, never model prose',async()=>{
   const ai=model();

@@ -8,6 +8,10 @@ import type {Customer} from '../customers/model';
 import type {Conversation,Message} from '../conversations/model';
 import type {Subscription} from '../plans/model';
 import {getPlanDefinition} from '../plans/catalog';
+import {memoryCommand,recordPointer,shouldRecordMemoryDecision,type MemoryDecision} from './evolutionMemoryCommand';
+import {validSessionEpoch} from './evolutionAttendance';
+import {evolutionMemoryKey} from './evolutionMemoryEvidence';
+import {FirestoreEvolutionContextReader} from './evolutionContext';
 
 const database=()=>getFirestore(ensureFirebaseAdminApp());
 const bad=()=>channelError('EVOLUTION_ATTENDANCE_STORE_CONFLICT','CONFLICT');
@@ -52,12 +56,25 @@ export async function stageEvolutionAttendance(db:Firestore,tx:Transaction,s:Att
   conversation.customerId!==job.customerId||conversation.channel!=='WHATSAPP'||
   conversation.externalConversationId!==job.conversationId))throw bad();
  if(messageDoc.exists||preference&&!sameScope(preference,job)||preference&&preference.recipient!==job.sender)throw bad();
- const cmd=contactCommand(e.text);
- if(cmd&&(!preference||preference.recordedAt<e.occurredAt||
-  preference.recordedAt===e.occurredAt&&cmd==='OPT_OUT')){
-  tx.set(r.preference,{...s,recipient:e.sender,preference:cmd,recordedAt:e.occurredAt,
-   source:'AUTHENTICATED_EVOLUTION_INBOUND',eventId:job.id});
+ const cmd=contactCommand(e.text),memory=memoryCommand(e.text);
+ const decision:MemoryDecision|undefined=memory&&validSessionEpoch(sessionEpoch)?{action:memory,eventId:job.id,occurredAt:e.occurredAt,sessionEpoch}:undefined;
+ const recordDecision=!!decision&&shouldRecordMemoryDecision(preference?.memoryDecision,decision);
+ const memoryRef=db.collection('scopedCustomerMemories').doc(evolutionMemoryKey(job));
+ const existingMemory=recordDecision&&memory==='REVOKE'?await tx.get(memoryRef):null;
+ if(existingMemory?.exists&&(existingMemory.get('tenantId')!==s.tenantId||existingMemory.get('unitId')!==s.unitId||existingMemory.get('customerId')!==job.customerId||!Number.isSafeInteger(existingMemory.get('version'))))throw bad();
+ const update:FirebaseFirestore.DocumentData={...s,recipient:e.sender};
+ if(validSessionEpoch(sessionEpoch)){
+  update.contextEpoch=sessionEpoch;
+  update.recentInboundEvents=recordPointer(preference?.contextEpoch===sessionEpoch?preference?.recentInboundEvents:undefined,{id:job.id,occurredAt:e.occurredAt});
  }
+ if(cmd&&(!preference||typeof preference.recordedAt!=='string'||preference.recordedAt<e.occurredAt||
+  preference.recordedAt===e.occurredAt&&cmd==='OPT_OUT')){
+  Object.assign(update,{preference:cmd,recordedAt:e.occurredAt,source:'AUTHENTICATED_EVOLUTION_INBOUND',eventId:job.id});
+ }
+ if(recordDecision)update.memoryDecision=decision;
+ if(Object.keys(update).length>3)tx.set(r.preference,update,{merge:true});
+ if(existingMemory?.exists)tx.set(memoryRef,{...s,customerId:job.customerId,version:existingMemory.get('version')+1,status:'REVOKED',
+  summary:'',interests:[],preferences:[],sourceRefs:[],updatedAt:timestamp,expiresAt:timestamp,updatedBy:'service:evolution-inbound'});
  if(!customer){
   const next:Customer={id:job.customerId,tenantId:s.tenantId,name:'Contato WhatsApp',
    phone:e.sender,externalIdentities:[{source:'evolution',value:identity}],status:'ACTIVE',createdAt:timestamp,updatedAt:timestamp};
@@ -115,7 +132,7 @@ export class FirestoreEvolutionAttendanceStore implements AttendanceStore{
     customer.get('tenantId')!==j.tenantId||customer.get('phone')!==j.sender)throw bad();
    if(p.exists&&(!sameScope(p.data(),j)||p.get('recipient')!==j.sender))throw bad();
    if(c.get('handlingMode')!=='AI'||c.get('status')!=='OPEN'||customer.get('status')!=='ACTIVE'||
-    p.get('preference')==='OPT_OUT'||!recentAttendance(j,now)||contactCommand(j.text)||
+    p.get('preference')==='OPT_OUT'||!recentAttendance(j,now)||contactCommand(j.text)||memoryCommand(j.text)||
     superseded(c,j)){
     tx.update(r.inbox,{state:'SUPPRESSED',finishedAt:new Date(now).toISOString()});return null;
    }
@@ -147,6 +164,10 @@ export class FirestoreEvolutionAttendanceStore implements AttendanceStore{
     const rev=await tx.get(root.collection('versions').doc(String(reply.catalogVersion)));
     if(!sameScope(pointer.data(),j)||pointer.get('latestVersion')!==reply.catalogVersion||!sameScope(rev.data(),j)||rev.get('version')!==reply.catalogVersion||typeof rev.get('effectiveFrom')!=='string'||rev.get('effectiveFrom')>timestamp||rev.get('expiresAt')&&rev.get('expiresAt')<=timestamp)return 'SUPPRESSED';
    }
+   if(reply.memoryVersion!==undefined){
+    if(authorization.context?.memory?.version!==reply.memoryVersion)return 'SUPPRESSED';
+    await new FirestoreEvolutionContextReader(this.db).requireMemoryVersion(j,reply.memoryVersion,authorization.profile,now,tx);
+   }
    const plan=sub.data() as Subscription|undefined;
    if(!plan||plan.tenantId!==j.tenantId||plan.status!=='ACTIVE'||
     !(Date.parse(plan.periodStart)<=now&&Date.parse(plan.periodEnd)>now)||
@@ -159,7 +180,7 @@ export class FirestoreEvolutionAttendanceStore implements AttendanceStore{
    tx.create(r.outbox,{tenantId:j.tenantId,unitId:j.unitId,jobId:j.id,claimId:j.claimId,
     conversationId:j.conversationId,customerId:j.customerId,recipient:j.sender,
     payloadHash:attendanceHash(j.id,j.sender,reply.text),text:reply.text,source:reply.source,
-    profileVersion:reply.profileVersion,...(reply.catalogVersion===undefined?{}:{catalogVersion:reply.catalogVersion}),status:'RESERVED',createdAt:timestamp,...(j.sessionEpoch===undefined?{}:{sessionEpoch:j.sessionEpoch})});
+    profileVersion:reply.profileVersion,...(reply.catalogVersion===undefined?{}:{catalogVersion:reply.catalogVersion}),...(reply.memoryVersion===undefined?{}:{memoryVersion:reply.memoryVersion}),status:'RESERVED',createdAt:timestamp,...(j.sessionEpoch===undefined?{}:{sessionEpoch:j.sessionEpoch})});
    tx.update(r.inbox,{state:'RESERVED',leaseUntil:now+60000});return 'RESERVED';
   });
  }

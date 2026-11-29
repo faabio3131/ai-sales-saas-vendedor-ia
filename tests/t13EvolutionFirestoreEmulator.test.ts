@@ -13,6 +13,10 @@ import {FirestoreConversationRepository} from '../src/conversations/firestoreRep
 import {FirestoreOrderRepository} from '../src/orders/firestoreRepository';
 import type {Order} from '../src/orders/model';
 import {takeEvolutionConversation} from '../src/channels/evolutionHandoff';
+import {FirestoreEvolutionContextReader} from '../src/channels/evolutionContext';
+import {verifyEvolutionMemoryReference} from '../src/channels/evolutionMemoryEvidence';
+import {FirestoreScopedMemoryRepository} from '../src/business/firestoreRepository';
+import type {ScopedCustomerMemory} from '../src/business/memoryModel';
 
 const enabled=process.env.T10_FIRESTORE_EMULATOR==='true';
 if(enabled&&(process.env.FIRESTORE_EMULATOR_HOST!=='127.0.0.1:8089'||
@@ -273,6 +277,46 @@ describe.skipIf(!enabled)('Evolution real Firestore atomic inbound, CRM and outb
   expect((await db.collection('conversations').doc(ids.conversationId).get()).get('handlingMode')).toBe('HUMAN');
   await expect(orders.updateAtomic(next,1)).resolves.toMatchObject({status:'CONFIRMED',version:2});
   await expect(orders.updateAtomic(next,1)).rejects.toMatchObject({code:'ORDER_VERSION_CONFLICT'});
+ },60000);
+ it('uses only authenticated scoped context and atomically revokes memory on a real inbound command',async()=>{
+  const db=getFirestore(ensureFirebaseAdminApp()),s={tenantId:'memory_'+randomUUID().replace(/-/g,''),unitId:'main'},store=new FirestoreEvolutionStore();
+  const ownerPhone='5511'+String(Math.floor(100000000+Math.random()*899999999)),sender=ownerPhone==='5511999999999'?'5511888888888':'5511999999999';
+  await store.acquire(s,'memory-connect',true,'connect');await store.finish(s,'memory-connect','CONNECTED',ownerPhone);
+  const at=(offset:number)=>new Date(Date.now()+offset).toISOString();
+  const grant={externalMessageId:'grant_'+randomUUID(),sender,text:'AUTORIZO A MEMÓRIA COMERCIAL',occurredAt:at(-3000)};
+  const question={externalMessageId:'first_'+randomUUID(),sender,text:'Quais são os ingredientes da pizza?',occurredAt:at(-2000)};
+  const follow={externalMessageId:'follow_'+randomUUID(),sender,text:'E a de queijo?',occurredAt:at(-1000)};
+  for(const e of [grant,question,follow])await store.persist(s,e.externalMessageId,e);
+  const g=attendanceIds(s,grant),q=attendanceIds(s,question),l=attendanceIds(s,follow),scope={...s,customerId:g.customerId};
+  const grantRef='conversation:'+g.conversationId+':'+g.messageId,sourceRef='conversation:'+q.conversationId+':'+q.messageId;
+  const memories=new FirestoreScopedMemoryRepository(),reader=new FirestoreEvolutionContextReader(db);
+  const profile:BusinessProfileRevision={...s,version:1,effectiveFrom:at(-4000),createdAt:at(-4000),createdBy:'owner',identity:{assistantName:'Fixture',voiceStyle:'PROFESSIONAL'},capabilityRegistry:{vertical:'OTHER',capabilities:[],operationMode:'NATIVE_OPERATIONS',integrationStatus:'NOT_CONFIGURED'},policy:{timezone:'America/Sao_Paulo',locale:'pt-BR',memoryRetentionDays:30,personalMemoryDefault:'DENY',prohibitUnverifiedClaims:true},facts:[]};
+  const job=(await db.collection('evolutionInboundInbox').doc(l.id).get()).data() as AttendanceJob;
+  expect((await reader.read(job,profile,Date.now()))?.previousTurns).toEqual([question.text]);
+  expect((await reader.read(job,profile,Date.now()))?.memory).toBeUndefined();
+  expect(await verifyEvolutionMemoryReference(db,scope,grantRef,true)).toBe(true);
+  expect(await verifyEvolutionMemoryReference(db,{...scope,unitId:'foreign'},grantRef,true)).toBe(false);
+  const fake='evo_'+'f'.repeat(64);
+  await db.collection('messages').doc(fake).create({...((await db.collection('messages').doc(g.messageId).get()).data()!),id:fake});
+  expect(await verifyEvolutionMemoryReference(db,scope,'conversation:'+g.conversationId+':'+fake,true)).toBe(false);
+  const record:ScopedCustomerMemory={...scope,version:1,status:'GRANTED',consentEvidenceRef:grantRef,consentAt:at(0),summary:'Prefere queijo.',interests:['pizza'],preferences:['sem cebola'],sourceRefs:[sourceRef],updatedAt:at(0),expiresAt:at(86400000),updatedBy:'owner'};
+  await memories.save(record,0);
+  expect((await reader.read(job,profile,Date.now()))?.memory).toMatchObject({version:1,summary:'Prefere queijo.'});
+  await reader.requireMemoryVersion(job,1,profile,Date.now());
+  const revoke={externalMessageId:'revoke_'+randomUUID(),sender,text:'REVOGO A MEMÓRIA COMERCIAL',occurredAt:at(0)};
+  await store.persist(s,revoke.externalMessageId,revoke);
+  expect(await memories.get(s.tenantId,s.unitId,g.customerId)).toMatchObject({version:2,status:'REVOKED',summary:'',sourceRefs:[],preferences:[]});
+  expect(await verifyEvolutionMemoryReference(db,scope,grantRef,true)).toBe(false);
+  await expect(memories.save({...record,version:3},2)).rejects.toMatchObject({code:'MEMORY_CONSENT_EVIDENCE_UNVERIFIED'});
+  await expect(reader.requireMemoryVersion(job,1,profile,Date.now())).rejects.toMatchObject({code:'EVOLUTION_ATTENDANCE_MEMORY_STALE'});
+  expect((await reader.read(job,profile,Date.now()))?.memory).toBeUndefined();
+  await store.acquire(s,'memory-logout',false,'logout');await store.finish(s,'memory-logout','DISCONNECTED');
+  await store.acquire(s,'new-memory-connect',true,'connect');await store.finish(s,'new-memory-connect','CONNECTED',ownerPhone);
+  const next={...follow,externalMessageId:'new_epoch_'+randomUUID(),occurredAt:at(1000)};
+  await store.persist(s,next.externalMessageId,next);
+  const nextJob=(await db.collection('evolutionInboundInbox').doc(attendanceIds(s,next).id).get()).data() as AttendanceJob;
+  expect((await reader.read(nextJob,profile,Date.now()))?.previousTurns).toEqual([]);
+  expect(await verifyEvolutionMemoryReference(db,scope,grantRef,true)).toBe(false);
  },60000);
  it('binds inbound work to the verified session and suppresses old jobs after a new pairing',async()=>{
   const db=getFirestore(ensureFirebaseAdminApp()),s={tenantId:'evo_epoch_'+randomUUID().replace(/-/g,''),unitId:'main'};
