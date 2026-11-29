@@ -4,6 +4,7 @@ import type {BusinessVertical} from '../business/model';
 import type {CapabilityAssignment,CapabilityId,CapabilityManifest,
  CapabilityTemplate,CapabilityTemplateId} from '../capabilities/model';
 import {ProductionBoard} from './ProductionBoard';
+import {FoodOperationsPanel} from './FoodOperationsPanel';
 import {CompanyProfilePanel} from './CompanyProfilePanel';
 import {SchedulingPanel} from './SchedulingPanel';
 import {MultisectorOnboardingPanel,RetailPanel,MultiSectorReportPanel} from './MultisectorPanel';
@@ -247,7 +248,8 @@ export function CapabilityManager({tenantId,role}:{tenantId:string;role:string})
  {!loading&&admin&&!vertical&&<MultisectorOnboardingPanel key={tenantId+'-'+unitId} tenantId={tenantId} unitId={unitId} onSaved={()=>{setCreatedScope(tenantId+'-'+unitId);setReload(x=>x+1);}}/>}
  {!loading&&assignment?.state==='ENABLED_INTERNAL'&&assignment.vertical==='RETAIL'&&vertical==='RETAIL'&&assignment.enabledCapabilities.includes('RETAIL_CATALOG')&&<RetailPanel key={tenantId+'-'+unitId} tenantId={tenantId} unitId={unitId} role={role} native={assignment.operationMode==='NATIVE_OPERATIONS'} inventory={assignment.enabledCapabilities.includes('RETAIL_INVENTORY')} checkout={assignment.enabledCapabilities.includes('RETAIL_CHECKOUT')}/>}
  {!loading&&admin&&vertical&&<MultiSectorReportPanel key={'report-'+tenantId+'-'+unitId} tenantId={tenantId} unitId={unitId}/>}
- {allowFoodBoard&&<ProductionBoard tenantId={tenantId} role={role}/>}
+ {!loading&&allowFoodBoard&&<FoodOperationsPanel key={'food-'+tenantId+'-'+unitId+'-'+role} tenantId={tenantId} unitId={unitId} role={role}/>}
+ {!loading&&allowFoodBoard&&<ProductionBoard key={'production-'+tenantId+'-'+unitId} tenantId={tenantId} role={role} fixedUnitId={unitId}/>}
  {!loading&&assignment?.state==='ENABLED_INTERNAL'&&assignment.operationMode==='NATIVE_OPERATIONS'&&assignment.vertical===vertical&&
   assignment.enabledCapabilities.includes('SCHEDULING')&&assignment.enabledCapabilities.includes('SERVICE_CATALOG')&&
   <SchedulingPanel key={tenantId+'-'+unitId} tenantId={tenantId} unitId={unitId} role={role} availablePacks={(

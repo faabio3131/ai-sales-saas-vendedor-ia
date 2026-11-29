@@ -33,13 +33,13 @@ function request(tenantId:string,unitId:string,suffix:string,init?:RequestInit){
     headers:{'x-tenant-id':tenantId,...(init?.headers??{})},
   });
 }
-export function ProductionBoard({tenantId,role}:{tenantId:string;role:string}){
+export function ProductionBoard({tenantId,role,fixedUnitId}:{tenantId:string;role:string;fixedUnitId?:string}){
  const authorized=PRIVILEGED.includes(role);
  const admin=role==='OWNER'||role==='ADMIN';
  const canRelease=['OWNER','ADMIN','MANAGER','OPERATOR','ATTENDANT'].includes(role);
  const canKitchen=['OWNER','ADMIN','MANAGER','OPERATOR','STAFF'].includes(role);
- const [unitInput,setUnitInput]=useState('main');
- const [unitId,setUnitId]=useState('main');
+ const [unitInput,setUnitInput]=useState(fixedUnitId??'main');
+ const [unitId,setUnitId]=useState(fixedUnitId??'main');
  const [orders,setOrders]=useState<Operation[]>([]);
  const [settings,setSettings]=useState<Settings|null>(null);
  const [profileMode,setProfileMode]=useState<Mode>('NATIVE_OPERATIONS');
@@ -47,9 +47,7 @@ export function ProductionBoard({tenantId,role}:{tenantId:string;role:string}){
  const [error,setError]=useState<string|null>(null);
  const [orderId,setOrderId]=useState('');
  const [busy,setBusy]=useState<string|null>(null);
- const [postalRanges,setPostalRanges]=useState<Settings['postalRanges']>([
-   {zoneId:'centro',fromCep:'11700000',toCep:'11799999'},
- ]);
+ const [postalRanges,setPostalRanges]=useState<Settings['postalRanges']>([]);
  const [prep,setPrep]=useState(30);
  const [delivery,setDelivery]=useState(30);
  const [pickup,setPickup]=useState(10);
@@ -80,6 +78,7 @@ export function ProductionBoard({tenantId,role}:{tenantId:string;role:string}){
        const b=await profile.json() as {ok:boolean;data:{capabilityRegistry?:{operationMode?:Mode}}|null};
        if(!q.ok||!p.ok||!b.ok)throw new Error('Resposta operacional inválida.');
        if(controller.signal.aborted)return;
+       if(!Array.isArray(q.data)||q.data.some(o=>o.tenantId!==tenantId||o.unitId!==unitId)||p.data&&((p.data as Settings&{tenantId?:string;unitId?:string}).tenantId!==tenantId||(p.data as Settings&{tenantId?:string;unitId?:string}).unitId!==unitId))throw new Error('Escopo inválido.');
        setOrders(q.data);
        setSettings(p.data);
        const mode=b.data?.capabilityRegistry?.operationMode??'NATIVE_OPERATIONS';
@@ -114,7 +113,7 @@ export function ProductionBoard({tenantId,role}:{tenantId:string;role:string}){
    const response=await request(tenantId,unitId,'/queue');
    if(!response.ok)throw new Error('A fila não pôde ser atualizada.');
    const result=await response.json() as {ok:boolean;data:Operation[]};
-   if(!result.ok)throw new Error('A fila não pôde ser atualizada.');
+   if(!result.ok||!Array.isArray(result.data)||result.data.some(o=>o.tenantId!==tenantId||o.unitId!==unitId))throw new Error('A fila não pôde ser atualizada.');
    setOrders(result.data);
   }catch{setError('A operação não foi registrada. Atualize a fila e confira a autorização.');}
   finally{setBusy(null);}
@@ -162,11 +161,11 @@ export function ProductionBoard({tenantId,role}:{tenantId:string;role:string}){
       Fila por empresa/unidade, com confirmação de pagamento, ACK, histórico e eventos persistidos.
      </p>
     </div>
-    <form onSubmit={e=>{e.preventDefault();if(VALID_UNIT.test(unitInput))setUnitId(unitInput);else setError('Unidade inválida.');}} className="flex gap-2">
+    {fixedUnitId?<span className="text-sm text-slate-200">Unidade: {fixedUnitId}</span>:<form onSubmit={e=>{e.preventDefault();if(VALID_UNIT.test(unitInput))setUnitId(unitInput);else setError('Unidade inválida.');}} className="flex gap-2">
      <input aria-label="Unidade" className="w-28 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
        value={unitInput} maxLength={96} onChange={e=>setUnitInput(e.target.value)}/>
      <button type="submit" className="rounded-lg bg-slate-700 px-3 py-2 text-sm text-white">Selecionar</button>
-    </form>
+    </form>}
    </div>
    <div className="mt-4 flex flex-wrap gap-2 text-xs">
      <span className="rounded-lg bg-slate-800 px-3 py-2 text-slate-300">Modo: {settings?.operationMode??'Não configurado'}</span>

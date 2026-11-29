@@ -1,6 +1,6 @@
 import {describe,it,expect} from 'vitest';
 import {verifyEvolutionOrderEvidence,evolutionCustomerPhone} from '../src/orders/evolutionEvidence';
-import {attendanceIds,attendanceHash} from '../src/channels/evolutionAttendance';
+import {attendanceIds} from '../src/channels/evolutionAttendance';
 import type {Order} from '../src/orders/model';
 const s={tenantId:'tenant-a',unitId:'main'},phone='5511999999999',owner='5511888888888',epoch='01234567-89ab-4def-8abc-0123456789ab';
 const at='2026-11-29T16:00:01.000Z',now=Date.parse(at)+1000;

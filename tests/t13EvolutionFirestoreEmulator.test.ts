@@ -10,6 +10,9 @@ import {evolutionInstance,EvolutionV2Client} from '../src/channels/evolutionClie
 import {channelDocId,FirestoreWhatsAppConnectionStore,type WhatsAppConnection} from '../src/channels/whatsappConnections';
 import type {BusinessProfileRevision} from '../src/business/model';
 import {FirestoreConversationRepository} from '../src/conversations/firestoreRepository';
+import {FirestoreOrderRepository} from '../src/orders/firestoreRepository';
+import type {Order} from '../src/orders/model';
+import {takeEvolutionConversation} from '../src/channels/evolutionHandoff';
 
 const enabled=process.env.T10_FIRESTORE_EMULATOR==='true';
 if(enabled&&(process.env.FIRESTORE_EMULATOR_HOST!=='127.0.0.1:8089'||
@@ -243,6 +246,33 @@ describe.skipIf(!enabled)('Evolution real Firestore atomic inbound, CRM and outb
   expect(await store.get(absent)).toBeNull();
   await meta.write(next,0);
   expect((await meta.get(s.tenantId,s.unitId))?.status).toBe('ACTIVE');
+ },60000);
+ it('requires authenticated Evolution confirmation in the actual order transaction and fences human takeover',async()=>{
+  const db=getFirestore(ensureFirebaseAdminApp()),s={tenantId:'food_'+randomUUID().replace(/-/g,''),unitId:'main'},store=new FirestoreEvolutionStore(),orders=new FirestoreOrderRepository();
+  const ownerPhone='5511'+String(Math.floor(100000000+Math.random()*899999999)),sender=ownerPhone==='5511999999999'?'5511888888888':'5511999999999';
+  const orderId='order_'+randomUUID().replace(/-/g,''),at=new Date().toISOString(),prior=new Date(Date.now()-1000).toISOString();
+  const event={externalMessageId:'proof_'+randomUUID(),sender,text:'CONFIRMO PEDIDO '+orderId+' TOTAL 2590 CENTAVOS',occurredAt:at};
+  const ids=attendanceIds(s,event),userId='owner_'+randomUUID(),ctx={tenantId:s.tenantId,userId,role:'OWNER',requestId:'fixture'};
+  await db.collection('users').doc(userId).create({tenantId:s.tenantId,role:'OWNER',status:'ACTIVE'});
+  await store.acquire(s,'food-connect',true,'connect');await store.finish(s,'food-connect','CONNECTED',ownerPhone);
+  await store.persist(s,event.externalMessageId,event);
+  const draft:Order={...s,id:orderId,orderNumber:0,version:0,customerId:ids.customerId,status:'DRAFT',currency:'BRL',catalogVersion:1,businessProfileVersion:1,operationMode:'NATIVE_OPERATIONS',lines:[],fulfillment:{kind:'PICKUP'},subtotalMinor:2590,discountMinor:0,deliveryFeeMinor:0,totalMinor:2590,paymentState:'NOT_REQUESTED',productionState:'NOT_DISPATCHED',deliveryState:'NOT_STARTED',createdBy:userId,createdAt:prior,updatedAt:prior};
+  await expect(orders.createAtomic({...draft,unitId:'foreign'},'fixture_wrong','fingerprint')).rejects.toMatchObject({code:'ORDER_EVOLUTION_EVIDENCE_UNVERIFIED'});
+  const created=await orders.createAtomic(draft,'fixture_right','fingerprint');
+  const next:Order={...created,status:'CONFIRMED',version:2,customerConfirmation:{kind:'CUSTOMER_MESSAGE',evidenceRef:'conversation:'+ids.conversationId+':'+ids.messageId,totalMinor:2590,at,verifiedBy:userId}};
+  const fakeId='fake_'+randomUUID(),message=db.collection('messages').doc(ids.messageId);
+  await db.collection('messages').doc(fakeId).create({...((await message.get()).data()!),id:fakeId});
+  await expect(orders.updateAtomic({...next,customerConfirmation:{...next.customerConfirmation!,evidenceRef:'conversation:'+ids.conversationId+':'+fakeId}},1)).rejects.toMatchObject({code:'ORDER_EVOLUTION_EVIDENCE_UNVERIFIED'});
+  expect((await orders.findById(s.tenantId,s.unitId,orderId))?.status).toBe('DRAFT');
+  await expect(takeEvolutionConversation(ctx,'foreign',ids.conversationId,db)).rejects.toMatchObject({code:'EVOLUTION_HANDOFF_DENIED'});
+  const binding=db.collection('merchantEvolutionConnections').doc(channelDocId(s.tenantId,s.unitId));
+  await binding.update({outboundLeaseId:'reserved'});
+  await expect(takeEvolutionConversation(ctx,s.unitId,ids.conversationId,db)).rejects.toMatchObject({code:'EVOLUTION_BUSY'});
+  await binding.update({outboundLeaseId:''});
+  await expect(takeEvolutionConversation(ctx,s.unitId,ids.conversationId,db)).resolves.toMatchObject({handlingMode:'HUMAN'});
+  expect((await db.collection('conversations').doc(ids.conversationId).get()).get('handlingMode')).toBe('HUMAN');
+  await expect(orders.updateAtomic(next,1)).resolves.toMatchObject({status:'CONFIRMED',version:2});
+  await expect(orders.updateAtomic(next,1)).rejects.toMatchObject({code:'ORDER_VERSION_CONFLICT'});
  },60000);
  it('binds inbound work to the verified session and suppresses old jobs after a new pairing',async()=>{
   const db=getFirestore(ensureFirebaseAdminApp()),s={tenantId:'evo_epoch_'+randomUUID().replace(/-/g,''),unitId:'main'};

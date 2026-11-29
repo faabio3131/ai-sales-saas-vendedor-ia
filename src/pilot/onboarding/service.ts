@@ -127,9 +127,9 @@ export class PilotRegistrationService{
   add('OPENING_HOURS',d.schedule.length===7&&d.schedule.some(day=>!day.closed),
    'All seven days must be explicitly open with hours or closed.');
   add('MENU_OWNER_REVIEW',m.sourceRef.length>=8&&m.catalogVersion>0&&
-   m.pizzaFlavorCount>0&&m.comboCount>=0&&m.halfHalfPricing!==null&&
+   m.pizzaFlavorCount>=0&&m.comboCount>=0&&(m.pizzaFlavorCount===0?m.halfHalfPricing===null:m.halfHalfPricing!==null)&&
    m.ingredientsReviewed&&m.allergenEscalationAcknowledged,
-   'Owner must review priced pizzas, combinations, half/half, ingredients and allergy escalation.');
+   'Owner must review priced items, ingredients and allergy escalation; pizza half/half rules apply only when pizzas are offered.');
   add('FULFILLMENT_AREAS',f.pickupEnabled||f.deliveryEnabled,
    'At least pickup or delivery must be selected.');
   add('DELIVERY_WINDOWS',f.prepMinutes>0&&
@@ -176,12 +176,11 @@ export class PilotRegistrationService{
    catalog.version>0,'Canonical T03 catalog revision must equal reviewed version.',true);
   if(catalog){
    const counts=menuCounts(catalog);
-   add('PIZZA_AND_COMBO_COUNTS',counts.flavors>0&&
-    counts.flavors===m.pizzaFlavorCount&&counts.combos===m.comboCount,
+   add('PIZZA_AND_COMBO_COUNTS',counts.flavors===m.pizzaFlavorCount&&counts.combos===m.comboCount,
     'Active pizza recipes and combo count must exactly match reviewed T03 catalog.',true);
    const pizzaItems=catalog.items.filter(i=>i.active&&i.kind==='PIZZA');
-   add('HALF_HALF_RULE',pizzaItems.length>0&&
-    pizzaItems.every(i=>i.pizza?.halfHalfPricing===m.halfHalfPricing),
+   add('HALF_HALF_RULE',pizzaItems.length===0?m.halfHalfPricing===null:
+    m.halfHalfPricing!==null&&pizzaItems.every(i=>i.pizza?.halfHalfPricing===m.halfHalfPricing),
     'All offered pizzas must use the explicit owner-approved half/half pricing rule.',true);
    add('CATALOG_PRICES_COMPLETE',verifyMenuPrices(catalog),
     'Every active pizza-size pair and fixed-price item must have a positive price.',true);

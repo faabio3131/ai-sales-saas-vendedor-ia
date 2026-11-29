@@ -10,8 +10,8 @@ function describe(item:UnitCatalogItem):string[]{
  if(item.kind==='PIZZA'&&item.pizza){
   const p=item.pizza,lines=[item.name+' — tamanhos e sabores:'];
   for(const size of p.sizes.filter(x=>x.active)){
-   const choices=p.flavors.filter(x=>x.active&&safeMoney(x.pricesBySize[size.id])).map(x=>x.name+' '+money(x.pricesBySize[size.id]));
-   if(choices.length)lines.push(size.name+': '+choices.join('; '));
+   const choices=p.flavors.filter(x=>x.active&&safeMoney(x.pricesBySize[size.id])).map(x=>size.name+' · '+x.name+' '+money(x.pricesBySize[size.id]));
+   lines.push(...choices);
   }
   if(lines.length===1)return [];
   if(p.maxFlavors===2)lines.push('Até dois sabores. Meio a meio: '+(p.halfHalfPricing==='MAX_FLAVOR'?'valor do sabor mais caro.':'média dos sabores, arredondada para cima em centavos.'));
@@ -25,7 +25,7 @@ function describe(item:UnitCatalogItem):string[]{
  }
  if(!safeMoney(item.priceMinor))return [];
  const lines=[item.name+' — '+money(item.priceMinor)];
- if(item.variants?.length)lines.push('Variações (adicional ao preço base): '+item.variants.filter(x=>x.active).map(x=>x.name+' '+money(x.priceMinor)).join('; '));
+ if(item.variants?.length)lines.push('Variações (preço unitário por variação): '+item.variants.filter(x=>x.active).map(x=>x.name+' '+money(x.priceMinor)).join('; '));
  if(item.addons?.length)lines.push('Adicionais: '+item.addons.filter(x=>x.active).map(x=>x.name+' '+money(x.priceMinor)).join('; '));
  return lines;
 }
@@ -36,16 +36,20 @@ export function foodCatalogReply(text:string,catalog:UnitCatalogRevision):string
  const menu=/^(cardapio|menu|ver cardapio|quero ver o cardapio|qual o cardapio|manda o cardapio|me manda o cardapio|me envie o cardapio)$/.test(q);
  const exact=/^(?:preco de|preco do|preco da|quanto custa|valor de|valor do|valor da) (.+)$/.exec(q)?.[1];
  if(!menu&&!exact)return null;
- const available=catalog.items.filter(x=>x.active);
+ const available=catalog.items.filter(x=>x.active&&(x.kind!=='COMBO'||!!x.components?.length&&x.components.every(c=>catalog.items.some(i=>i.id===c.itemId&&i.active&&i.kind==='ITEM'))));
  const matching=menu?available:available.filter(x=>normalizedQuestion(x.name)===exact);
  if(!matching.length||!menu&&matching.length!==1)return null;
  let body=heading,printed=0,partial=false;
  for(const item of matching){
   const lines=describe(item);
   if(!lines.length)continue;
-  const block='\n\n'+lines.join('\n');
-  if(body.length+block.length+footer.length+150>MAX){partial=true;continue;}
-  body+=block;printed++;
+  let itemPrinted=false;
+  for(const line of lines){
+   const block='\n'+line;
+   if(body.length+block.length+footer.length+150>MAX){partial=true;continue;}
+   body+=block;itemPrinted=true;
+  }
+  if(itemPrinted)printed++;
  }
  if(!printed)return null;
  if(partial)body+='\n\nExibição parcial. Peça o preço de um item pelo nome ou consulte a equipe para as demais opções.';

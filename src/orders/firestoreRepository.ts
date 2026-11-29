@@ -84,7 +84,7 @@ export class FirestoreOrderRepository implements OrderRepository {
       if(current.status==='CANCELLED'||(current.status==='CONFIRMED'&&next.status!=='CANCELLED')||
         (current.status==='DRAFT'&&!['DRAFT','CONFIRMED','CANCELLED'].includes(next.status)))
         conflict('ORDER_TRANSITION_INVALID');
-      await requireEvolutionCustomer(tx,db(),current);
+      if(next.status!=='CANCELLED')await requireEvolutionCustomer(tx,db(),current);
       await requireEvolutionConfirmation(tx,db(),current,next);
       tx.set(ref,next);
       return next;

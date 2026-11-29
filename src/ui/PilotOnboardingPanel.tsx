@@ -160,9 +160,9 @@ export function PilotOnboardingPanel({tenantId,role}:{tenantId:string;role:strin
     <legend className="mb-2 font-semibold text-white">{form.vertical==='FOOD_SERVICE'?'Cardápio, preços e segurança alimentar':'Catálogo de serviços/produtos (pack específico a certificar)'}</legend>
     <label className={small}>Referência do cardápio aprovado<input value={form.menu.sourceRef} onChange={e=>setForm(v=>({...v,menu:{...v.menu,sourceRef:e.target.value}}))} className={input}/></label>
     <label className={small}>Versão real do catálogo T03<input type="number" min="0" value={form.menu.catalogVersion} onChange={e=>setForm(v=>({...v,menu:{...v.menu,catalogVersion:Number(e.target.value)}}))} className={input}/></label>
-    <label className={small}>Quantidade de sabores verificados<input type="number" min="0" value={form.menu.pizzaFlavorCount} onChange={e=>setForm(v=>({...v,menu:{...v.menu,pizzaFlavorCount:Number(e.target.value)}}))} className={input}/></label>
+    <label className={small}>Quantidade de sabores de pizza (0 se não vende pizza)<input type="number" min="0" value={form.menu.pizzaFlavorCount} onChange={e=>setForm(v=>({...v,menu:{...v.menu,pizzaFlavorCount:Number(e.target.value)}}))} className={input}/></label>
     <label className={small}>Quantidade de combos verificados<input type="number" min="0" value={form.menu.comboCount} onChange={e=>setForm(v=>({...v,menu:{...v.menu,comboCount:Number(e.target.value)}}))} className={input}/></label>
-    <label className={small}>Regra de pizza meio a meio
+    <label className={small}>Regra de pizza meio a meio (não se aplica a cardápios sem pizza)
      <select className={input} value={form.menu.halfHalfPricing??''} onChange={e=>setForm(v=>({...v,menu:{...v.menu,halfHalfPricing:e.target.value===''?null:e.target.value as 'MAX_FLAVOR'|'AVERAGE_CEIL'}}))}>
       <option value="">A proprietária ainda não decidiu</option>
       <option value="MAX_FLAVOR">Cobra o maior preço dos dois sabores</option>
