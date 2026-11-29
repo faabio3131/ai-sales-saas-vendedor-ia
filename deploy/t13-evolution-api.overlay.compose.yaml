@@ -4,6 +4,7 @@ services:
   atendevende-api:
     environment:
       EVOLUTION_PAIRING_ENABLED: "${EVOLUTION_PAIRING_ENABLED:-false}"
+      EVOLUTION_SELF_SERVICE_ENABLED: "${EVOLUTION_SELF_SERVICE_ENABLED:-false}"
       EVOLUTION_API_ORIGIN: https://evolution-app.atendevendeia.com.br
       EVOLUTION_INBOUND_ENABLED: "false"
       NODE_EXTRA_CA_CERTS: /run/evolution/ca.crt

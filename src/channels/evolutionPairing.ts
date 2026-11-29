@@ -12,7 +12,7 @@ import {EvolutionV2Client,GoogleEvolutionVault,evolutionInstance,evolutionTokenE
  type EvolutionVault} from './evolutionClient';
 import {stageEvolutionAttendance} from './evolutionAttendanceStore';
 import {attendanceHash} from './evolutionAttendance';
-import {FirestoreEvolutionProvisioning,provisionPhone,type ProvisioningRequests,type ProvisionView} from './evolutionProvisioning';
+import {FirestoreEvolutionProvisioning,EVOLUTION_PROVISIONING_COLLECTION,provisionPhone,type ProvisioningRequests,type ProvisionView} from './evolutionProvisioning';
 
 export type EvolutionStatus='DISABLED'|'NOT_PROVISIONED'|'DISCONNECTED'|'PAIRING'|'CONNECTED'|'UNKNOWN';
 export type EvolutionOverview={status:EvolutionStatus;connected:boolean;qrCode?:string;expiresInSeconds?:number;commercialEnabled:false;reconciliationRequired?:boolean;selfService?:ProvisionView};
@@ -34,7 +34,9 @@ export class FirestoreEvolutionStore implements EvolutionStore{
  async get(s:Scope){const b=(await scopeRef(s).get()).data() as Binding|undefined;assertBinding(s,b);return b??null;}
  async acquire(s:Scope,leaseId:string,requireExclusive=true,purpose?:'connect'|'confirm'|'logout'){
   const ref=scopeRef(s);return db().runTransaction(async tx=>{
-   const b=(await tx.get(ref)).data() as Binding|undefined;assertBinding(s,b);
+   const [bindingRow,provision]=await Promise.all([tx.get(ref),tx.get(db().collection(EVOLUTION_PROVISIONING_COLLECTION).doc(channelDocId(s.tenantId,s.unitId)))]);
+   const b=bindingRow.data() as Binding|undefined;assertBinding(s,b);
+   if(provision.exists&&(!b||provision.get('tenantId')!==s.tenantId||provision.get('unitId')!==s.unitId||provision.get('status')!=='READY'))throw channelError('EVOLUTION_PROVISION_RECONCILIATION_REQUIRED','CONFLICT');
    if(b&&(b.leaseUntil>Date.now()||b.outboundLeaseId))throw channelError('EVOLUTION_BUSY','CONFLICT');
    // Reject a stale/repeated disconnect without writing UNKNOWN or calling the provider.
    // Missing local state is not a receipt of remote revocation.
@@ -134,13 +136,14 @@ export function parseEvolutionInbound(body:unknown,instance:string,now=Date.now(
  }
  return result;
 }
-type Client=Pick<EvolutionV2Client,'state'|'configureWebhook'|'verifyWebhook'|'qr'|'logout'|'ownerPhone'>;
+type Client=Pick<EvolutionV2Client,'state'|'configureWebhook'|'verifyWebhook'|'qr'|'logout'|'ownerPhone'>&Partial<Pick<EvolutionV2Client,'verifyPrivatePairingSettings'>>;
 type Dependencies={
  store:EvolutionStore;vault:EvolutionVault;client:Client;
  authorizeUnit:(s:Scope,requirePlan:boolean)=>Promise<void>;
  metaActive:(s:Scope)=>Promise<boolean>;pairingEnabled:()=>boolean;inboundEnabled:()=>boolean;
  callback:(s:Scope)=>string;
  provisioning?:ProvisioningRequests;
+ selfServiceEnabled?:()=>boolean;
 };
 function overview(status:EvolutionStatus,pause=false):EvolutionOverview{return {status,connected:status==='CONNECTED',commercialEnabled:false,...(pause?{reconciliationRequired:true}:{})};}
 export class EvolutionPairingService{
@@ -155,8 +158,9 @@ export class EvolutionPairingService{
  private provisioningOverview(state:ProvisionView):EvolutionOverview{return {...overview('NOT_PROVISIONED'),selfService:state};}
  private async provisioningState(s:Scope):Promise<ProvisionView|null>{
   if(!this.deps.provisioning)return null;
-  const state=await this.deps.provisioning.status(s);if(state)return state;
-  return await this.deps.store.get(s)?null:'REQUIRED';
+  const state=await this.deps.provisioning.status(s);
+  // Existing pending jobs remain guarded even if creation of new jobs is disabled.
+  return state==='REQUIRED'&&this.deps.selfServiceEnabled?.()!==true?null:state;
  }
  private async releaseAfterFailure(s:Scope,lease:string){
   // A settlement failure must never erase the original provider failure or unlock Meta.
@@ -194,6 +198,10 @@ export class EvolutionPairingService{
   if(phone!==undefined&&provisionPhone(phone)!==c.expectedOwnerPhone)throw channelError('EVOLUTION_PROVISION_PHONE_CONFLICT','CONFLICT');
   const lease=randomUUID();const pause=await this.deps.store.acquire(s,lease,true,'connect');
   try{
+   if(provision==='READY'){
+    if(!this.deps.client.verifyPrivatePairingSettings)throw channelError('EVOLUTION_PROVISION_RECONCILIATION_REQUIRED','CONFLICT');
+    await this.deps.client.verifyPrivatePairingSettings(c);
+   }
    await this.deps.client.configureWebhook(c,this.deps.callback(s));
    const state=await this.deps.client.state(c);
    if(state==='open'){
@@ -215,6 +223,10 @@ export class EvolutionPairingService{
   try{
    const state=await this.deps.client.state(c);
    if(state==='open'){
+    if(provision==='READY'){
+     if(!this.deps.client.verifyPrivatePairingSettings)throw channelError('EVOLUTION_PROVISION_RECONCILIATION_REQUIRED','CONFLICT');
+     await this.deps.client.verifyPrivatePairingSettings(c);
+    }
     await this.deps.client.verifyWebhook(c,this.deps.callback(s));
     const ownerPhone=await this.deps.client.ownerPhone(c);
     await this.deps.store.finish(s,lease,'CONNECTED',ownerPhone);return overview('CONNECTED',pause);
@@ -275,7 +287,7 @@ function service(){
  const meta=new FirestoreWhatsAppConnectionStore();
  return new EvolutionPairingService({
   store:new FirestoreEvolutionStore(),vault:new GoogleEvolutionVault(),
-  ...(process.env.EVOLUTION_SELF_SERVICE_ENABLED==='true'?{provisioning:new FirestoreEvolutionProvisioning()}:{}),
+  provisioning:new FirestoreEvolutionProvisioning(),selfServiceEnabled:()=>process.env.EVOLUTION_SELF_SERVICE_ENABLED==='true',
   client:new EvolutionV2Client(process.env.EVOLUTION_API_ORIGIN??''),
   async authorizeUnit(s,requirePlan){
    const p=await profiles.effective(s.tenantId,s.unitId,new Date().toISOString());

@@ -2,7 +2,7 @@ import {randomBytes} from 'node:crypto';
 import {applicationDefault} from 'firebase-admin/app';
 import {readFile,lstat} from 'node:fs/promises';
 import {channelError} from './whatsappConnections';
-import {evolutionInstance,evolutionSecretId,validateEvolutionCredential,type EvolutionCredential} from './evolutionClient';
+import {evolutionInstance,evolutionSecretId,validateEvolutionCredential,EVOLUTION_PRIVATE_PAIRING_SETTINGS,verifyPrivatePairingSettings,type EvolutionCredential} from './evolutionClient';
 import type {ProvisionRequest,ProvisioningBackend} from './evolutionProvisioning';
 
 const fail=()=>channelError('EVOLUTION_PROVISION_RECONCILIATION_REQUIRED','PROVIDER');
@@ -108,10 +108,8 @@ export class PrivateEvolutionProvisioningProvider implements ProvisioningProvide
   const rows=await this.call('GET',query,c.apiKey);
   if(state.instanceName!==c.instanceName||state.state!=='close'||!Array.isArray(rows)||rows.length!==1||
    obj(rows[0]).name!==c.instanceName||obj(rows[0]).ownerJid)throw fail();
-  const settings={syncFullHistory:false,readMessages:false,readStatus:false,groupsIgnore:true,alwaysOnline:false,rejectCall:false};
-  await this.call('POST','/settings/set/'+c.instanceName,c.apiKey,settings);
-  const found=obj(await this.call('GET','/settings/find/'+c.instanceName,c.apiKey));
-  if(!Object.entries(settings).every(([k,v])=>found[k]===v))throw fail();
+  await this.call('POST','/settings/set/'+c.instanceName,c.apiKey,EVOLUTION_PRIVATE_PAIRING_SETTINGS);
+  verifyPrivatePairingSettings(await this.call('GET','/settings/find/'+c.instanceName,c.apiKey));
  }
 }
 async function privateFile(file:string):Promise<string>{

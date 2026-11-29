@@ -3,6 +3,7 @@ import {randomUUID} from 'node:crypto';
 import {getFirestore} from 'firebase-admin/firestore';
 import {ensureFirebaseAdminApp} from '../src/infrastructure/firebaseAdmin';
 import {FirestoreEvolutionStore,EvolutionPairingService} from '../src/channels/evolutionPairing';
+import {FirestoreEvolutionProvisioning,EVOLUTION_PROVISIONING_COLLECTION} from '../src/channels/evolutionProvisioning';
 import {FirestoreEvolutionAttendanceStore,recoverEvolutionOnly} from '../src/channels/evolutionAttendanceStore';
 import {attendanceHash,attendanceIds,type AttendanceJob,type AttendanceAuthorization} from '../src/channels/evolutionAttendance';
 import {evolutionInstance,EvolutionV2Client} from '../src/channels/evolutionClient';
@@ -22,6 +23,34 @@ async function settleConcurrent<T>(phase:string,operations:Promise<T>[]):Promise
  return settled.map(r=>(r as PromiseFulfilledResult<T>).value);
 }
 describe.skipIf(!enabled)('Evolution real Firestore atomic inbound, CRM and outbound reservation',()=>{
+ it('atomically queues one owner request, preserves Meta exclusion and settles one worker without secrets',async()=>{
+  const db=getFirestore(ensureFirebaseAdminApp()),queue=new FirestoreEvolutionProvisioning(db);
+  const s={tenantId:'provision_'+randomUUID().replace(/-/g,''),unitId:'main'},key=channelDocId(s.tenantId,s.unitId);
+  const userId='owner_'+randomUUID(),phone='5511'+String(Math.floor(100000000+Math.random()*899999999));
+  const req=db.collection(EVOLUTION_PROVISIONING_COLLECTION).doc(key),binding=db.collection('merchantEvolutionConnections').doc(key);
+  await db.collection('users').doc(userId).create({tenantId:s.tenantId,role:'OWNER',status:'ACTIVE'});
+  expect(await queue.status(s)).toBe('REQUIRED');
+  await expect(queue.request({...s,tenantId:'foreign'},userId,phone)).rejects.toMatchObject({code:'EVOLUTION_OWNER_REQUIRED'});
+  const results=await settleConcurrent('self-service-create',[queue.request(s,userId,phone),queue.request(s,userId,phone)]);
+  expect(results).toEqual(['PENDING','PENDING']);
+  expect((await req.get()).data()).toMatchObject({...s,userId,status:'PENDING',expectedOwnerPhone:phone});
+  expect((await binding.get()).get('status')).toBe('UNKNOWN');
+  await expect(new FirestoreEvolutionStore().acquire(s,'not-ready',true,'connect')).rejects.toMatchObject({code:'EVOLUTION_PROVISION_RECONCILIATION_REQUIRED'});
+  await expect(queue.request(s,userId,'5511888888888')).rejects.toMatchObject({code:'EVOLUTION_PROVISION_PHONE_CONFLICT'});
+  const now=new Date().toISOString();
+  await expect(new FirestoreWhatsAppConnectionStore().write({...s,status:'ACTIVE',phoneNumberId:String(Date.now())+'92',wabaId:'123456789',version:1,createdAt:now,updatedAt:now},0)).rejects.toMatchObject({code:'CHANNEL_EVOLUTION_ACTIVE_CONFLICT'});
+  const ensure=vi.fn(async()=>{}),authorize=vi.fn(async()=>{});
+  await settleConcurrent('self-service-worker',[queue.runOnce({ensure},authorize),queue.runOnce({ensure},authorize)]);
+  expect(ensure).toHaveBeenCalledTimes(1);
+  expect(await queue.status(s)).toBe('READY');
+  expect((await binding.get()).get('status')).toBe('DISCONNECTED');
+  expect((await req.get()).get('apiKey')).toBeUndefined();
+  expect((await req.get()).get('webhookToken')).toBeUndefined();
+  expect((await db.collection('evolutionPhoneReservations').doc(attendanceHash(phone)).get()).exists).toBe(false);
+  expect(await queue.request(s,userId,phone)).toBe('READY');
+  const deny=await fetch('http://127.0.0.1:8089/v1/projects/demo-atendevende-t10/databases/(default)/documents/'+EVOLUTION_PROVISIONING_COLLECTION+'/'+key);
+  expect(deny.status).toBe(403);
+ },60000);
  it('persists one conversation and message under concurrent duplicate webhook delivery, reserves one send',async()=>{
   const db=getFirestore(ensureFirebaseAdminApp());
   const t='evo_test_'+randomUUID().replace(/-/g,'').slice(0,16),u='main';

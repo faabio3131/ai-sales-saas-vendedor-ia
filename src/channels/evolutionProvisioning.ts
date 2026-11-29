@@ -19,7 +19,7 @@ export interface ProvisioningRequests{
 export interface ProvisioningBackend{
  ensure(request:ProvisionRequest):Promise<void>;
 }
-const collection='evolutionProvisioningRequests';
+export const EVOLUTION_PROVISIONING_COLLECTION='evolutionProvisioningRequests';
 export function provisionPhone(phone:unknown):string{
  if(typeof phone!=='string'||!/^55[1-9][0-9]{9,10}$/.test(phone))throw channelError('EVOLUTION_PROVISION_PHONE_INVALID','VALIDATION');
  return phone;
@@ -40,15 +40,20 @@ function validJob(scope:ProvisionScope,job:ProvisionRequest|undefined):Provision
 }
 /** No provider or cloud administration credentials in this API-side queue. */
 export class FirestoreEvolutionProvisioning implements ProvisioningRequests{
- constructor(private readonly db:Firestore=getFirestore(ensureFirebaseAdminApp())){}
- private ref(s:ProvisionScope){return this.db.collection(collection).doc(channelDocId(s.tenantId,s.unitId));}
+ constructor(private readonly database?:Firestore){}
+ private get db(){return this.database??getFirestore(ensureFirebaseAdminApp());}
+ private ref(s:ProvisionScope){return this.db.collection(EVOLUTION_PROVISIONING_COLLECTION).doc(channelDocId(s.tenantId,s.unitId));}
  private binding(s:ProvisionScope){return this.db.collection('merchantEvolutionConnections').doc(channelDocId(s.tenantId,s.unitId));}
  private meta(s:ProvisionScope){return this.db.collection('merchantWhatsAppConnections').doc(channelDocId(s.tenantId,s.unitId));}
  private phone(phone:string){return this.db.collection('evolutionPhoneReservations').doc(attendanceHash(phone));}
  private membership(id:string){return this.db.collection('users').doc(id);}
  async status(s:ProvisionScope):Promise<ProvisionView|null>{
-  const job=validJob(s,(await this.ref(s).get()).data() as ProvisionRequest|undefined);
-  return job?provisionView(job):null;
+  return this.db.runTransaction(async tx=>{
+   const [row,b]=await Promise.all([tx.get(this.ref(s)),tx.get(this.binding(s))]);
+   const job=validJob(s,row.data() as ProvisionRequest|undefined);
+   if(job&&(!b.exists||b.get('tenantId')!==s.tenantId||b.get('unitId')!==s.unitId||b.get('instanceName')!==evolutionInstance(s.tenantId,s.unitId)))throw channelError('EVOLUTION_PROVISION_SCOPE_MISMATCH');
+   return job?provisionView(job):b.exists?null:'REQUIRED';
+  },{readOnly:true});
  }
  async request(s:ProvisionScope,userId:string,raw:unknown):Promise<ProvisionView>{
   const phone=provisionPhone(raw),ref=this.ref(s),binding=this.binding(s);
@@ -105,16 +110,17 @@ export class FirestoreEvolutionProvisioning implements ProvisioningRequests{
  }
  /** One bounded cycle; exceptions never cause blind provider writes or retries. */
  async runOnce(backend:ProvisioningBackend,authorize:(job:ProvisionRequest)=>Promise<void>){
-  const rows=await this.db.collection(collection).where('status','==','PENDING').limit(5).get();
+  const rows=await this.db.collection(EVOLUTION_PROVISIONING_COLLECTION).where('status','==','PENDING').limit(5).get();
   let ready=0,blocked=0;
   for(const row of rows.docs){
    const raw=row.data() as ProvisionRequest;
    const s={tenantId:raw.tenantId,unitId:raw.unitId};
    if(row.id!==channelDocId(s.tenantId,s.unitId))throw channelError('EVOLUTION_PROVISION_SCOPE_MISMATCH');
    const job=await this.claim(s);if(!job){blocked++;continue;}
-   try{await authorize(job);await backend.ensure(job);await authorize(job);await this.settle(job,true);
-    if(await this.status(s)==='READY')ready++;else blocked++;
-   }catch{await this.settle(job,false);blocked++;}
+   let verified=false;
+   try{await authorize(job);await backend.ensure(job);await authorize(job);verified=true;}catch{/* No blind retries of an ambiguous remote mutation. */}
+   await this.settle(job,verified);
+   if(await this.status(s)==='READY')ready++;else blocked++;
   }
   return {ready,blocked};
  }
