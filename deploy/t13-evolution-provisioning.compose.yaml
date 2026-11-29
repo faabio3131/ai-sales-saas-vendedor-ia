@@ -11,7 +11,7 @@ services:
     security_opt: [no-new-privileges:true]
     mem_limit: 384m
     cpus: 0.5
-    restart: unless-stopped
+    restart: on-failure:3
     environment:
       NODE_ENV: production
       EVOLUTION_PROVISIONING_WORKER_ENABLED: "${EVOLUTION_PROVISIONING_WORKER_ENABLED:-false}"
@@ -24,7 +24,7 @@ services:
     volumes:
       - "${EVOLUTION_PROVISIONER_ADC_FILE:?Private worker ADC required}:/run/secrets/provisioner-adc.json:ro"
       - "${EVOLUTION_PROVISIONER_ADMIN_KEY_FILE:?Private provider admin key required}:/run/secrets/provisioner-evolution-admin:ro"
-    command: ["/bin/sh","-ec","test \"$EVOLUTION_PROVISIONING_WORKER_ENABLED\" = true; while :; do node dist/evolution-provisioning-worker.cjs; sleep 5; done"]
+    command: ["/bin/sh","-ec","test \"$$EVOLUTION_PROVISIONING_WORKER_ENABLED\" = true; while :; do node dist/evolution-provisioning-worker.cjs; sleep 5; done"]
     healthcheck:
       disable: true
     networks: [provider-backend, provisioner-egress]

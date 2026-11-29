@@ -39,6 +39,7 @@ export function EvolutionConnectionCard({tenantId,unitId}:{tenantId:string;unitI
  const active=useRef<AbortController|null>(null);
  const [phone,setPhone]=useState('');
  const autoQr=useRef(false);
+ const pollCount=useRef(0);
  const localPhone=phone.replace(/\D/g,'');
  const validPhone=/^[1-9][0-9]{9,10}$/.test(localPhone);
  const root='/api/channels/evolution/units/'+encodeURIComponent(unitId);
@@ -70,11 +71,15 @@ export function EvolutionConnectionCard({tenantId,unitId}:{tenantId:string;unitI
   }catch{if(!ctrl.signal.aborted)setError(genericError);}
   finally{if(active.current===ctrl){active.current=null;if(!ctrl.signal.aborted)setBusy(false);}}
  }
- useEffect(()=>{autoQr.current=false;setPhone('');void request('');return ()=>{active.current?.abort();active.current=null;autoQr.current=false;};},[root,tenantId]);
+ useEffect(()=>{autoQr.current=false;pollCount.current=0;setPhone('');void request('');return ()=>{active.current?.abort();active.current=null;autoQr.current=false;};},[root,tenantId]);
  useEffect(()=>{
   if(data?.selfService==='READY'&&autoQr.current&&!busy&&!error){autoQr.current=false;void request('connect');return;}
   if(data?.selfService!=='PENDING'||error)return;
-  const timer=window.setInterval(()=>{if(!active.current)void request('');},2500);
+  const timer=window.setInterval(()=>{
+   if(active.current)return;
+   if(pollCount.current>=48){autoQr.current=false;setError('A preparação está demorando mais que o esperado. Use Verificar conexão para consultar novamente.');return;}
+   pollCount.current++;void request('');
+  },2500);
   return ()=>window.clearInterval(timer);
  },[data?.selfService,busy,error,root,tenantId]);
  useEffect(()=>{
@@ -102,7 +107,7 @@ export function EvolutionConnectionCard({tenantId,unitId}:{tenantId:string;unitI
    <p className="mt-2 text-center text-sm text-slate-950">WhatsApp → Aparelhos conectados → Conectar aparelho. Expira em {remaining}s.</p>
   </div>}
   <div className="mt-3 flex flex-wrap gap-2">
-   <button type="button" disabled={busy||pendingProvision||blockedProvision||(!available&&!required)||data?.connected||(required&&!validPhone)} onClick={()=>{if(required){autoQr.current=true;void request('connect','55'+localPhone);}else void request('connect');}} className="min-h-11 rounded-lg bg-emerald-500 px-3 text-sm font-semibold text-slate-950 disabled:opacity-50">{data?.status==='PAIRING'?'Gerar novo QR Code':'Conectar WhatsApp'}</button>
+   <button type="button" disabled={busy||pendingProvision||blockedProvision||(!available&&!required)||data?.connected||(required&&!validPhone)} onClick={()=>{if(required){autoQr.current=true;pollCount.current=0;void request('connect','55'+localPhone);}else void request('connect');}} className="min-h-11 rounded-lg bg-emerald-500 px-3 text-sm font-semibold text-slate-950 disabled:opacity-50">{data?.status==='PAIRING'?'Gerar novo QR Code':'Conectar WhatsApp'}</button>
    <button type="button" disabled={busy} onClick={()=>void request(data?.status==='PAIRING'||data?.status==='UNKNOWN'?'confirm':'')} className="min-h-11 rounded-lg border border-slate-600 px-3 text-sm text-white disabled:opacity-50">Verificar conexão</button>
    {available&&data?.status!=='DISCONNECTED'&&<button type="button" disabled={busy} onClick={()=>{if(window.confirm('Desconectar o WhatsApp desta unidade?'))void request('disconnect');}} className="min-h-11 rounded-lg border border-slate-600 px-3 text-sm text-white disabled:opacity-50">Desconectar</button>}
   </div>

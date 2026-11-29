@@ -54,6 +54,27 @@ describe('Evolution self-service internal contract',()=>{
   expect(f.mock.calls.every(x=>x[1]?.method==='GET')).toBe(true);
   expect(String(f.mock.calls[0][0])).toContain(evolutionSecretId(job.tenantId,job.unitId));
  });
+ it('creates one credential version and checks exact readback before handing it to the worker',async()=>{
+  let payload='';
+  const f=vi.fn<typeof fetch>(async(url,init)=>{
+   const path=String(url),method=init?.method;
+   if(method==='GET'&&path.endsWith('/secrets/'+evolutionSecretId(job.tenantId,job.unitId)))return response({},404);
+   if(method==='POST'&&path.includes('/secrets?secretId='))return response({name:'fixture'});
+   if(method==='POST'&&path.endsWith(':addVersion')){
+    payload=JSON.parse(String(init?.body)).payload.data;
+    return response({name:'projects/fixture/secrets/'+evolutionSecretId(job.tenantId,job.unitId)+'/versions/1'});
+   }
+   if(method==='GET'&&path.endsWith('/versions/latest:access'))return response({payload:{data:payload}});
+   throw Error('unexpected fixture request');
+  });
+  const writer=new GoogleEvolutionProvisioningWriter('demo-evolution-ci','runtime@demo-evolution-ci.iam.gserviceaccount.com',f,async()=> 'fixture-token');
+  const result=await writer.ensureCredential(job);
+  expect(result).toMatchObject({tenantId:job.tenantId,unitId:job.unitId,instanceName:c.instanceName,expectedOwnerPhone:job.expectedOwnerPhone});
+  expect(result.apiKey).toMatch(/^[a-f0-9]{96}$/);expect(result.webhookToken).toMatch(/^[a-f0-9]{96}$/);
+  expect(result.apiKey).not.toBe(result.webhookToken);
+  expect(f.mock.calls.filter(x=>String(x[0]).endsWith(':addVersion'))).toHaveLength(1);
+  expect(f.mock.calls.every(x=>!String(x[0]).includes(job.expectedOwnerPhone))).toBe(true);
+ });
  it('grants only the existing app service account on one secret and verifies readback',async()=>{
   const binding={role:'roles/secretmanager.secretAccessor',members:['serviceAccount:runtime@demo-evolution-ci.iam.gserviceaccount.com']};
   const f=vi.fn<typeof fetch>().mockResolvedValueOnce(response({etag:'tag'})).mockResolvedValueOnce(response({bindings:[binding]})).mockResolvedValueOnce(response({bindings:[binding]}));

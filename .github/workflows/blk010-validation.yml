@@ -138,6 +138,10 @@ jobs:
           docker compose -f deploy/t13-production.compose.yaml -f deploy/t13-gemini-api.overlay.compose.yaml config --format json > "$TMP_EVO/gemini.json"
           docker compose --profile evolution-attendance -f deploy/t13-evolution-attendance.compose.yaml config --format json > "$TMP_EVO/worker.json"
           docker compose -f deploy/t13-production.compose.yaml -f deploy/t13-evolution-api.overlay.compose.yaml config --format json > "$TMP_EVO/api.json"
+          export EVOLUTION_PROVISIONER_ADC_FILE="$TMP_EVO/provisioner-adc.json" EVOLUTION_PROVISIONER_ADMIN_KEY_FILE="$TMP_EVO/provisioner-admin"
+          export ATENDEVENDE_PROVISIONER_IMAGE="$ATENDEVENDE_IMAGE" EVOLUTION_PROVISIONER_IDENTITY=provisioner@demo-t13.iam.gserviceaccount.com EVOLUTION_RUNTIME_IDENTITY=runtime@demo-t13.iam.gserviceaccount.com
+          export EVOLUTION_SELF_SERVICE_ENABLED=false EVOLUTION_PROVISIONING_WORKER_ENABLED=false
+          docker compose --profile self-service-provisioner -f deploy/t13-evolution-provider.compose.yaml -f deploy/t13-evolution-provisioning.compose.yaml config --format json > "$TMP_EVO/provisioner.json"
           node - "$TMP_EVO" <<'NODE'
           const assert=require('node:assert/strict'),fs=require('node:fs'),root=process.argv[2];
           const load=n=>JSON.parse(fs.readFileSync(root+'/'+n+'.json'));
@@ -148,6 +152,20 @@ jobs:
           assert.equal(p.services['evolution-provider'].environment.WEBHOOK_GLOBAL_ENABLED,'false');
           assert.ok(p.services['evolution-gateway'].healthcheck.test.includes('CMD-SHELL'));
           assert.equal(a.environment.EVOLUTION_PAIRING_ENABLED,'false');
+          assert.equal(a.environment.EVOLUTION_SELF_SERVICE_ENABLED,'false');
+          const pv=load('provisioner').services['evolution-provisioner'];
+          assert.equal(pv.environment.EVOLUTION_PROVISIONING_WORKER_ENABLED,'false');
+          assert.equal(pv.user,'1000:1000');
+          assert.equal(pv.read_only,true);
+          assert.deepEqual(pv.cap_drop,['ALL']);
+          assert.ok(!pv.ports||pv.ports.length===0);
+          assert.deepEqual(Object.keys(pv.networks).sort(),['provider-backend','provisioner-egress']);
+          assert.ok(pv.volumes.every(v=>v.read_only));
+          assert.equal(pv.environment.GOOGLE_APPLICATION_CREDENTIALS,'/run/secrets/provisioner-adc.json');
+          assert.notEqual(pv.environment.EVOLUTION_PROVISIONER_IDENTITY,pv.environment.EVOLUTION_RUNTIME_IDENTITY);
+          assert.ok(pv.command[2].includes('$EVOLUTION_PROVISIONING_WORKER_ENABLED'));
+          assert.ok(!Object.hasOwn(a.environment,'EVOLUTION_PROVISIONER_ADMIN_KEY_FILE'));
+          assert.ok(!a.volumes.some(v=>v.target.includes('provisioner')));
           assert.equal(a.environment.EVOLUTION_INBOUND_ENABLED,'false');
           assert.equal(a.environment.NODE_EXTRA_CA_CERTS,'/run/evolution/ca.crt');
           assert.ok(a.volumes.some(v=>v.target==='/run/evolution/ca.crt'&&v.read_only));
