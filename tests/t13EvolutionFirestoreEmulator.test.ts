@@ -203,6 +203,7 @@ describe.skipIf(!enabled)('Evolution real Firestore atomic inbound, CRM and outb
   await expect(service.disconnect({tenantId:s.tenantId,role:'OWNER',userId:'fixture',requestId:'fixture'},s.unitId))
    .rejects.toMatchObject({code:'EVOLUTION_LOGOUT_RECONCILIATION_REQUIRED'});
   expect((await binding.get()).data()).toMatchObject({status:'UNKNOWN',ownerPhone,leaseId:'',leaseUntil:0});
+  expect((await binding.get()).get('logoutEvidence')).toBeUndefined();
   expect((await phone.get()).data()).toMatchObject({...s,instanceName,ownerPhone});
   await expect(meta.write(next,0)).rejects.toMatchObject({code:'CHANNEL_EVOLUTION_ACTIVE_CONFLICT'});
   // The remote session may be open during reconciliation, but the pause is sticky.
@@ -212,19 +213,75 @@ describe.skipIf(!enabled)('Evolution real Firestore atomic inbound, CRM and outb
   const event={externalMessageId:'paused',sender:ownerPhone==='5511999999999'?'5511888888888':'5511999999999',text:'Oi',occurredAt:at};
   await expect(store.persist(s,event.externalMessageId,event)).rejects.toMatchObject({code:'EVOLUTION_SESSION_BUSY'});
   await expect(meta.write(next,0)).rejects.toMatchObject({code:'CHANNEL_EVOLUTION_ACTIVE_CONFLICT'});
-  await store.acquire(s,'lease-logout',false,'logout');
-  await store.finish(s,'lease-logout','DISCONNECTED');
+  await store.acquire(s,'not-a-logout',true,'confirm');
+  await expect(store.finish(s,'not-a-logout','DISCONNECTED')).rejects.toMatchObject({code:'EVOLUTION_LOGOUT_UNCONFIRMED'});
+  expect((await phone.get()).exists).toBe(true);
+  await store.finish(s,'not-a-logout');
+  transport.mockResolvedValueOnce(new Response(JSON.stringify({status:'SUCCESS',error:false,response:{message:'Instance logged out'}})))
+   .mockResolvedValueOnce(new Response(JSON.stringify({instance:{instanceName,state:'close'}})));
+  await expect(service.disconnect({tenantId:s.tenantId,role:'OWNER',userId:'fixture',requestId:'fixture'},s.unitId)).resolves.toMatchObject({status:'DISCONNECTED'});
+  expect((await binding.get()).get('logoutEvidence')).toMatchObject({kind:'PROVIDER_RECEIPT_AND_CLOSE',instanceName,ownerPhoneHash:attendanceHash(ownerPhone)});
+  expect((await binding.get()).get('sessionEpoch')).toBeUndefined();
   expect((await phone.get()).exists).toBe(false);
   expect((await binding.get()).get('ownerPhone')).toBeUndefined();
   expect((await binding.get()).get('reconciliationRequired')).toBeUndefined();
   const before=(await binding.get()).data();
   await expect(store.acquire(s,'stale-logout',false,'logout')).rejects.toMatchObject({code:'EVOLUTION_NO_ACTIVE_BINDING'});
   expect((await binding.get()).data()).toEqual(before);
+  const priorEvidence=(await binding.get()).get('logoutEvidence');
+  await store.acquire(s,'new-connect',true,'connect');
+  expect((await binding.get()).get('logoutEvidence')).toBeUndefined();
+  await store.finish(s,'new-connect','CONNECTED',ownerPhone);
+  const epoch=(await binding.get()).get('sessionEpoch');
+  expect(epoch).toMatch(/^[a-f0-9-]{36}$/);
+  expect((await binding.get()).get('logoutEvidence')).toBeUndefined();
+  await store.acquire(s,'new-logout',false,'logout');
+  await store.finish(s,'new-logout','DISCONNECTED');
+  expect((await binding.get()).get('logoutEvidence').operationId).not.toBe(priorEvidence.operationId);
   const absent={tenantId:s.tenantId,unitId:'absent'};
   await expect(store.acquire(absent,'absent-logout',false,'logout')).rejects.toMatchObject({code:'EVOLUTION_NO_ACTIVE_BINDING'});
   expect(await store.get(absent)).toBeNull();
   await meta.write(next,0);
   expect((await meta.get(s.tenantId,s.unitId))?.status).toBe('ACTIVE');
+ },60000);
+ it('binds inbound work to the verified session and suppresses old jobs after a new pairing',async()=>{
+  const db=getFirestore(ensureFirebaseAdminApp()),s={tenantId:'evo_epoch_'+randomUUID().replace(/-/g,''),unitId:'main'};
+  const binding=db.collection('merchantEvolutionConnections').doc(channelDocId(s.tenantId,s.unitId));
+  const ownerPhone='5511'+String(Math.floor(100000000+Math.random()*899999999)),sender=ownerPhone==='5511999999999'?'5511888888888':'5511999999999';
+  const store=new FirestoreEvolutionStore(),worker=new FirestoreEvolutionAttendanceStore(db);
+  await store.acquire(s,'first-connect',true,'connect');await store.finish(s,'first-connect','CONNECTED',ownerPhone);
+  const firstEpoch=(await binding.get()).get('sessionEpoch');
+  const event={externalMessageId:'first_session',sender,text:'Oi',occurredAt:new Date().toISOString()};
+  await store.persist(s,event.externalMessageId,event);
+  const row=db.collection('evolutionInboundInbox').doc(attendanceIds(s,event).id);
+  const old=(await row.get()).data() as AttendanceJob;
+  expect(old.sessionEpoch).toBe(firstEpoch);
+  const claimed=await worker.claim(old,'old-work',Date.now());expect(claimed).not.toBeNull();
+  await store.acquire(s,'first-logout',false,'logout');await store.finish(s,'first-logout','DISCONNECTED');
+  await store.acquire(s,'second-connect',true,'connect');await store.finish(s,'second-connect','CONNECTED',ownerPhone);
+  const secondEpoch=(await binding.get()).get('sessionEpoch');expect(secondEpoch).not.toBe(firstEpoch);
+  const profile:BusinessProfileRevision={...s,version:1,effectiveFrom:event.occurredAt,createdAt:event.occurredAt,createdBy:'fixture',
+   identity:{assistantName:'Fixture',voiceStyle:'PROFESSIONAL'},capabilityRegistry:{vertical:'OTHER',capabilities:[],operationMode:'NATIVE_OPERATIONS',integrationStatus:'NOT_CONFIGURED'},
+   policy:{timezone:'America/Sao_Paulo',locale:'pt-BR',memoryRetentionDays:90,personalMemoryDefault:'DENY',prohibitUnverifiedClaims:true},facts:[]};
+  const authorization={profile,capabilityVersion:1};
+  const scopeId=channelDocId(s.tenantId,s.unitId),at=event.occurredAt;
+  await Promise.all([
+   db.collection('businessProfiles').doc(scopeId).create({...s,latestVersion:1}),
+   db.collection('unitCapabilityAssignments').doc(scopeId).create({...s,latestVersion:1}),
+   db.collection('subscriptions').doc(s.tenantId).create({id:s.tenantId,tenantId:s.tenantId,status:'ACTIVE',planCode:'BASIC',periodStart:'2020-01-01T00:00:00Z',periodEnd:'2099-01-01T00:00:00Z',createdAt:at,updatedAt:at})
+  ]);
+  expect(await worker.reserve(claimed!,{text:'Olá!',source:'GREETING',profileVersion:1},authorization,Date.now())).toBe('SUPPRESSED');
+  expect((await db.collection('evolutionAttendanceOutbox').doc(old.id).get()).exists).toBe(false);
+  await worker.finish(claimed!,'SUPPRESSED',Date.now());
+  const next={...event,externalMessageId:'second_session',occurredAt:new Date().toISOString()};
+  await store.persist(s,next.externalMessageId,next);
+  const fresh=(await db.collection('evolutionInboundInbox').doc(attendanceIds(s,next).id).get()).data() as AttendanceJob;
+  expect(fresh.sessionEpoch).toBe(secondEpoch);
+  const active=await worker.claim(fresh,'new-work',Date.now());expect(active).not.toBeNull();
+  expect(await worker.reserve(active!,{text:'Olá!',source:'GREETING',profileVersion:1},authorization,Date.now())).toBe('RESERVED');
+  expect((await db.collection('evolutionAttendanceOutbox').doc(fresh.id).get()).get('sessionEpoch')).toBe(secondEpoch);
+  await worker.finish(active!,'SENT',Date.now(),'new-session-fixture');
+  expect((await binding.get()).get('outboundLeaseId')).toBe('');
  },60000);
  it('keeps Meta activation and Evolution acquisition mutually exclusive under a real same-unit race',async()=>{
   const db=getFirestore(ensureFirebaseAdminApp()),meta=new FirestoreWhatsAppConnectionStore(),evo=new FirestoreEvolutionStore();

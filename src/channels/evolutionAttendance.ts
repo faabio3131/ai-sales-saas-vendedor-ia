@@ -12,6 +12,8 @@ export type AttendanceState='RECEIVED'|'PROCESSING'|'RESERVED'|'SENT'|'UNKNOWN'|
 export interface AttendanceJob extends AttendanceScope,AttendanceEvent {
  id:string;instanceName:string;customerId:string;conversationId:string;messageId:string;
  receivedAt:string;state:AttendanceState;claimId?:string;leaseUntil?:number;nextAttemptAt?:number;
+ /** Legacy jobs omit the epoch; they may not cross into a newly verified session. */
+ sessionEpoch?:string;
 }
 export interface AttendanceReply {text:string;source:'APPROVED_FACT'|'GREETING'|'HANDOFF';profileVersion:number;}
 export interface AttendanceAuthorization {profile:BusinessProfileRevision;capabilityVersion:number;}
@@ -27,11 +29,18 @@ export function attendanceIds(s:AttendanceScope,e:AttendanceEvent){
   messageId:'evo_'+attendanceHash(s.tenantId,s.unitId,e.externalMessageId),
   instanceName:evolutionInstance(s.tenantId,s.unitId)};
 }
+export function validSessionEpoch(value:unknown):value is string{
+ return typeof value==='string'&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
+}
+export function sameAttendanceSession(left:unknown,right:unknown):boolean{
+ // Preserve read compatibility only while both sides are legacy.
+ return left===undefined&&right===undefined||validSessionEpoch(left)&&validSessionEpoch(right)&&left===right;
+}
 export function assertAttendanceJob(j:AttendanceJob){
  const expected=attendanceIds(j,j);
  for(const k of Object.keys(expected) as (keyof typeof expected)[])if(j[k]!==expected[k])
   throw channelError('EVOLUTION_ATTENDANCE_SCOPE_MISMATCH');
- if(!Number.isFinite(Date.parse(j.receivedAt)))throw channelError('EVOLUTION_ATTENDANCE_EVENT_INVALID');
+ if(!Number.isFinite(Date.parse(j.receivedAt))||j.sessionEpoch!==undefined&&!validSessionEpoch(j.sessionEpoch))throw channelError('EVOLUTION_ATTENDANCE_EVENT_INVALID');
 }
 export function recentAttendance(j:AttendanceJob,now:number){
  const occurred=Date.parse(j.occurredAt),received=Date.parse(j.receivedAt);

@@ -1,5 +1,5 @@
 import {describe,it,expect,vi} from 'vitest';
-import {attendanceIds,attendanceReply,assertAttendanceJob,contactCommand,EvolutionAttendanceWorker,
+import {attendanceIds,attendanceReply,assertAttendanceJob,contactCommand,EvolutionAttendanceWorker,sameAttendanceSession,
  type AttendanceJob,type AttendanceStore,type AttendancePorts,type AttendanceReply,type AttendanceReservation} from '../src/channels/evolutionAttendance';
 import type {BusinessProfileRevision} from '../src/business/model';
 import type {AIRouterInterface} from '../src/ai/contracts';
@@ -46,6 +46,15 @@ describe('Evolution attendance bridge',()=>{
    for(const key of ['id','customerId','conversationId','messageId','instanceName'] as const)expect(ids[key]).not.toBe(other[key]);
   }
   expect(()=>assertAttendanceJob({...job(),unitId:'foreign'})).toThrow();
+ });
+ it('fences legacy jobs and malformed epochs from a new verified session',()=>{
+  const first='01234567-89ab-4def-8abc-0123456789ab',second='11234567-89ab-4def-8abc-0123456789ab';
+  expect(sameAttendanceSession(undefined,undefined)).toBe(true);
+  expect(sameAttendanceSession(first,first)).toBe(true);
+  for(const [a,b] of [[first,second],[first,undefined],[undefined,second],[null,null],['invalid','invalid']])
+   expect(sameAttendanceSession(a,b)).toBe(false);
+  expect(()=>assertAttendanceJob({...job(),sessionEpoch:'invalid'})).toThrow();
+  expect(()=>assertAttendanceJob({...job(),sessionEpoch:first})).not.toThrow();
  });
  it('renders the approved answer selected by AI, never model prose',async()=>{
   const ai=model();

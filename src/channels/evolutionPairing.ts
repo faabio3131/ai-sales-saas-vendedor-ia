@@ -17,7 +17,9 @@ import {FirestoreEvolutionProvisioning,EVOLUTION_PROVISIONING_COLLECTION,provisi
 export type EvolutionStatus='DISABLED'|'NOT_PROVISIONED'|'DISCONNECTED'|'PAIRING'|'CONNECTED'|'UNKNOWN';
 export type EvolutionOverview={status:EvolutionStatus;connected:boolean;qrCode?:string;expiresInSeconds?:number;commercialEnabled:false;reconciliationRequired?:boolean;selfService?:ProvisionView;confirmationAvailable?:true};
 type Scope={tenantId:string;unitId:string};
-type Binding=Scope&{instanceName:string;status:EvolutionStatus;leaseId:string;leaseUntil:number;updatedAt:string;ownerPhone?:string;reconciliationRequired?:boolean;outboundLeaseId?:string;outboundLeaseUntil?:number};
+type LifecyclePurpose='connect'|'confirm'|'logout'|'maintenance';
+type LogoutEvidence={kind:'PROVIDER_RECEIPT_AND_CLOSE';operationId:string;instanceName:string;ownerPhoneHash:string;verifiedAt:string};
+type Binding=Scope&{instanceName:string;status:EvolutionStatus;leaseId:string;leaseUntil:number;updatedAt:string;ownerPhone?:string;reconciliationRequired?:boolean;outboundLeaseId?:string;outboundLeaseUntil?:number;leasePurpose?:LifecyclePurpose;sessionEpoch?:string;logoutEvidence?:LogoutEvidence};
 export interface EvolutionStore{
  acquire(s:Scope,leaseId:string,requireExclusive?:boolean,purpose?:'connect'|'confirm'|'logout'):Promise<boolean>;
  finish(s:Scope,leaseId:string,status?:EvolutionStatus,ownerPhone?:string):Promise<void>;
@@ -53,8 +55,11 @@ export class FirestoreEvolutionStore implements EvolutionStore{
    // across reconnection and confirmation; only verified logout may clear it.
    const pause=evolutionReconciliationPending(b?.reconciliationRequired)||purpose==='logout'||
     (!!b?.ownerPhone&&(purpose==='connect'||purpose==='confirm'&&b.status!=='CONNECTED'));
-   tx.set(ref,{...b,...s,instanceName:evolutionInstance(s.tenantId,s.unitId),status,
-    ...(pause?{reconciliationRequired:true}:{}),leaseId,leaseUntil:Date.now()+120000,updatedAt:new Date().toISOString()} satisfies Binding);
+   const next:Binding={...b,...s,instanceName:evolutionInstance(s.tenantId,s.unitId),status,
+    ...(pause?{reconciliationRequired:true}:{}),leaseId,leasePurpose:purpose??'maintenance',leaseUntil:Date.now()+120000,updatedAt:new Date().toISOString()};
+   // Evidence from a previous logout must never authorize a later session change.
+   delete next.logoutEvidence;
+   tx.set(ref,next);
    return pause;
   });
  }
@@ -71,7 +76,10 @@ export class FirestoreEvolutionStore implements EvolutionStore{
      b.ownerPhone&&b.ownerPhone!==ownerPhone||other.get('status')==='ACTIVE')throw channelError('EVOLUTION_PHONE_OR_CHANNEL_CONFLICT','CONFLICT');
     tx.set(phone,{...s,instanceName:b.instanceName,ownerPhone,verifiedAt:new Date().toISOString()});
    }
-   // DISCONNECTED is settled only by an explicitly verified remote logout.
+   // DISCONNECTED requires the explicit logout lifecycle lease. The service
+   // reaches this settlement only after the validated provider receipt/readback.
+   if(status==='DISCONNECTED'&&b.leasePurpose!=='logout')
+    throw channelError('EVOLUTION_LOGOUT_UNCONFIRMED','CONFLICT');
    if(status==='DISCONNECTED'&&b.ownerPhone){
     const phone=db().collection('evolutionPhoneReservations').doc(attendanceHash(b.ownerPhone));
     const claim=await tx.get(phone);
@@ -80,9 +88,16 @@ export class FirestoreEvolutionStore implements EvolutionStore{
      throw channelError('EVOLUTION_PHONE_OR_CHANNEL_CONFLICT','CONFLICT');
     tx.delete(phone);
    }
-   tx.update(ref,{...(status===undefined?{}:{status}),leaseId:'',leaseUntil:0,updatedAt:new Date().toISOString(),
-    ...(status==='DISCONNECTED'?{ownerPhone:FieldValue.delete(),reconciliationRequired:FieldValue.delete()}:
-     {...(ownerPhone?{ownerPhone}:{}),...(status==='UNKNOWN'&&b.ownerPhone?{reconciliationRequired:true}:{})})});
+   const updatedAt=new Date().toISOString();
+   // Evidence records the provider contract, not a claim of real-device
+   // revocation. Never record the old phone or token in this evidence.
+   const logoutEvidence:LogoutEvidence|undefined=status==='DISCONNECTED'&&b.ownerPhone?
+    {kind:'PROVIDER_RECEIPT_AND_CLOSE',operationId:leaseId,instanceName:b.instanceName,ownerPhoneHash:attendanceHash(b.ownerPhone),verifiedAt:updatedAt}:undefined;
+   tx.update(ref,{...(status===undefined?{}:{status}),leaseId:'',leaseUntil:0,leasePurpose:FieldValue.delete(),updatedAt,
+    ...(status==='DISCONNECTED'?{ownerPhone:FieldValue.delete(),reconciliationRequired:FieldValue.delete(),sessionEpoch:FieldValue.delete(),
+     logoutEvidence:logoutEvidence??FieldValue.delete()}:
+     {...(ownerPhone?{ownerPhone}:{}),...(status==='CONNECTED'?{sessionEpoch:b.ownerPhone&&b.sessionEpoch?b.sessionEpoch:randomUUID()}:{}),
+      ...(status==='UNKNOWN'&&b.ownerPhone?{reconciliationRequired:true}:{})})});
   });
  }
  async persist(s:Scope,id:string,event:EvolutionInbound){
@@ -103,7 +118,7 @@ export class FirestoreEvolutionStore implements EvolutionStore{
    if(!claim.exists||claim.get('tenantId')!==s.tenantId||claim.get('unitId')!==s.unitId||meta.get('status')==='ACTIVE')
     throw channelError('EVOLUTION_PHONE_OR_CHANNEL_CONFLICT');
    if(id!==event.externalMessageId)throw channelError('EVOLUTION_EVENT_SCOPE_MISMATCH');
-   await stageEvolutionAttendance(database,tx,s,event,Date.now());
+   await stageEvolutionAttendance(database,tx,s,event,Date.now(),b.sessionEpoch);
    return true;
   });
  }
