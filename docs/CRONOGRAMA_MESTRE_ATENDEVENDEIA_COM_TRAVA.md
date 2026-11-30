@@ -372,3 +372,7 @@ Diretor aprovou a ADR `PROPOSTA_ADR_T13_7_FINANCEIRO_HORIZONTAL.md` (nome histó
 ### FH-02 — continuidade técnica
 
 FH-01 CI #774 SUCCESS 47/47. Candidata FH-02: identidade PSP única entre os quatro domínios por tenant, conciliação read-only de legados/reservas e recuperação por GET, com testes e CI pendente. FH-03 (ledger e paridade) somente após CI verde do SHA exato. Claude Code reservado à certificação integral V1.0.
+
+### FH-03 — continuidade técnica
+
+FH-02 CI #776 SUCCESS 47/47. Candidata FH-03: reconstrução horizontal paralela e paridade T05 de recebimentos, API administrativa, painel, consulta determinística e testes. Sem cutover. FH-04 permanece etapa de escala, rollback e validação cumulativa; Claude Code reservado à certificação integral V1.0.

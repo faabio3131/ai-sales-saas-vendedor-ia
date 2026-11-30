@@ -45,6 +45,8 @@ import {FirestorePaymentRepository,FirestorePaymentWebhookEventRepository} from 
 import {FirestorePaymentCreationIntentRepository} from '../src/payments/creationIntent';
 import {FirestoreProviderIdentityLookup} from '../src/payments/providerIdentity';
 import {readTenantFinanceReconciliation} from '../src/finance/reconciliationInventory';
+import {HorizontalFinanceService} from '../src/finance/horizontalService';
+import {createHorizontalFinanceRouter} from '../src/finance/horizontalRoutes';
 import {PaymentService} from '../src/payments/service';
 import {FirestorePaymentMethodsRepository,PaymentMethodsService} from '../src/payments/methods';
 import type {PaymentProviderInterface} from '../src/payments/contracts';
@@ -183,6 +185,7 @@ describe.skipIf(!enabled)('T13.7 authenticated HTTP financial perimeter',()=>{
   const finance=new FinancialService(new FirestoreFinanceSourceRepository(),new FirestoreBusinessProfileRepository(),new FirestoreFinanceSettingsRepository());
   app.use('/api/onboarding',auth,tenant,createMultiSectorOnboardingRouter());
   app.use('/api/finance',auth,tenant,capabilityHttpGate('FOOD_FINANCE'),createFinanceRouter(finance,new FinanceQuestionService(finance)));
+  app.use('/api/finance-horizontal',auth,tenant,express.json(),createHorizontalFinanceRouter());
   app.use(errorHandler);
   const server=app.listen(0,'127.0.0.1');await once(server,'listening');
   try{
@@ -193,6 +196,11 @@ describe.skipIf(!enabled)('T13.7 authenticated HTTP financial perimeter',()=>{
    const sector=await get(cohort,b.t,owner);expect(sector.status).toBe(200);expect(await sector.json()).toMatchObject({ok:true,data:{tenantId:b.t,vertical:'RETAIL',source:'CANONICAL_CURRENT_STATE_COHORT'}});
    expect((await get(path,b.t,owner)).status).toBe(403);
    expect((await get(path,a.t)).status).toBe(401);
+   const horizontal='/api/finance-horizontal/units/main/report?period=month';
+   const hr=await get(horizontal,b.t,owner);expect(hr.status).toBe(200);
+   expect(await hr.json()).toMatchObject({ok:true,data:{tenantId:b.t,unitId:'main',source:'HORIZONTAL_CANONICAL_RECONSTRUCTION'}});
+   expect((await get(horizontal,a.t,staff)).status).toBe(403);
+   expect((await get(horizontal,b.t)).status).toBe(401);
    expect((await get(cohort,a.t,staff)).status).toBe(403);
    expect((await get(path,a.t,staff)).status).toBe(403);
    expect((await get(cohort,'foreign_'+randomUUID(),owner)).status).toBe(403);
@@ -226,6 +234,8 @@ describe.skipIf(!enabled)('FH-01 horizontal financial source binding',()=>{
    const accepted=await h.service.accept(h.ctx,q.id);
    expect(accepted).toMatchObject({status:'ACCEPTED',version:3,unitBinding:q.unitBinding});
    expect(sent.version).toBe(2);
+   const report=await new HorizontalFinanceService().report(h.ctx,h.u,{period:'month'});
+   expect(report).toMatchObject({vertical:q.unitBinding!.vertical,mode,totals:{pspReceiptsMinor:0,manualReceiptsMinor:0,refundsMinor:0,netReceiptsMinor:0}});
    const ref=h.db.collection('quotes').doc(q.id);
    expect((await ref.collection('versions').get()).size).toBe(3);
    await expect(h.quotes.update({...accepted,unitId:'unconfigured'},h.ctx)).rejects.toMatchObject({code:'QUOTE_VERSION_CONFLICT'});
@@ -286,6 +296,13 @@ describe.skipIf(!enabled)('FH-01 horizontal financial source binding',()=>{
   expect(refunded).toMatchObject({status:'REFUNDED',version:3,confirmedAt:paid.confirmedAt});
   expect((await events.get()).size).toBe(2);
   expect((await h.db.collection('payments').doc(p.id).collection('versions').get()).size).toBe(3);
+  const horizontal=new HorizontalFinanceService(()=>new Date(Date.parse(refunded.updatedAt)+1000));
+  const report=await horizontal.report(h.ctx,h.u,{period:'month'});
+  expect(report).toMatchObject({totals:{pspReceiptsMinor:5000,manualReceiptsMinor:0,refundsMinor:5000,netReceiptsMinor:0},foodParity:'NOT_APPLICABLE'});
+  const proof=(await events.get()).docs.find(d=>d.get('status')==='REFUNDED')!;
+  const original=proof.data();await proof.ref.update({amountMinor:1});
+  await expect(horizontal.report(h.ctx,h.u,{period:'month'})).rejects.toMatchObject({code:'HORIZONTAL_QUOTE_EVENT_INVALID'});
+  await proof.ref.set(original);
   await expect(payRepo.update({...refunded,unitId:'other'},'REFUNDED')).rejects.toMatchObject({code:'PAYMENT_FINANCIAL_IDENTITY_CONFLICT'});
  },60000);
  it('keeps manual payment pending and does not attribute legacy accepted quotes',async()=>{

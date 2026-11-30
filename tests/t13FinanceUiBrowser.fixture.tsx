@@ -23,6 +23,11 @@ window.fetch=async(input,init)=>{
  if(url.endsWith('/active'))return ok({...scope,version:1,capabilityRegistry:{vertical:sector,operationMode:'NATIVE_OPERATIONS'},policy:{timezone}});
  if(url.endsWith('/resolve/FOOD_FINANCE'))return ok({...scope,capability:'FOOD_FINANCE',authorized:allowFood,status:allowFood?'ALLOWED_INTERNAL':'NOT_ENABLED',commercialGoLiveAuthorized:false});
  const window=resolveWindow({period,timezone,weekStartsOn:1,now});
+ if(url.startsWith('/api/finance-horizontal/')){
+  const amount={pspReceiptsMinor:1700,manualReceiptsMinor:300,refundsMinor:200,netReceiptsMinor:1800};
+  const report={...scope,profileVersion:1,vertical:sector,mode:'NATIVE_OPERATIONS',source:'HORIZONTAL_CANONICAL_RECONSTRUCTION',authority:'PARALLEL_INTERNAL_NOT_CUTOVER',externalCoverage:'NOT_VERIFIED',legacyAttribution:'EXCLUDED_UNTIL_PROVEN',commercialGoLiveAuthorized:false,currency:'BRL',window,domains:['ORDER_PAYMENT','QUOTE_PAYMENT','RETAIL','BOOKING_DEPOSIT'].map(domain=>domain==='QUOTE_PAYMENT'?{domain,status:'VERIFIED_INTERNAL',amounts:amount,eventCount:3}:{domain,status:'NOT_ENABLED',amounts:null,eventCount:null}),totals:amount,legacyPaymentsExcluded:1,unitReviewCount:0,processingFeesMinor:null,foodParity:'NOT_APPLICABLE'};
+  return ok(report);
+ }
  if(url.includes('/onboarding/')&&url.includes('/report?')){
   const error=fault;fault=null;
   if(error==='denied')return json({ok:false,error:{code:'FORBIDDEN',message:'untrusted internal detail'}},403);
@@ -91,6 +96,12 @@ async function run(){
  flushSync(()=>{setter.call(input,'filial');input.dispatchEvent(new Event('input',{bubbles:true}));});
  flushSync(()=>button('Selecionar',panel()!).click());
  await until(()=>calls.at(-1)?.url.includes('/units/filial/')&&cohort()?.textContent?.includes('Plano: BASIC'),'unit selection failed');
+ const horizontal=()=>document.querySelector<HTMLElement>('section[aria-label="Ledger financeiro horizontal"]');
+ flushSync(()=>button('Consultar ledger horizontal',horizontal()!).click());
+ await until(()=>horizontal()?.textContent?.includes('18,00')&&horizontal()?.textContent?.includes('pagamento(s) legado(s)'),'horizontal verified totals absent');
+ check(calls.some(c=>c.url.startsWith('/api/finance-horizontal/units/filial/report')&&c.tenant==='tenant-b'),'horizontal scope not propagated');
+ flushSync(()=>button('Fechar consulta',horizontal()!).click());
+ check(!horizontal()?.textContent?.includes('18,00'),'closed report remains visible');
  const count=calls.length;
  mount('tenant-b','STAFF','shared');check(!panel(),'role downgrade exposes panel');
  await new Promise(r=>setTimeout(r,30));check(calls.length===count,'role downgrade requested finance');
