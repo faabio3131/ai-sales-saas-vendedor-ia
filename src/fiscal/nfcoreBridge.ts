@@ -41,7 +41,7 @@ function nullable(v:unknown,max:number):v is string|null{return v===null||text(v
 export function parseCapabilities(raw:unknown,correlationId:string):CapabilityReceipt{
  const v=record(raw);
  exact(v,['contract_version','readiness','capability_version','capabilities','correlation_id'],['provenance']);
- if(v.contract_version!=='1.0.0'||v.correlation_id!==correlationId||!readiness.includes(String(v.readiness))||
+ if(v.contract_version!=='1.0.0'||v.correlation_id!==correlationId||(typeof v.readiness!=='string'||!readiness.includes(v.readiness))||
  !text(v.capability_version,64)||!Array.isArray(v.capabilities)||v.capabilities.length>actions.length||
  v.capabilities.some(c=>typeof c!=='string'||!actions.includes(c))||new Set(v.capabilities).size!==v.capabilities.length||
  (v.provenance!==undefined&&!nullable(v.provenance,512)))fiscalError('NFCORE_RESPONSE_INVALID','PROVIDER');
@@ -64,9 +64,9 @@ function parsePrepared(raw:unknown,documentId:string,correlationId:string,mode:'
 function parseQuery(raw:unknown,key:string,correlationId:string):QueryReceipt{
  const v=record(raw);
  exact(v,['access_key','status','provider_request_id','protocol_reference']);
- if(v.access_key!==key||!['authorized','cancelled','not_found','pending','rejected','unknown','unavailable'].includes(String(v.status))||
+ if(v.access_key!==key||(typeof v.status!=='string'||!['authorized','cancelled','not_found','pending','rejected','unknown','unavailable'].includes(v.status))||
  !nullable(v.provider_request_id,512)||!nullable(v.protocol_reference,512))fiscalError('NFCORE_RESPONSE_INVALID','PROVIDER');
- return {correlationId,accessKey:key,status:String(v.status),protocolReference:v.protocol_reference};
+ return {correlationId,accessKey:key,status:v.status,protocolReference:v.protocol_reference};
 }
 const RESPONSE_LIMIT=64*1024;
 async function readResponse(response:Response):Promise<unknown>{
@@ -86,7 +86,7 @@ export class NFCoreBridge {
  private readonly timeoutMs:number;private readonly synthetic:boolean;
  constructor(o:BridgeOptions){
   assertBridgeScope(o.scope);
-  let u:URL;try{u=new URL(o.origin);}catch{return fiscalError('NFCORE_ORIGIN_INVALID');}
+  let u:URL;try{u=new URL(o.origin);}catch{fiscalError('NFCORE_ORIGIN_INVALID');}
   const loopback=u.protocol==='http:'&&u.hostname==='127.0.0.1'&&!!u.port&&process.env.NODE_ENV==='test';
   if((u.protocol!=='https:'&&!loopback)||u.username||u.password||u.pathname!=='/'||u.search||u.hash||u.hostname.endsWith('.invalid')||
    (o.syntheticMutationTest===true&&!loopback))fiscalError('NFCORE_ORIGIN_INVALID');

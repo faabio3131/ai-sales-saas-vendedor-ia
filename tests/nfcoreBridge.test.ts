@@ -5,6 +5,9 @@ import {NFCoreReadinessService,requireCandidate,validateSourceSelector,type Fisc
 import type {SalesFiscalHandoff} from '../src/fiscal/model';
 import type {MultisectorFiscalIntent} from '../src/fiscal/multisectorIntents';
 import type {Payment} from '../src/payments/model';
+import schema from './fixtures/nfcore-v1/fm-fiscal.schema.json';
+import openapi from './fixtures/nfcore-v1/openapi.json';
+import manifest from './fixtures/nfcore-v1/manifest.json';
 import {nfcoreFixture,capabilityReply,preparedReply,fiscalFood,fiscalAt,fiscalJurisdiction} from './nfcoreBridgeSupport';
 
 const scope={tenantId:'tenant-fixture',unitId:'main'},j=fiscalJurisdiction;
@@ -141,7 +144,7 @@ describe('NFCore source facts, without fiscal classification',()=>{
  });
  it('persists a readiness observation through a scoped port, never an issuance grant',async()=>{
   const {order,payment}=fiscalFood();const snapshot=foodSource(order,payment);
-  const journal:FiscalSourceJournal={capture:vi.fn(async()=>snapshot),observe:vi.fn(async(_s,expected,jurisdiction,receipt)=>({id:'fixture-observation',...scope,sourceSnapshotId:expected.id,sourceFingerprint:expected.sourceFingerprint,environment:'homologation',jurisdiction,receipt,observedAt:fiscalAt,automaticIssuanceAuthorized:false,externalFiscalDocumentId:null}))};
+  const journal:FiscalSourceJournal={capture:vi.fn(async()=>snapshot),observe:vi.fn(async(_s,expected,jurisdiction,receipt)=>({id:'fixture-observation',...scope,sourceSnapshotId:expected.id,sourceFingerprint:expected.sourceFingerprint,environment:'homologation' as const,jurisdiction,receipt,observedAt:fiscalAt,automaticIssuanceAuthorized:false as const,externalFiscalDocumentId:null}))};
   const fixture=await nfcoreFixture();
   try{
    const service=new NFCoreReadinessService(journal,new NFCoreBridge(options(fixture.origin)));
@@ -150,5 +153,18 @@ describe('NFCore source facts, without fiscal classification',()=>{
    await expect(service.inspect({...sourceSelector,tenantId:'other'},j)).rejects.toMatchObject({code:'NFCORE_SCOPE_DENIED'});
    expect(fixture.calls).toHaveLength(1);
   }finally{await fixture.close();}
+ });
+});
+
+describe('Pinned NFCore contract artifact compatibility',()=>{
+ it('pins the public schema separately from the prepared runtime shape',()=>{
+  expect(openapi.info.version).toBe('1.1.0');
+  expect(manifest.contract_version).toBe('1.1.0');
+  expect(schema.$defs.CapabilityResponse.properties.contract_version.const).toBe('1.0.0');
+  expect(schema.$defs.IssuanceRequest.required).toEqual(['contract_version','operation','document']);
+  expect(schema.$defs.QueryRequest.required).toEqual(['access_key']);
+  expect(openapi.paths['/v1/issuances'].post.responses['202']).toBeDefined();
+  expect(openapi.paths['/v1/reconciliations'].post.responses['200']).toBeDefined();
+  expect(openapi.components.securitySchemes.FMWorkloadCredentialId.name).toBe('X-FM-Workload-Credential-Id');
  });
 });

@@ -55,7 +55,7 @@ export function multisectorSource(i:MultisectorFiscalIntent):FiscalSourceSnapsho
  * from a consistent read of the current order and payment. No tax item mapping or document choice. */
 export function foodSource(o:Order,p:OrderPayment):FiscalSourceSnapshot{
  if(o.id!==p.orderId||o.tenantId!==p.tenantId||o.unitId!==p.unitId||o.customerId!==p.customerId||o.status!=='CONFIRMED'||p.status!=='CONFIRMED'||
- o.currency!=='BRL'||p.currency!=='BRL'||!amount(o.totalMinor)||o.totalMinor!==p.amountMinor||!iso(p.confirmedAt)||
+ o.paymentState!=='CONFIRMED'||o.currency!=='BRL'||p.currency!=='BRL'||!amount(o.totalMinor)||o.totalMinor!==p.amountMinor||!iso(p.confirmedAt)||
  !amount(o.subtotalMinor)||!amount(o.discountMinor)||!amount(o.deliveryFeeMinor)||o.subtotalMinor-o.discountMinor+o.deliveryFeeMinor!==o.totalMinor||
  !o.lines.length||o.lines.some(l=>!amount(l.unitPriceMinor)||!amount(l.totalMinor)||!Number.isSafeInteger(l.quantity)||l.quantity<=0||l.unitPriceMinor*l.quantity!==l.totalMinor)||
  o.lines.reduce((a,l)=>a+l.totalMinor,0)!==o.subtotalMinor||!['PSP_GET','OPERATOR_COD'].includes(p.verificationSource??''))
