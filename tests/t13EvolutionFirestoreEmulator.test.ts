@@ -394,6 +394,7 @@ describe.skipIf(!enabled)('Evolution real Firestore atomic inbound, CRM and outb
   const authority=EvolutionCoreDraftAuthority.forEmulator(env),worker=new FirestoreEvolutionAttendanceStore(db,authority);
   await inbound.acquire(s,'core-connect',true,'connect');await inbound.finish(s,'core-connect','CONNECTED',ownerPhone);
   const at=new Date().toISOString(),key=channelDocId(s.tenantId,s.unitId);
+  const startedAt=(await inbound.get(s))!.sessionStartedAt!;
   const profile:BusinessProfileRevision={...s,version:1,effectiveFrom:at,createdAt:at,createdBy:'owner',identity:{assistantName:'Fixture',voiceStyle:'PROFESSIONAL'},capabilityRegistry:{vertical:'FOOD_SERVICE',capabilities:['FOOD_SERVICE','ORDERING','DELIVERY'],operationMode:'NATIVE_OPERATIONS',integrationStatus:'NOT_CONFIGURED'},policy:{timezone:'America/Sao_Paulo',locale:'pt-BR',memoryRetentionDays:90,personalMemoryDefault:'DENY',prohibitUnverifiedClaims:true},facts:[]};
   const catalog:import('../src/commerce/model').UnitCatalogRevision={...s,version:1,effectiveFrom:at,createdAt:at,createdBy:'owner',currency:'BRL',items:[{id:'meal',name:'Marmita',kind:'ITEM',active:true,priceMinor:2590}],deliveryZones:[{id:'centro',name:'Centro',active:true,feeMinor:600}],promotions:[]};
   const settings:import('../src/fulfillment/model').UnitFulfillmentSettings={...s,version:1,operationMode:'NATIVE_OPERATIONS',postalRanges:[{zoneId:'centro',fromCep:'01001000',toCep:'01001999'}],prepMinutes:20,deliveryMinutes:15,pickupMinutes:5,activeOperations:0,createdBy:'owner',updatedAt:at};
@@ -407,7 +408,7 @@ describe.skipIf(!enabled)('Evolution real Firestore atomic inbound, CRM and outb
   const auth={profile,capabilityVersion:1,foodCatalog:catalog,foodFulfillment:settings};
   const reply={text:preview.text,source:'APPROVED_CATALOG' as const,profileVersion:1,catalogVersion:1,fulfillmentVersion:1};
   const event=async(label:string,phone=sender,body=text)=>{
-   const e={externalMessageId:label+'_'+randomUUID(),sender:phone,text:body,occurredAt:new Date().toISOString()};
+   const e={externalMessageId:label+'_'+randomUUID(),sender:phone,text:body,occurredAt:new Date(Math.max(Date.now(),Math.floor(Date.parse(startedAt)/1000)*1000+1000)).toISOString()};
    await inbound.persist(s,e.externalMessageId,e);
    return (await db.collection('evolutionInboundInbox').doc(attendanceIds(s,e).id).get()).data() as AttendanceJob;
   };
@@ -448,7 +449,7 @@ describe.skipIf(!enabled)('Evolution real Firestore atomic inbound, CRM and outb
   expect((await orders()).size).toBe(1);expect((await receipts()).size).toBe(1);
   await worker.finish(duplicate,'HANDOFF',Date.now());
   // New customer, same tenant, risk persists and prevents atomic draft/outbox.
-  const other=sender==='5511777777777'?'5511666666666':'5511777777777';
+  const other='5511777777777';
   await event('core_risk',other,'Tenho alergia a amendoim');
   const risky=await claim(await event('core_risk_order',other));
   await expect(worker.reserve(risky,reply,auth,Date.now())).rejects.toMatchObject({code:'AUTONOMY_CORE_AUTHORITY_CHANGED'});
@@ -472,7 +473,13 @@ describe.skipIf(!enabled)('Evolution real Firestore atomic inbound, CRM and outb
   const claimed=await worker.claim(old,'old-work',Date.now());expect(claimed).not.toBeNull();
   await store.acquire(s,'first-logout',false,'logout');await store.finish(s,'first-logout','DISCONNECTED');
   await store.acquire(s,'second-connect',true,'connect');await store.finish(s,'second-connect','CONNECTED',ownerPhone);
-  const secondEpoch=(await binding.get()).get('sessionEpoch');expect(secondEpoch).not.toBe(firstEpoch);
+  const secondBinding=(await binding.get()).data()!,secondEpoch=secondBinding.sessionEpoch;expect(secondEpoch).not.toBe(firstEpoch);
+  const staleEvent={...event,externalMessageId:'stale_ingress',occurredAt:new Date(Date.now()+1000).toISOString()};
+  await expect(store.persist(s,staleEvent.externalMessageId,staleEvent,{ownerPhone,sessionEpoch:firstEpoch,sessionStartedAt:secondBinding.sessionStartedAt})).rejects.toMatchObject({code:'EVOLUTION_INGRESS_SESSION_CHANGED'});
+  const historical={...event,externalMessageId:'history_ingress',occurredAt:new Date(Date.parse(secondBinding.sessionStartedAt)-10000).toISOString()};
+  await expect(store.persist(s,historical.externalMessageId,historical,{ownerPhone,sessionEpoch:secondEpoch,sessionStartedAt:secondBinding.sessionStartedAt})).rejects.toMatchObject({code:'EVOLUTION_EVENT_BEFORE_SESSION'});
+  expect((await db.collection('evolutionInboundInbox').doc(attendanceIds(s,staleEvent).id).get()).exists).toBe(false);
+  expect((await db.collection('evolutionInboundInbox').doc(attendanceIds(s,historical).id).get()).exists).toBe(false);
   const profile:BusinessProfileRevision={...s,version:1,effectiveFrom:event.occurredAt,createdAt:event.occurredAt,createdBy:'fixture',
    identity:{assistantName:'Fixture',voiceStyle:'PROFESSIONAL'},capabilityRegistry:{vertical:'OTHER',capabilities:[],operationMode:'NATIVE_OPERATIONS',integrationStatus:'NOT_CONFIGURED'},
    policy:{timezone:'America/Sao_Paulo',locale:'pt-BR',memoryRetentionDays:90,personalMemoryDefault:'DENY',prohibitUnverifiedClaims:true},facts:[]};

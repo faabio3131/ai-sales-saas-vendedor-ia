@@ -13,6 +13,7 @@ import {foodOrderPreview,foodFulfillmentInScope} from '../channels/evolutionFood
 import {attendanceHash,assertAttendanceJob,recentAttendance,validSessionEpoch,sameAttendanceSession,type AttendanceJob,type AttendanceReply,type AttendanceAuthorization} from '../channels/evolutionAttendance';
 import {evolutionReconciliationPending,channelDocId} from '../channels/whatsappConnections';
 import {evolutionCommercialRiskSignals} from './evolutionTrust';
+import {inVerifiedSession} from '../channels/evolutionPairing';
 import {machineDraftAllowed} from './service';
 import {deny,receiptId,hashRequest,validateToolRequest} from './validation';
 import type {AutonomyPolicy,ToolReceipt} from './model';
@@ -86,7 +87,7 @@ export class EvolutionCoreDraftAuthority{
    !scopeMatch(inbox.data() as AttendanceJob,j)||inbox.get('conversationId')!==j.conversationId||inbox.get('messageId')!==j.messageId||
    conversation.get('tenantId')!==j.tenantId||conversation.get('customerId')!==j.customerId||conversation.get('channel')!=='WHATSAPP'||conversation.get('externalConversationId')!==j.conversationId||conversation.get('handlingMode')!=='AI'||conversation.get('status')!=='OPEN'||conversation.get('lastInboundMessageId')!==j.messageId||conversation.get('lastInboundAt')!==j.occurredAt||
    message.get('tenantId')!==j.tenantId||message.get('customerId')!==j.customerId||message.get('conversationId')!==j.conversationId||message.get('externalMessageId')!==j.id||message.get('text')!==j.text||message.get('occurredAt')!==j.occurredAt||message.get('senderType')!=='CUSTOMER'||message.get('direction')!=='INBOUND'||message.get('type')!=='TEXT'||
-   binding.get('status')!=='CONNECTED'||binding.get('instanceName')!==j.instanceName||!sameAttendanceSession(binding.get('sessionEpoch'),j.sessionEpoch)||evolutionReconciliationPending(binding.get('reconciliationRequired'))||!(binding.get('leaseUntil')<=now)||binding.get('outboundLeaseId'))fail();
+   binding.get('status')!=='CONNECTED'||binding.get('instanceName')!==j.instanceName||!sameAttendanceSession(binding.get('sessionEpoch'),j.sessionEpoch)||!inVerifiedSession(j.occurredAt,binding.get('sessionStartedAt'))||evolutionReconciliationPending(binding.get('reconciliationRequired'))||!(binding.get('leaseUntil')<=now)||binding.get('outboundLeaseId'))fail();
   if(!currentVersion(profilePointer,j,auth.profile.version)||!currentVersion(catPointer,j,preview.catalogVersion)||!currentVersion(capPointer,j,auth.capabilityVersion))fail();
   const profile=profileRow.data() as BusinessProfileRevision|undefined,catalog=catRow.data() as UnitCatalogRevision|undefined,cap=capRow.data() as CapabilityAssignment|undefined;
   if(!profile||!catalog||!liveRevision(profile,j,auth.profile.version,at)||!liveRevision(catalog,j,preview.catalogVersion,at)||

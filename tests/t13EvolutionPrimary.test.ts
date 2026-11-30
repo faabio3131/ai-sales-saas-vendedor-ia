@@ -7,7 +7,7 @@ import {describe,it,expect,vi} from 'vitest';
 import {channelError,evolutionReconciliationPending} from '../src/channels/whatsappConnections';
 import {GoogleEvolutionVault,EvolutionV2Client,evolutionInstance,evolutionSecretId,evolutionOrigin,evolutionQr,validateEvolutionCredential,
  type EvolutionCredential} from '../src/channels/evolutionClient';
-import {EvolutionPairingService,parseEvolutionInbound,createEvolutionRouter,createEvolutionWebhookRouter,type EvolutionStore} from '../src/channels/evolutionPairing';
+import {EvolutionPairingService,parseEvolutionInbound,inVerifiedSession,createEvolutionRouter,createEvolutionWebhookRouter,type EvolutionStore} from '../src/channels/evolutionPairing';
 import type {TenantContext} from '../src/types/contracts';
 
 const t='tenant-evo-a',u='main',origin='https://evolution-app.atendevendeia.com.br';
@@ -302,6 +302,14 @@ describe('Evolution primary channel — provider contract and isolated QR',()=>{
   const echo=payload();echo.data.key.fromMe=true;
   expect(await x.service.inbound(t,u,c.webhookToken,echo)).toEqual({accepted:0,duplicates:0});
   expect(x.client.state).not.toHaveBeenCalled();expect(x.client.verifyWebhook).not.toHaveBeenCalled();expect(x.client.ownerPhone).not.toHaveBeenCalled();
+ });
+ it('rejects events that cannot be proven newer than the verified pairing second',()=>{
+  const start='2026-11-29T21:00:00.500Z';
+  expect(inVerifiedSession('2026-11-29T21:00:00.000Z',start)).toBe(false);
+  expect(inVerifiedSession('2026-11-29T20:59:59.000Z',start)).toBe(false);
+  expect(inVerifiedSession('2026-11-29T21:00:01.000Z',start)).toBe(true);
+  expect(inVerifiedSession('invalid',start)).toBe(false);
+  expect(inVerifiedSession('2026-11-29T21:00:01.000Z',undefined)).toBe(false);
  });
  it('rejects forged instance, groups, outgoing messages, old timestamps and unresolved LID',()=>{
   expect(()=>parseEvolutionInbound(payload('wrong'),c.instanceName)).toThrow();

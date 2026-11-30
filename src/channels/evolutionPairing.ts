@@ -11,7 +11,7 @@ import {channelDocId,channelError,evolutionReconciliationPending,FirestoreWhatsA
 import {EvolutionV2Client,GoogleEvolutionVault,evolutionInstance,evolutionTokenEqual,evolutionEventId,
  type EvolutionVault} from './evolutionClient';
 import {stageEvolutionAttendance} from './evolutionAttendanceStore';
-import {attendanceHash} from './evolutionAttendance';
+import {attendanceHash,sameAttendanceSession,validSessionEpoch} from './evolutionAttendance';
 import {takeEvolutionConversation} from './evolutionHandoff';
 import {FirestoreEvolutionProvisioning,EVOLUTION_PROVISIONING_COLLECTION,provisionPhone,type ProvisioningRequests,type ProvisionView} from './evolutionProvisioning';
 
@@ -20,12 +20,13 @@ export type EvolutionOverview={status:EvolutionStatus;connected:boolean;qrCode?:
 type Scope={tenantId:string;unitId:string};
 type LifecyclePurpose='connect'|'confirm'|'logout'|'maintenance';
 type LogoutEvidence={kind:'PROVIDER_RECEIPT_AND_CLOSE';operationId:string;instanceName:string;ownerPhoneHash:string;verifiedAt:string};
-type Binding=Scope&{instanceName:string;status:EvolutionStatus;leaseId:string;leaseUntil:number;updatedAt:string;ownerPhone?:string;reconciliationRequired?:boolean;outboundLeaseId?:string;outboundLeaseUntil?:number;leasePurpose?:LifecyclePurpose;sessionEpoch?:string;logoutEvidence?:LogoutEvidence};
+type Binding=Scope&{instanceName:string;status:EvolutionStatus;leaseId:string;leaseUntil:number;updatedAt:string;ownerPhone?:string;reconciliationRequired?:boolean;outboundLeaseId?:string;outboundLeaseUntil?:number;leasePurpose?:LifecyclePurpose;sessionEpoch?:string;sessionStartedAt?:string;logoutEvidence?:LogoutEvidence};
+type VerifiedIngressSession={ownerPhone:string;sessionEpoch?:string;sessionStartedAt?:string};
 export interface EvolutionStore{
  acquire(s:Scope,leaseId:string,requireExclusive?:boolean,purpose?:'connect'|'confirm'|'logout'):Promise<boolean>;
  finish(s:Scope,leaseId:string,status?:EvolutionStatus,ownerPhone?:string):Promise<void>;
  get(s:Scope):Promise<Binding|null>;
- persist(s:Scope,id:string,event:EvolutionInbound):Promise<boolean>;
+ persist(s:Scope,id:string,event:EvolutionInbound,verified?:VerifiedIngressSession):Promise<boolean>;
 }
 function db(){return getFirestore(ensureFirebaseAdminApp());}
 function scopeRef(s:Scope){return db().collection('merchantEvolutionConnections').doc(channelDocId(s.tenantId,s.unitId));}
@@ -94,14 +95,15 @@ export class FirestoreEvolutionStore implements EvolutionStore{
    // revocation. Never record the old phone or token in this evidence.
    const logoutEvidence:LogoutEvidence|undefined=status==='DISCONNECTED'&&b.ownerPhone?
     {kind:'PROVIDER_RECEIPT_AND_CLOSE',operationId:leaseId,instanceName:b.instanceName,ownerPhoneHash:attendanceHash(b.ownerPhone),verifiedAt:updatedAt}:undefined;
+   const preserveEpoch=!!b.ownerPhone&&validSessionEpoch(b.sessionEpoch)&&typeof b.sessionStartedAt==='string'&&Number.isFinite(Date.parse(b.sessionStartedAt));
    tx.update(ref,{...(status===undefined?{}:{status}),leaseId:'',leaseUntil:0,leasePurpose:FieldValue.delete(),updatedAt,
-    ...(status==='DISCONNECTED'?{ownerPhone:FieldValue.delete(),reconciliationRequired:FieldValue.delete(),sessionEpoch:FieldValue.delete(),
+    ...(status==='DISCONNECTED'?{ownerPhone:FieldValue.delete(),reconciliationRequired:FieldValue.delete(),sessionEpoch:FieldValue.delete(),sessionStartedAt:FieldValue.delete(),
      logoutEvidence:logoutEvidence??FieldValue.delete()}:
-     {...(ownerPhone?{ownerPhone}:{}),...(status==='CONNECTED'?{sessionEpoch:b.ownerPhone&&b.sessionEpoch?b.sessionEpoch:randomUUID()}:{}),
+     {...(ownerPhone?{ownerPhone}:{}),...(status==='CONNECTED'?{sessionEpoch:preserveEpoch?b.sessionEpoch!:randomUUID(),sessionStartedAt:preserveEpoch?b.sessionStartedAt!:updatedAt}:{}),
       ...(status==='UNKNOWN'&&b.ownerPhone?{reconciliationRequired:true}:{})})});
   });
  }
- async persist(s:Scope,id:string,event:EvolutionInbound){
+ async persist(s:Scope,id:string,event:EvolutionInbound,verified?:VerifiedIngressSession){
   const database=db(),ref=database.collection('evolutionInboundInbox').doc(evolutionEventId(s.tenantId,s.unitId,id));
   const binding=scopeRef(s);
   return database.runTransaction(async tx=>{
@@ -109,6 +111,8 @@ export class FirestoreEvolutionStore implements EvolutionStore{
    const b=row.data() as Binding|undefined;assertBinding(s,b);
    if(!b||!b.ownerPhone||b.ownerPhone===event.sender)throw channelError('EVOLUTION_SESSION_NOT_VERIFIED');
    if(b.status!=='CONNECTED'||evolutionReconciliationPending(b.reconciliationRequired)||b.leaseUntil>Date.now())throw channelError('EVOLUTION_SESSION_BUSY','CONFLICT');
+   if(verified&&(b.ownerPhone!==verified.ownerPhone||!sameAttendanceSession(b.sessionEpoch,verified.sessionEpoch)||b.sessionStartedAt!==verified.sessionStartedAt))throw channelError('EVOLUTION_INGRESS_SESSION_CHANGED','CONFLICT');
+   if(verified&&b.sessionEpoch!==undefined&&!inVerifiedSession(event.occurredAt,b.sessionStartedAt))throw channelError('EVOLUTION_EVENT_BEFORE_SESSION','VALIDATION');
    if(prior.exists){
     if(prior.get('tenantId')!==s.tenantId||prior.get('unitId')!==s.unitId||
      prior.get('externalMessageId')!==id||prior.get('sender')!==event.sender||prior.get('text')!==event.text||prior.get('occurredAt')!==event.occurredAt)throw channelError('EVOLUTION_INBOX_CONFLICT','CONFLICT');
@@ -125,6 +129,12 @@ export class FirestoreEvolutionStore implements EvolutionStore{
  }
 }
 export interface EvolutionInbound{externalMessageId:string;sender:string;text:string;occurredAt:string;}
+/** Provider timestamps have second precision. Ignore the pairing second itself:
+ * we cannot prove whether an event in that second predates the verified session. */
+export function inVerifiedSession(occurredAt:string,startedAt:unknown):boolean{
+ const occurred=Date.parse(occurredAt),start=typeof startedAt==='string'?Date.parse(startedAt):NaN;
+ return Number.isFinite(occurred)&&Number.isFinite(start)&&occurred>Math.floor(start/1000)*1000;
+}
 function record(value:unknown):Record<string,unknown>|null{return value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:null;}
 const individual=/^([1-9][0-9]{9,14})@s\.whatsapp\.net$/;
 export function parseEvolutionInbound(body:unknown,instance:string,now=Date.now()):EvolutionInbound[]{
@@ -300,9 +310,14 @@ export class EvolutionPairingService{
   if(!b||b.status!=='CONNECTED'||evolutionReconciliationPending(b.reconciliationRequired)||b.leaseUntil>Date.now()||await this.deps.client.state(c)!=='open')
    throw channelError('EVOLUTION_SESSION_BUSY','CONFLICT');
   await this.deps.client.verifyWebhook(c,this.deps.callback(s));
-  if(!b.ownerPhone||await this.deps.client.ownerPhone(c)!==b.ownerPhone)throw channelError('EVOLUTION_OWNER_UNVERIFIED');
+  if(!b.ownerPhone||b.ownerPhone!==c.expectedOwnerPhone||await this.deps.client.ownerPhone(c)!==b.ownerPhone)throw channelError('EVOLUTION_OWNER_UNVERIFIED');
+  if(existing.ownerPhone!==b.ownerPhone||!sameAttendanceSession(existing.sessionEpoch,b.sessionEpoch)||existing.sessionStartedAt!==b.sessionStartedAt)throw channelError('EVOLUTION_INGRESS_SESSION_CHANGED','CONFLICT');
+  const verified={ownerPhone:b.ownerPhone,sessionEpoch:b.sessionEpoch,sessionStartedAt:b.sessionStartedAt};
   let accepted=0,duplicates=0;
-  for(const e of events){if(await this.deps.store.persist(s,e.externalMessageId,e))accepted++;else duplicates++;}
+  for(const e of events){
+   if(b.sessionEpoch!==undefined&&!inVerifiedSession(e.occurredAt,b.sessionStartedAt))continue;
+   if(await this.deps.store.persist(s,e.externalMessageId,e,verified))accepted++;else duplicates++;
+  }
   return {accepted,duplicates};
  }
 }
