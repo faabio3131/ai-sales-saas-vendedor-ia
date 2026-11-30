@@ -75,6 +75,24 @@ describe('Evolution attendance bridge',()=>{
   expect((await attendanceReply(job('Tenho alergia a amendoim, posso comer?'),food,model(),catalog)).source).toBe('HANDOFF');
   expect((await attendanceReply(job('Paguei duas vezes'),food,model(),catalog)).source).toBe('HANDOFF');
  });
+ it('renders explicit pickup and delivery selections as catalog previews, not orders',async()=>{
+  const food:BusinessProfileRevision={...profile,capabilityRegistry:{...profile.capabilityRegistry,vertical:'FOOD_SERVICE',capabilities:['ORDERING','DELIVERY']}};
+  const catalog:UnitCatalogRevision={...scope,version:2,effectiveFrom:'2026-01-01T00:00:00.000Z',createdAt:event.occurredAt,createdBy:'owner',currency:'BRL',
+   items:[{id:'meal',name:'Marmita',kind:'ITEM',active:true,priceMinor:2590}],deliveryZones:[{id:'centro',name:'Centro',active:true,feeMinor:600}],promotions:[]};
+  const settings:import('../src/fulfillment/model').UnitFulfillmentSettings={...scope,version:3,operationMode:'NATIVE_OPERATIONS',postalRanges:[{zoneId:'centro',fromCep:'01001000',toCep:'01001999'}],prepMinutes:20,deliveryMinutes:15,pickupMinutes:5,activeOperations:0,createdBy:'owner',updatedAt:event.occurredAt};
+  const ai=model();
+  const pickup=await attendanceReply(job('quero duas marmitas para retirada'),food,ai,catalog);
+  expect(pickup).toMatchObject({source:'APPROVED_CATALOG',catalogVersion:2});expect(pickup.text).toContain('51,80');expect(pickup.fulfillmentVersion).toBeUndefined();
+  const delivery=await attendanceReply(job('quero 2 Marmita para entrega em Rua Teste 123 CEP 01001000'),food,ai,catalog,undefined,settings);
+  expect(delivery).toMatchObject({source:'APPROVED_CATALOG',catalogVersion:2,fulfillmentVersion:3});expect(delivery.text).toContain('57,80');expect(delivery.text).toContain('ainda não registrado');
+  expect((await attendanceReply(job('quero 2 Marmita para entrega em Rua Teste 123 CEP 01001000'),food,ai,catalog)).source).toBe('HANDOFF');
+  expect((await attendanceReply(job('quero 2 Marmita para retirada'),food,ai)).source).toBe('HANDOFF');
+  expect((await attendanceReply(job('quero 2 desconhecidos para retirada'),food,ai,catalog)).source).toBe('HANDOFF');
+  expect(ai.execute).not.toHaveBeenCalled();
+  const h=harness(job('quero 2 Marmita para entrega em Rua Teste 123 CEP 01001000'));
+  vi.mocked(h.ports.authorize).mockResolvedValueOnce({profile:food,capabilityVersion:1,foodCatalog:catalog,foodFulfillment:settings}).mockResolvedValue({profile:food,capabilityVersion:1,foodCatalog:catalog,foodFulfillment:{...settings,version:4}});
+  expect((await h.worker.runOnce()).sent).toBe(0);expect(h.store.defer).toHaveBeenCalledOnce();expect(h.ports.send).not.toHaveBeenCalled();
+ });
  it('passes only scoped untrusted conversational context and memory version, never foreign history',async()=>{
   const epoch='01234567-89ab-4def-8abc-0123456789ab',j={...job(),sessionEpoch:epoch};
   const ctx:AttendanceContext={...scope,customerId:j.customerId,sessionEpoch:epoch,previousTurns:['Qual o horário?'],memory:{version:2,summary:'Prefere retirada.',interests:[],preferences:[]}};

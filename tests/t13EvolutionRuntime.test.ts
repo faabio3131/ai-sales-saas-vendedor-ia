@@ -4,6 +4,8 @@ import {FirestoreEvolutionAttendanceStore} from '../src/channels/evolutionAttend
 import {FirestoreBusinessProfileRepository} from '../src/business/firestoreRepository';
 import {FirestoreUnitCatalogRepository} from '../src/commerce/firestoreRepository';
 import type {UnitCatalogRevision} from '../src/commerce/model';
+import {FirestoreFulfillmentSettingsRepository} from '../src/fulfillment/firestoreRepository';
+import type {UnitFulfillmentSettings} from '../src/fulfillment/model';
 import {CapabilityRegistryService} from '../src/capabilities/service';
 import {FeatureEntitlementService} from '../src/plans/service';
 import {FirestoreWhatsAppConnectionStore,channelDocId} from '../src/channels/whatsappConnections';
@@ -33,9 +35,11 @@ function fixture(expiredFence=false,food=false,text='Oi'){
  const at=new Date().toISOString(),event={externalMessageId:'fixture-in',sender:'5511999999999',text,occurredAt:at};
  const job:AttendanceJob={...s,...event,...attendanceIds(s,event),receivedAt:at,state:'RECEIVED'};
  const profile:BusinessProfileRevision={...s,version:1,effectiveFrom:at,createdAt:at,createdBy:'fixture',
-  identity:{assistantName:'Fixture',voiceStyle:'PROFESSIONAL'},capabilityRegistry:{vertical:food?'FOOD_SERVICE':'OTHER',capabilities:[],operationMode:'NATIVE_OPERATIONS',integrationStatus:'NOT_CONFIGURED'},
+  identity:{assistantName:'Fixture',voiceStyle:'PROFESSIONAL'},capabilityRegistry:{vertical:food?'FOOD_SERVICE':'OTHER',capabilities:food?['ORDERING','DELIVERY']:[],operationMode:'NATIVE_OPERATIONS',integrationStatus:'NOT_CONFIGURED'},
   policy:{timezone:'America/Sao_Paulo',locale:'pt-BR',memoryRetentionDays:90,personalMemoryDefault:'DENY',prohibitUnverifiedClaims:true},facts:[]};
- const catalog:UnitCatalogRevision={...s,version:1,currency:'BRL',effectiveFrom:at,createdAt:at,createdBy:'fixture',items:[{id:'meal',name:'Marmita',kind:'ITEM',active:true,priceMinor:2590}],deliveryZones:[],promotions:[]};
+ const catalog:UnitCatalogRevision={...s,version:1,currency:'BRL',effectiveFrom:at,createdAt:at,createdBy:'fixture',items:[{id:'meal',name:'Marmita',kind:'ITEM',active:true,priceMinor:2590}],deliveryZones:[{id:'centro',name:'Centro',active:true,feeMinor:600}],promotions:[]};
+ const settings:UnitFulfillmentSettings={...s,version:1,operationMode:'NATIVE_OPERATIONS',postalRanges:[{zoneId:'centro',fromCep:'01001000',toCep:'01001999'}],prepMinutes:20,deliveryMinutes:15,pickupMinutes:5,activeOperations:0,createdBy:'owner',updatedAt:at};
+ const readSettings=vi.spyOn(FirestoreFulfillmentSettingsRepository.prototype,'get').mockResolvedValue(settings);
  const readCatalog=vi.spyOn(FirestoreUnitCatalogRepository.prototype,'effective').mockResolvedValue(catalog);
  const cred={...s,instanceName:evolutionInstance(s.tenantId,s.unitId),apiKey:'A'.repeat(40),webhookToken:'B'.repeat(40),expectedOwnerPhone:owner};
  fake.docs.set(key,{...s,instanceName:cred.instanceName,status:'CONNECTED',ownerPhone:owner,leaseUntil:0,outboundLeaseId:''});
@@ -46,7 +50,7 @@ function fixture(expiredFence=false,food=false,text='Oi'){
  vi.spyOn(store,'claim').mockImplementation(async(j,claimId,now)=>({...j,claimId,leaseUntil:now+120000,state:'PROCESSING'}));
  const reserve=vi.spyOn(store,'reserve').mockImplementation(async(j,reply,_auth,now)=>{
   fake.docs.set(key,{...fake.docs.get(key),outboundLeaseId:j.claimId,outboundLeaseUntil:now+(expiredFence?-1:60000)});
-  fake.docs.set('evolutionAttendanceOutbox/'+j.id,{...s,status:'RESERVED',claimId:j.claimId,recipient:j.sender,payloadHash:attendanceHash(j.id,j.sender,reply.text),source:reply.source,catalogVersion:reply.catalogVersion});
+  fake.docs.set('evolutionAttendanceOutbox/'+j.id,{...s,status:'RESERVED',claimId:j.claimId,recipient:j.sender,payloadHash:attendanceHash(j.id,j.sender,reply.text),source:reply.source,catalogVersion:reply.catalogVersion,fulfillmentVersion:reply.fulfillmentVersion,profileVersion:reply.profileVersion});
   return 'RESERVED';
  });
  const finish=vi.spyOn(store,'finish').mockResolvedValue(undefined);
@@ -60,7 +64,7 @@ function fixture(expiredFence=false,food=false,text='Oi'){
  vi.spyOn(EvolutionV2Client.prototype,'ownerPhone').mockResolvedValue(owner);
  vi.spyOn(EvolutionV2Client.prototype,'verifyWebhook').mockResolvedValue(undefined);
  const send=vi.spyOn(EvolutionV2Client.prototype,'sendText').mockResolvedValue('fixture-out');
- return {recover,pending,finish,plan,send,resolve,readCatalog,catalog,reserve};
+ return {recover,pending,finish,plan,send,resolve,readCatalog,catalog,reserve,settings,readSettings};
 }
 beforeEach(()=>{fake.docs.clear();fake.reads.mockClear();});
 afterEach(()=>vi.restoreAllMocks());
@@ -142,6 +146,33 @@ describe('Evolution composed runtime (isolated ports)',()=>{
    expect(f.reserve).toHaveBeenCalledTimes(1);expect(f.send).not.toHaveBeenCalled();
    expect(r.uncertain).toBe(1);
    expect(f.finish).toHaveBeenCalledWith(expect.objectContaining(s),'UNKNOWN',expect.any(Number));
+   vi.restoreAllMocks();fake.docs.clear();
+  }
+ });
+ it('computes a delivery preview with current catalog and delivery capability, without creating an order',async()=>{
+  const f=fixture(false,true,'quero 2 Marmita para entrega em Rua Teste 123 CEP 01001000');
+  const r=await createEvolutionAttendanceRuntime(env).runOnce();
+  expect(r.sent).toBe(1);
+  expect(f.send.mock.calls[0][2]).toContain('57,80');
+  expect(f.send.mock.calls[0][2]).toContain('ainda não registrado');
+  expect(f.readSettings).toHaveBeenCalledTimes(3);
+  expect(f.reserve).toHaveBeenCalledWith(expect.objectContaining(s),expect.objectContaining({fulfillmentVersion:1,catalogVersion:1}),expect.objectContaining({foodFulfillment:f.settings}),expect.any(Number));
+ });
+ it('blocks delivery preview on missing capability, foreign settings or changed revision',async()=>{
+  for(const scenario of ['denied','assignment','missing','foreign','before','after'] as const){
+   const f=fixture(false,true,'quero 2 Marmita para entrega em Rua Teste 123 CEP 01001000');
+   if(scenario==='denied'||scenario==='assignment'){
+    const original=f.resolve.getMockImplementation()!;
+    f.resolve.mockImplementation(async(...args)=>{const cap=await original(...args);return args[2]==='FOOD_DELIVERY'?{...cap,authorized:scenario==='assignment',assignmentVersion:scenario==='assignment'?2:1}:cap;});
+   }
+   if(scenario==='missing')f.readSettings.mockResolvedValue(null);
+   if(scenario==='foreign')f.readSettings.mockResolvedValue({...f.settings,unitId:'foreign'});
+   if(scenario==='before')f.readSettings.mockResolvedValueOnce(f.settings).mockResolvedValue({...f.settings,version:2});
+   if(scenario==='after')f.readSettings.mockResolvedValueOnce(f.settings).mockResolvedValueOnce(f.settings).mockResolvedValue({...f.settings,version:2});
+   const r=await createEvolutionAttendanceRuntime(env).runOnce();
+   expect(r.sent).toBe(0);expect(f.send).not.toHaveBeenCalled();
+   if(scenario==='after')expect(r.uncertain).toBe(1);
+   else expect(f.reserve).not.toHaveBeenCalled();
    vi.restoreAllMocks();fake.docs.clear();
   }
  });

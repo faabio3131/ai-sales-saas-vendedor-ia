@@ -9,6 +9,8 @@ import type {Conversation,Message} from '../conversations/model';
 import type {Subscription} from '../plans/model';
 import {getPlanDefinition} from '../plans/catalog';
 import {mergeEvolutionRisks} from '../governance/risk';
+import {foodFulfillmentInScope} from './evolutionFoodOrderPreview';
+import type {UnitFulfillmentSettings} from '../fulfillment/model';
 import {memoryCommand,recordPointer,shouldRecordMemoryDecision,type MemoryDecision} from './evolutionMemoryCommand';
 import {validSessionEpoch} from './evolutionAttendance';
 import {evolutionMemoryKey} from './evolutionMemoryEvidence';
@@ -169,6 +171,11 @@ export class FirestoreEvolutionAttendanceStore implements AttendanceStore{
     const rev=await tx.get(root.collection('versions').doc(String(reply.catalogVersion)));
     if(!sameScope(pointer.data(),j)||pointer.get('latestVersion')!==reply.catalogVersion||!sameScope(rev.data(),j)||rev.get('version')!==reply.catalogVersion||typeof rev.get('effectiveFrom')!=='string'||rev.get('effectiveFrom')>timestamp||rev.get('expiresAt')&&rev.get('expiresAt')<=timestamp)return 'SUPPRESSED';
    }
+   if(reply.fulfillmentVersion!==undefined){
+    const current=(await tx.get(this.db.collection('unitFulfillmentSettings').doc(channelDocId(j.tenantId,j.unitId)))).data() as UnitFulfillmentSettings|undefined;
+    if(reply.source!=='APPROVED_CATALOG'||authorization.foodFulfillment?.version!==reply.fulfillmentVersion||
+       !foodFulfillmentInScope(authorization.profile,current)||current.version!==reply.fulfillmentVersion)return 'SUPPRESSED';
+   }
    if(reply.memoryVersion!==undefined){
     if(authorization.context?.memory?.version!==reply.memoryVersion)return 'SUPPRESSED';
     await new FirestoreEvolutionContextReader(this.db).requireMemoryVersion(j,reply.memoryVersion,authorization.profile,now,tx);
@@ -185,7 +192,7 @@ export class FirestoreEvolutionAttendanceStore implements AttendanceStore{
    tx.create(r.outbox,{tenantId:j.tenantId,unitId:j.unitId,jobId:j.id,claimId:j.claimId,
     conversationId:j.conversationId,customerId:j.customerId,recipient:j.sender,
     payloadHash:attendanceHash(j.id,j.sender,reply.text),text:reply.text,source:reply.source,
-    profileVersion:reply.profileVersion,...(reply.catalogVersion===undefined?{}:{catalogVersion:reply.catalogVersion}),...(reply.memoryVersion===undefined?{}:{memoryVersion:reply.memoryVersion}),status:'RESERVED',createdAt:timestamp,...(j.sessionEpoch===undefined?{}:{sessionEpoch:j.sessionEpoch})});
+    profileVersion:reply.profileVersion,...(reply.catalogVersion===undefined?{}:{catalogVersion:reply.catalogVersion}),...(reply.memoryVersion===undefined?{}:{memoryVersion:reply.memoryVersion}),...(reply.fulfillmentVersion===undefined?{}:{fulfillmentVersion:reply.fulfillmentVersion}),status:'RESERVED',createdAt:timestamp,...(j.sessionEpoch===undefined?{}:{sessionEpoch:j.sessionEpoch})});
    tx.update(r.inbox,{state:'RESERVED',leaseUntil:now+60000});return 'RESERVED';
   });
  }

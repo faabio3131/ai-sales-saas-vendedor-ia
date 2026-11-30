@@ -353,6 +353,37 @@ describe.skipIf(!enabled)('Evolution real Firestore atomic inbound, CRM and outb
   expect((await reader.read(nextJob,profile,Date.now()))?.previousTurns).toEqual([]);
   expect(await verifyEvolutionMemoryReference(db,scope,grantRef,true)).toBe(false);
  },60000);
+ it('checks the canonical delivery settings revision inside the catalog outbox reservation transaction',async()=>{
+  const db=getFirestore(ensureFirebaseAdminApp()),s={tenantId:'preview_'+randomUUID().replace(/-/g,''),unitId:'main'},inbound=new FirestoreEvolutionStore(),worker=new FirestoreEvolutionAttendanceStore(db);
+  const ownerPhone='5511'+String(Math.floor(100000000+Math.random()*899999999)),sender=ownerPhone==='5511999999999'?'5511888888888':'5511999999999';
+  await inbound.acquire(s,'preview-connect',true,'connect');await inbound.finish(s,'preview-connect','CONNECTED',ownerPhone);
+  const at=new Date().toISOString(),key=channelDocId(s.tenantId,s.unitId);
+  const profile:BusinessProfileRevision={...s,version:1,effectiveFrom:at,createdAt:at,createdBy:'owner',identity:{assistantName:'Fixture',voiceStyle:'PROFESSIONAL'},capabilityRegistry:{vertical:'FOOD_SERVICE',capabilities:['ORDERING','DELIVERY'],operationMode:'NATIVE_OPERATIONS',integrationStatus:'NOT_CONFIGURED'},policy:{timezone:'America/Sao_Paulo',locale:'pt-BR',memoryRetentionDays:90,personalMemoryDefault:'DENY',prohibitUnverifiedClaims:true},facts:[]};
+  const catalog:import('../src/commerce/model').UnitCatalogRevision={...s,version:1,effectiveFrom:at,createdAt:at,createdBy:'owner',currency:'BRL',items:[{id:'meal',name:'Marmita',kind:'ITEM',active:true,priceMinor:2590}],deliveryZones:[{id:'centro',name:'Centro',active:true,feeMinor:600}],promotions:[]};
+  const settings:import('../src/fulfillment/model').UnitFulfillmentSettings={...s,version:1,operationMode:'NATIVE_OPERATIONS',postalRanges:[{zoneId:'centro',fromCep:'01001000',toCep:'01001999'}],prepMinutes:20,deliveryMinutes:15,pickupMinutes:5,activeOperations:0,createdBy:'owner',updatedAt:at};
+  const cat=db.collection('unitCommerceCatalogs').doc(key),conf=db.collection('unitFulfillmentSettings').doc(key);
+  await Promise.all([db.collection('businessProfiles').doc(key).create({...s,latestVersion:1}),db.collection('unitCapabilityAssignments').doc(key).create({...s,latestVersion:1}),
+    db.collection('subscriptions').doc(s.tenantId).create({id:s.tenantId,tenantId:s.tenantId,status:'ACTIVE',planCode:'BASIC',periodStart:'2020-01-01T00:00:00Z',periodEnd:'2099-01-01T00:00:00Z',createdAt:at,updatedAt:at}),
+    cat.create({...s,latestVersion:1}),cat.collection('versions').doc('1').create(catalog),conf.create(settings)]);
+  const event={externalMessageId:'preview_first',sender,text:'quero 2 Marmita para entrega em Rua Teste 123 CEP 01001000',occurredAt:new Date().toISOString()};
+  await inbound.persist(s,event.externalMessageId,event);
+  const job=(await db.collection('evolutionInboundInbox').doc(attendanceIds(s,event).id).get()).data() as AttendanceJob;
+  const claimed=await worker.claim(job,'preview-stale',Date.now());expect(claimed).not.toBeNull();
+  const reply={text:'Prévia do pedido, ainda não registrado',source:'APPROVED_CATALOG' as const,profileVersion:1,catalogVersion:1,fulfillmentVersion:1};
+  const auth={profile,capabilityVersion:1,foodCatalog:catalog,foodFulfillment:settings};
+  await conf.update({version:2});
+  expect(await worker.reserve(claimed!,reply,auth,Date.now())).toBe('SUPPRESSED');
+  expect((await db.collection('evolutionAttendanceOutbox').doc(job.id).get()).exists).toBe(false);
+  await worker.finish(claimed!,'SUPPRESSED',Date.now());
+  const next={...event,externalMessageId:'preview_second',occurredAt:new Date().toISOString()};
+  await inbound.persist(s,next.externalMessageId,next);
+  const fresh=(await db.collection('evolutionInboundInbox').doc(attendanceIds(s,next).id).get()).data() as AttendanceJob;
+  const active=await worker.claim(fresh,'preview-current',Date.now());expect(active).not.toBeNull();
+  expect(await worker.reserve(active!,{...reply,fulfillmentVersion:2},{...auth,foodFulfillment:{...settings,version:2}},Date.now())).toBe('RESERVED');
+  expect((await db.collection('evolutionAttendanceOutbox').doc(fresh.id).get()).get('fulfillmentVersion')).toBe(2);
+  await worker.finish(active!,'SENT',Date.now(),'preview-synthetic');
+  expect((await db.collection('orders').where('tenantId','==',s.tenantId).get()).empty).toBe(true);
+ },60000);
  it('binds inbound work to the verified session and suppresses old jobs after a new pairing',async()=>{
   const db=getFirestore(ensureFirebaseAdminApp()),s={tenantId:'evo_epoch_'+randomUUID().replace(/-/g,''),unitId:'main'};
   const binding=db.collection('merchantEvolutionConnections').doc(channelDocId(s.tenantId,s.unitId));

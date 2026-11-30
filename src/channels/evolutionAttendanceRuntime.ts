@@ -3,6 +3,8 @@ import {getFirestore} from 'firebase-admin/firestore';
 import {ensureFirebaseAdminApp} from '../infrastructure/firebaseAdmin';
 import {FirestoreBusinessProfileRepository} from '../business/firestoreRepository';
 import {FirestoreUnitCatalogRepository} from '../commerce/firestoreRepository';
+import {FirestoreFulfillmentSettingsRepository} from '../fulfillment/firestoreRepository';
+import {foodFulfillmentInScope,foodOrderDeliveryRequested} from './evolutionFoodOrderPreview';
 import {FirestoreCapabilityRepository} from '../capabilities/firestoreRepository';
 import {CapabilityRegistryService} from '../capabilities/service';
 import {FirestoreSubscriptionRepository} from '../plans/firestoreRepository';
@@ -17,7 +19,7 @@ import {EvolutionAttendanceWorker,attendanceHash,assertAttendanceJob,recentAtten
 
 /** Worker only. No HTTP endpoint can initiate a send or bypass the commercial gate. */
 export function createEvolutionAttendanceRuntime(env:NodeJS.ProcessEnv=process.env){
- const profiles=new FirestoreBusinessProfileRepository(),catalogs=new FirestoreUnitCatalogRepository();
+ const profiles=new FirestoreBusinessProfileRepository(),catalogs=new FirestoreUnitCatalogRepository(),fulfillments=new FirestoreFulfillmentSettingsRepository();
  const caps=new CapabilityRegistryService(new FirestoreCapabilityRepository(),profiles);
  const plans=new FeatureEntitlementService(new FirestoreSubscriptionRepository());
  const meta=new FirestoreWhatsAppConnectionStore();
@@ -63,7 +65,9 @@ export function createEvolutionAttendanceRuntime(env:NodeJS.ProcessEnv=process.e
    const food=profile.capabilityRegistry.vertical==='FOOD_SERVICE'?await caps.resolve(ctx,j.unitId,'FOOD_ORDERING'):null;
    const catalog=food?.authorized&&food.assignmentVersion===cap.assignmentVersion?await catalogs.effective(j.tenantId,j.unitId,new Date().toISOString()):null;
    const scopedCatalog=catalog&&catalog.tenantId===j.tenantId&&catalog.unitId===j.unitId&&Number.isSafeInteger(catalog.version)&&catalog.version>0?catalog:null;
-   return {profile,capabilityVersion:cap.assignmentVersion,...(scopedCatalog?{foodCatalog:scopedCatalog}:{}),context:await contextReader.read(j,profile,Date.now())};
+   const delivery=scopedCatalog&&foodOrderDeliveryRequested(j.text)?await caps.resolve(ctx,j.unitId,'FOOD_DELIVERY'):null;
+   const settings=delivery?.authorized&&delivery.assignmentVersion===cap.assignmentVersion?await fulfillments.get(j.tenantId,j.unitId):null;
+   return {profile,capabilityVersion:cap.assignmentVersion,...(scopedCatalog?{foodCatalog:scopedCatalog}:{}),...(foodFulfillmentInScope(profile,settings)?{foodFulfillment:settings}:{}),context:await contextReader.read(j,profile,Date.now())};
   },
   async send(j,text){
    if(!enabled())throw channelError('EVOLUTION_ATTENDANCE_DISABLED');
@@ -77,6 +81,11 @@ export function createEvolutionAttendanceRuntime(env:NodeJS.ProcessEnv=process.e
    if(out.get('source')==='APPROVED_CATALOG'){
     const current=await catalogs.effective(j.tenantId,j.unitId,new Date().toISOString());
     if(!current||current.tenantId!==j.tenantId||current.unitId!==j.unitId||current.version!==out.get('catalogVersion'))throw channelError('EVOLUTION_ATTENDANCE_CATALOG_STALE');
+   }
+   if(out.get('fulfillmentVersion')!==undefined){
+    const [settings,profile]=await Promise.all([fulfillments.get(j.tenantId,j.unitId),profiles.effective(j.tenantId,j.unitId,new Date().toISOString())]);
+    if(!profile||profile.version!==out.get('profileVersion')||!foodFulfillmentInScope(profile,settings)||settings.version!==out.get('fulfillmentVersion'))
+     throw channelError('EVOLUTION_ATTENDANCE_FULFILLMENT_STALE');
    }
    if(out.get('memoryVersion')!==undefined){
     const profile=await profiles.effective(j.tenantId,j.unitId,new Date().toISOString());

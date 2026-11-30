@@ -4,6 +4,8 @@ import {hasInjectionMarkers,redactCommercialText} from '../ai/cognitiveContext';
 import type {BusinessProfileRevision} from '../business/model';
 import type {UnitCatalogRevision} from '../commerce/model';
 import {foodCatalogReply} from './evolutionFoodCatalog';
+import {foodOrderPreview,foodOrderRequest} from './evolutionFoodOrderPreview';
+import type {UnitFulfillmentSettings} from '../fulfillment/model';
 import {memoryCommand} from './evolutionMemoryCommand';
 import {classifyCommercialRisks} from '../governance/risk';
 import {normalizedQuestion} from '../business/service';
@@ -19,9 +21,9 @@ export interface AttendanceJob extends AttendanceScope,AttendanceEvent {
  /** Legacy jobs omit the epoch; they may not cross into a newly verified session. */
  sessionEpoch?:string;
 }
-export interface AttendanceReply {text:string;source:'APPROVED_FACT'|'APPROVED_CATALOG'|'GREETING'|'HANDOFF';profileVersion:number;catalogVersion?:number;memoryVersion?:number;}
+export interface AttendanceReply {text:string;source:'APPROVED_FACT'|'APPROVED_CATALOG'|'GREETING'|'HANDOFF';profileVersion:number;catalogVersion?:number;memoryVersion?:number;fulfillmentVersion?:number;}
 export interface AttendanceContext extends AttendanceScope {customerId:string;sessionEpoch:string;previousTurns:string[];memory?:{version:number;summary:string;interests:string[];preferences:string[]};}
-export interface AttendanceAuthorization {profile:BusinessProfileRevision;capabilityVersion:number;foodCatalog?:UnitCatalogRevision;context?:AttendanceContext;}
+export interface AttendanceAuthorization {profile:BusinessProfileRevision;capabilityVersion:number;foodCatalog?:UnitCatalogRevision;context?:AttendanceContext;foodFulfillment?:UnitFulfillmentSettings;}
 export const attendanceHash=(...pieces:string[])=>createHash('sha256').update(JSON.stringify(pieces)).digest('hex');
 export function attendanceIds(s:AttendanceScope,e:AttendanceEvent){
  channelDocId(s.tenantId,s.unitId);
@@ -61,7 +63,7 @@ const priceOrTransaction=/\b(preco|valor|quanto|custa|pix|pagamento|paguei|cobra
 const fallback='Vou encaminhar sua solicitação para a equipe, para que receba uma informação correta.';
 /** The model selects an approved FAQ, never generates a price, promise or tool action.
  * Outbound text is rendered by the server from the current profile, not from model output. */
-export async function attendanceReply(j:AttendanceJob,profile:BusinessProfileRevision,ai:AIRouterInterface,catalog?:UnitCatalogRevision,context?:AttendanceContext):Promise<AttendanceReply>{
+export async function attendanceReply(j:AttendanceJob,profile:BusinessProfileRevision,ai:AIRouterInterface,catalog?:UnitCatalogRevision,context?:AttendanceContext,fulfillment?:UnitFulfillmentSettings):Promise<AttendanceReply>{
  assertAttendanceJob(j);
  if(profile.tenantId!==j.tenantId||profile.unitId!==j.unitId||
   !Number.isSafeInteger(profile.version)||profile.policy.prohibitUnverifiedClaims!==true)
@@ -71,8 +73,10 @@ export async function attendanceReply(j:AttendanceJob,profile:BusinessProfileRev
  if(hasInjectionMarkers(j.text)||j.text.length>500||classifyCommercialRisks(j.text).length)return result(fallback,'HANDOFF');
  if(catalog&&catalog.tenantId===j.tenantId&&catalog.unitId===j.unitId&&profile.capabilityRegistry.vertical==='FOOD_SERVICE'){
   const text=foodCatalogReply(j.text,catalog);if(text)return {...result(text,'APPROVED_CATALOG'),catalogVersion:catalog.version};
+  const proposal=foodOrderPreview(j.text,catalog,profile,fulfillment);
+  if(proposal)return {...result(proposal.text,'APPROVED_CATALOG'),catalogVersion:proposal.catalogVersion,...(proposal.fulfillmentVersion===undefined?{}:{fulfillmentVersion:proposal.fulfillmentVersion})};
  }
- if(priceOrTransaction.test(q))return result(fallback,'HANDOFF');
+ if(priceOrTransaction.test(q)||profile.capabilityRegistry.vertical==='FOOD_SERVICE'&&foodOrderRequest(j.text))return result(fallback,'HANDOFF');
  if(/^(oi|ola|bom dia|boa tarde|boa noite|oi tudo bem|ola tudo bem)$/.test(q))
   return result('Olá! Sou '+profile.identity.assistantName+', assistente virtual da empresa. Como posso ajudar?','GREETING');
  const safeFacts=profile.facts.filter(f=>f.answer.length<=1800&&!hasInjectionMarkers(f.answer)&&
@@ -135,14 +139,14 @@ export class EvolutionAttendanceWorker {
     }
     const auth=await this.ports.authorize(job);
     if(!auth){await this.store.finish(job,'SUPPRESSED',this.now());continue;}
-    const reply=await attendanceReply(job,auth.profile,this.ports.ai,auth.foodCatalog,auth.context);
+    const reply=await attendanceReply(job,auth.profile,this.ports.ai,auth.foodCatalog,auth.context,auth.foodFulfillment);
     // Never send a generic or speculative response automatically. Human handoff is durable.
     if(reply.source==='HANDOFF'){await this.store.finish(job,'HANDOFF',this.now());counters.handoff++;continue;}
     const fresh=await this.ports.authorize(job);
     if(!fresh||!recentAttendance(job,this.now())){
      await this.store.finish(job,'SUPPRESSED',this.now());continue;
     }
-    if(fresh.profile.version!==auth.profile.version||fresh.capabilityVersion!==auth.capabilityVersion||reply.source==='APPROVED_CATALOG'&&fresh.foodCatalog?.version!==reply.catalogVersion||reply.memoryVersion!==undefined&&fresh.context?.memory?.version!==reply.memoryVersion){
+    if(fresh.profile.version!==auth.profile.version||fresh.capabilityVersion!==auth.capabilityVersion||reply.source==='APPROVED_CATALOG'&&fresh.foodCatalog?.version!==reply.catalogVersion||reply.memoryVersion!==undefined&&fresh.context?.memory?.version!==reply.memoryVersion||reply.fulfillmentVersion!==undefined&&fresh.foodFulfillment?.version!==reply.fulfillmentVersion){
      await this.store.defer(job,this.now());continue;
     }
     const decision=await this.store.reserve(job,reply,fresh,this.now());
