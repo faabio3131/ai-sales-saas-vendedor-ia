@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { getFirestore,type DocumentReference } from 'firebase-admin/firestore';
+import { getFirestore,type DocumentReference,type Firestore,type Transaction } from 'firebase-admin/firestore';
 import { ensureFirebaseAdminApp } from '../infrastructure/firebaseAdmin';
 import type { Order } from '../orders/model';
 import { denyPayment } from './policy';
@@ -9,12 +9,10 @@ import type {
 const db=()=>getFirestore(ensureFirebaseAdminApp());
 const hash=(...values:string[])=>createHash('sha256')
   .update(JSON.stringify(values)).digest('hex');
-const paymentRef=(id:string)=>db().collection('orderPayments').doc(id);
-const orderRef=(id:string)=>db().collection('orders').doc(id);
-const byOrder=(t:string,u:string,o:string)=>db().collection('orderPaymentByOrder')
-  .doc(hash(t,u,o));
-const byIdem=(t:string,u:string,key:string)=>db().collection('orderPaymentByIdempotency')
-  .doc(hash(t,u,key));
+const paymentRef=(database:Firestore,id:string)=>database.collection('orderPayments').doc(id);
+const orderRef=(database:Firestore,id:string)=>database.collection('orders').doc(id);
+const byOrder=(database:Firestore,t:string,u:string,o:string)=>database.collection('orderPaymentByOrder').doc(hash(t,u,o));
+const byIdem=(database:Firestore,t:string,u:string,key:string)=>database.collection('orderPaymentByIdempotency').doc(hash(t,u,key));
 function projection(status:OrderPaymentStatus):Order['paymentState']{
   switch(status){
     case 'CREATION_RESERVED':case 'PENDING':case 'RECONCILIATION_REQUIRED':return 'PENDING';
@@ -52,41 +50,16 @@ function immutableCompatible(current:OrderPayment,next:OrderPayment):boolean{
     'currency','provider','idempotencyKey','fingerprint','createdAt','createdBy'] as const;
   return fields.every(field=>current[field]===next[field]);
 }
-export class FirestoreOrderPaymentRepository implements OrderPaymentRepository {
-  async get(t:string,u:string,id:string):Promise<OrderPayment|null>{
-    const doc=await paymentRef(id).get();
-    const payment=doc.data() as OrderPayment|undefined;
-    return payment?.tenantId===t&&payment.unitId===u?payment:null;
-  }
-  async byOrder(t:string,u:string,o:string):Promise<OrderPayment|null>{
-    const ref=await byOrder(t,u,o).get();
-    if(!ref.exists||ref.get('tenantId')!==t||ref.get('unitId')!==u)return null;
-    return this.get(t,u,String(ref.get('paymentId')));
-  }
-  async byIdempotency(t:string,u:string,key:string):Promise<OrderPayment|null>{
-    const ref=await byIdem(t,u,key).get();
-    if(!ref.exists||ref.get('tenantId')!==t||ref.get('unitId')!==u)return null;
-    return this.get(t,u,String(ref.get('paymentId')));
-  }
-  async byProvider(t:string,provider:string,providerPaymentId:string):Promise<OrderPayment|null>{
-    const s=await db().collection('orderPayments')
-      .where('tenantId','==',t).where('provider','==',provider)
-      .where('providerPaymentId','==',providerPaymentId).limit(2).get();
-    if(s.size!==1)return null;
-    const item=s.docs[0].data() as OrderPayment;
-    return item.tenantId===t&&item.provider===provider&&
-      item.providerPaymentId===providerPaymentId?item:null;
-  }
-  async reserve(next:OrderPayment):Promise<{payment:OrderPayment;created:boolean}>{
-    const pay=paymentRef(next.id),order=orderRef(next.orderId);
-    const idem=byIdem(next.tenantId,next.unitId,next.idempotencyKey);
-    const orderIndex=byOrder(next.tenantId,next.unitId,next.orderId);
-    return db().runTransaction(async tx=>{
+/** T04 reservation primitive. All caller authority reads must precede these writes. */
+export async function stageOrderPaymentReservation(database:Firestore,tx:Transaction,next:OrderPayment):Promise<{payment:OrderPayment;created:boolean}>{
+    const pay=database.collection('orderPayments').doc(next.id),order=database.collection('orders').doc(next.orderId);
+    const idem=database.collection('orderPaymentByIdempotency').doc(hash(next.tenantId,next.unitId,next.idempotencyKey));
+    const orderIndex=database.collection('orderPaymentByOrder').doc(hash(next.tenantId,next.unitId,next.orderId));
       const [i,oi,source]=await Promise.all([tx.get(idem),tx.get(orderIndex),tx.get(order)]);
       if(i.exists){
         if(i.get('tenantId')!==next.tenantId||i.get('unitId')!==next.unitId)
           denyPayment('ORDER_PAYMENT_IDEMPOTENCY_SCOPE','FORBIDDEN');
-        const original=await tx.get(paymentRef(String(i.get('paymentId'))));
+        const original=await tx.get(database.collection('orderPayments').doc(String(i.get('paymentId'))));
         const existing=original.data() as OrderPayment|undefined;
         if(!existing||existing.tenantId!==next.tenantId||
           existing.unitId!==next.unitId||existing.fingerprint!==next.fingerprint)
@@ -110,14 +83,43 @@ export class FirestoreOrderPaymentRepository implements OrderPaymentRepository {
       tx.create(orderIndex,{tenantId:next.tenantId,unitId:next.unitId,
         paymentId:next.id,orderId:next.orderId});
       tx.set(order,updated);
-      tx.create(db().collection('orderPaymentOutbox').doc(hash(next.id,String(next.version))),
+      tx.create(database.collection('orderPaymentOutbox').doc(hash(next.id,String(next.version))),
         eventOf(next,'PAYMENT_INTENT_RESERVED'));
       return {payment:next,created:true};
-    });
+}
+export class FirestoreOrderPaymentRepository implements OrderPaymentRepository {
+  constructor(private readonly database:()=>Firestore=db){}
+  async get(t:string,u:string,id:string):Promise<OrderPayment|null>{
+    const doc=await paymentRef(this.database(),id).get();
+    const payment=doc.data() as OrderPayment|undefined;
+    return payment?.tenantId===t&&payment.unitId===u?payment:null;
+  }
+  async byOrder(t:string,u:string,o:string):Promise<OrderPayment|null>{
+    const ref=await byOrder(this.database(),t,u,o).get();
+    if(!ref.exists||ref.get('tenantId')!==t||ref.get('unitId')!==u)return null;
+    return this.get(t,u,String(ref.get('paymentId')));
+  }
+  async byIdempotency(t:string,u:string,key:string):Promise<OrderPayment|null>{
+    const ref=await byIdem(this.database(),t,u,key).get();
+    if(!ref.exists||ref.get('tenantId')!==t||ref.get('unitId')!==u)return null;
+    return this.get(t,u,String(ref.get('paymentId')));
+  }
+  async byProvider(t:string,provider:string,providerPaymentId:string):Promise<OrderPayment|null>{
+    const s=await this.database().collection('orderPayments')
+      .where('tenantId','==',t).where('provider','==',provider)
+      .where('providerPaymentId','==',providerPaymentId).limit(2).get();
+    if(s.size!==1)return null;
+    const item=s.docs[0].data() as OrderPayment;
+    return item.tenantId===t&&item.provider===provider&&
+      item.providerPaymentId===providerPaymentId?item:null;
+  }
+  async reserve(next:OrderPayment):Promise<{payment:OrderPayment;created:boolean}>{
+    const database=this.database();
+    return database.runTransaction(tx=>stageOrderPaymentReservation(database,tx,next));
   }
   async transition(next:OrderPayment,expectedVersion:number,kind:OrderPaymentEventKind):Promise<OrderPayment>{
-    const p=paymentRef(next.id),o=orderRef(next.orderId);
-    return db().runTransaction(async tx=>{
+    const database=this.database(),p=paymentRef(database,next.id),o=orderRef(database,next.orderId);
+    return database.runTransaction(async tx=>{
       const [paymentSnap,orderSnap]=await Promise.all([tx.get(p),tx.get(o)]);
       const previous=paymentSnap.data() as OrderPayment|undefined;
       const order=orderSnap.data() as Order|undefined;
@@ -133,7 +135,7 @@ export class FirestoreOrderPaymentRepository implements OrderPaymentRepository {
       // This unique index is written in the SAME transaction as payment state.
       let providerIndex:DocumentReference|undefined;
       if(next.providerPaymentId&&!previous.providerPaymentId){
-        const index=db().collection('orderPaymentProviderIds')
+        const index=database.collection('orderPaymentProviderIds')
           .doc(hash(next.tenantId,next.provider,next.providerPaymentId));
         const existingIndex=await tx.get(index);
         if(existingIndex.exists&&existingIndex.get('paymentId')!==next.id)
@@ -154,7 +156,7 @@ export class FirestoreOrderPaymentRepository implements OrderPaymentRepository {
       tx.set(p,next);
       tx.update(o,{paymentState:projection(next.status),version:order.version+1,
         updatedAt:next.updatedAt});
-      tx.create(db().collection('orderPaymentOutbox').doc(hash(next.id,String(next.version))),
+      tx.create(database.collection('orderPaymentOutbox').doc(hash(next.id,String(next.version))),
         eventOf(next,kind));
       return next;
     });

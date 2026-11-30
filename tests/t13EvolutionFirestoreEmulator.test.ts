@@ -21,6 +21,12 @@ import type {ScopedCustomerMemory} from '../src/business/memoryModel';
 import {EvolutionCoreDraftAuthority} from '../src/governance/evolutionCoreDraft';
 import {foodOrderPreview} from '../src/channels/evolutionFoodOrderPreview';
 import {receiptId} from '../src/governance/validation';
+import {FirestoreOrderPaymentRepository} from '../src/orderPayments/firestoreRepository';
+import {OrderPaymentService} from '../src/orderPayments/service';
+import {InMemoryMerchantProviderConnectionRepository,type MerchantProviderConnection} from '../src/payments/connections';
+import {TenantPaymentProviderResolver} from '../src/payments/resolver';
+import {PaymentMethodsService,FirestorePaymentMethodsRepository} from '../src/payments/methods';
+import {fixturePaymentProvider} from './helpers/corePaymentProvider';
 
 const enabled=process.env.T10_FIRESTORE_EMULATOR==='true';
 if(enabled&&(process.env.FIRESTORE_EMULATOR_HOST!=='127.0.0.1:8089'||
@@ -504,6 +510,39 @@ describe.skipIf(!enabled)('Evolution real Firestore atomic inbound, CRM and outb
   await worker.finish(replay,'SUPPRESSED',Date.now());
   expect((await orders()).size).toBe(1);expect((await receipts()).size).toBe(2);
   expect((await db.collection('orderPayments').where('tenantId','==',s.tenantId).get()).empty).toBe(true);
+  expect((await db.collection('productionOperations').where('tenantId','==',s.tenantId).get()).empty).toBe(true);
+  // Real emulator transaction race with a strictly local, synthetic PSP.
+  await pol.update({version:3,allowedTools:['ORDER_DRAFT','ORDER_CONFIRM','PAYMENT_CREATE'],maxPaymentMinor:10000});
+  const connection:MerchantProviderConnection={tenantId:s.tenantId,providerId:'ASAAS',status:'ACTIVE',recipientId:'fixture-recipient',credentialRef:'fixture-vault-reference',version:1};
+  const psp=fixturePaymentProvider(s.tenantId);
+  const connections=new InMemoryMerchantProviderConnectionRepository([connection]);await connections.setPreference(s.tenantId,'ASAAS');
+  await Promise.all([db.collection('merchantPaymentPreferences').doc(s.tenantId).create({tenantId:s.tenantId,preferredProviderId:'ASAAS'}),
+   db.collection('merchantPaymentConnections').doc(s.tenantId+'__ASAAS').create(connection)]);
+  const paymentRepo=new FirestoreOrderPaymentRepository(()=>db);
+  const paymentService=new OrderPaymentService(paymentRepo,new FirestoreOrderRepository(),new TenantPaymentProviderResolver(connections,new Map([['ASAAS',psp.provider]])),new PaymentMethodsService(new FirestorePaymentMethodsRepository()));
+  const payJob=await make('pay_positive','PAGAR PEDIDO '+orderId+' TOTAL 5780 CENTAVOS VIA PIX');
+  const payProposal={text:'',source:'CORE_PAYMENT' as const,profileVersion:1,catalogVersion:1};
+  const prepare=()=>authority.preparePayment(db,payJob,payProposal,auth,paymentService,Date.now());
+  const settled=await Promise.allSettled([prepare(),prepare()]);
+  console.log('FIRESTORE_PAYMENT_CONCURRENCY '+JSON.stringify(settled.map(x=>x.status==='fulfilled'?{status:x.status}:{status:x.status,code:x.reason?.code??'UNKNOWN'})));
+  expect(settled.filter(x=>x.status==='fulfilled')).toHaveLength(1);
+  const lost=settled.find(x=>x.status==='rejected');if(!lost||lost.status!=='rejected')throw Error('missing losing payment contender');
+  expect(lost.reason).toMatchObject({code:'AUTONOMY_CORE_PAYMENT_AUTHORITY_CHANGED'});
+  const winner=settled.find(x=>x.status==='fulfilled');if(!winner||winner.status!=='fulfilled')throw Error('missing payment reply');
+  const payReply=winner.value,record=(await paymentRepo.byOrder(s.tenantId,s.unitId,orderId))!;
+  expect(record).toMatchObject({orderId,amountMinor:5780,status:'PENDING',version:2,method:'PIX',createdBy:order.createdBy});
+  expect(psp.creates()).toBe(1);
+  expect((await db.collection('orderPayments').where('tenantId','==',s.tenantId).get()).size).toBe(1);
+  expect((await receipts()).size).toBe(3);
+  expect((await db.collection('governanceToolReceipts').doc(receiptId(s,'core_pay_'+payJob.id)).get()).data()).toMatchObject({tool:'PAYMENT_CREATE',status:'COMPLETED',result:{paymentId:record.id,status:'PENDING'}});
+  expect((await db.collection('orders').doc(orderId).get()).data()).toMatchObject({status:'CONFIRMED',version:4,paymentState:'PENDING',productionState:'NOT_DISPATCHED'});
+  expect(await worker.reserve(payJob,payReply,auth,Date.now())).toBe('RESERVED');
+  await db.runTransaction(tx=>authority.verifyPaymentReply(db,tx,payJob,payReply.corePayment,payReply.text,Date.now(),'SEND'));
+  await worker.finish(payJob,'SENT',Date.now(),'payment_synthetic');
+  await expect(prepare()).rejects.toThrow();expect(psp.creates()).toBe(1);
+  psp.state.checked='CONFIRMED';
+  expect(await paymentService.refreshVerified(record)).toMatchObject({status:'CONFIRMED',verificationSource:'PSP_GET'});
+  expect((await db.collection('orders').doc(orderId).get()).data()).toMatchObject({paymentState:'CONFIRMED',productionState:'NOT_DISPATCHED'});
   expect((await db.collection('productionOperations').where('tenantId','==',s.tenantId).get()).empty).toBe(true);
  },90000);
  it('binds inbound work to the verified session and suppresses old jobs after a new pairing',async()=>{

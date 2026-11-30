@@ -6,13 +6,15 @@ import type {AutonomyPolicy,GovernanceRepository,GovernedToolPorts,HumanApproval
  ToolReceipt,ToolRequest} from './model';
 /** T07 service execution never borrows human roles or grants. Policy and
  * amount are rechecked by the private adapter inside the write transaction. */
-function machineOrderAllowed(policy:AutonomyPolicy|undefined,s:{tenantId:string;unitId:string},amount:number,tool:'ORDER_DRAFT'|'ORDER_CONFIRM'):boolean{
+function machineOrderAllowed(policy:AutonomyPolicy|undefined,s:{tenantId:string;unitId:string},amount:number,tool:'ORDER_DRAFT'|'ORDER_CONFIRM'|'PAYMENT_CREATE'):boolean{
+ const limit=tool==='PAYMENT_CREATE'?policy?.maxPaymentMinor:policy?.maxOrderMinor;
  return !!policy&&policy.tenantId===s.tenantId&&policy.unitId===s.unitId&&Number.isSafeInteger(policy.version)&&policy.version>0&&
   policy.mode==='AUTONOMOUS_GOVERNED'&&Array.isArray(policy.allowedTools)&&policy.allowedTools.includes(tool)&&
-  Number.isSafeInteger(policy.maxOrderMinor)&&policy.maxOrderMinor>0&&policy.maxOrderMinor<=100_000_000&&Number.isSafeInteger(amount)&&amount>0&&amount<=policy.maxOrderMinor;
+  Number.isSafeInteger(limit)&&typeof limit==='number'&&limit>0&&limit<=100_000_000&&Number.isSafeInteger(amount)&&amount>0&&amount<=limit;
 }
 export const machineDraftAllowed=(policy:AutonomyPolicy|undefined,s:{tenantId:string;unitId:string},amount:number)=>machineOrderAllowed(policy,s,amount,'ORDER_DRAFT');
 export const machineConfirmAllowed=(policy:AutonomyPolicy|undefined,s:{tenantId:string;unitId:string},amount:number)=>machineOrderAllowed(policy,s,amount,'ORDER_CONFIRM');
+export const machinePaymentAllowed=(policy:AutonomyPolicy|undefined,s:{tenantId:string;unitId:string},amount:number)=>machineOrderAllowed(policy,s,amount,'PAYMENT_CREATE')&&Number.isSafeInteger(policy!.maxOrderMinor)&&policy!.maxOrderMinor<=100_000_000&&policy!.maxPaymentMinor<=policy!.maxOrderMinor;
 export class GovernedAutonomyService{
  constructor(private readonly store:GovernanceRepository,private readonly ports:GovernedToolPorts,
   private readonly clock:()=>Date=()=>new Date()){}

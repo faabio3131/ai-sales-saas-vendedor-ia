@@ -19,6 +19,8 @@ import {machineDraftAllowed,machineConfirmAllowed} from './service';
 import {deny,receiptId,hashRequest,validateToolRequest} from './validation';
 import type {AutonomyPolicy,ToolReceipt} from './model';
 import {pilotLiveFeatureEnabled} from '../operations/pilotFlags';
+import {coreConfirmationPaymentText,prepareCorePayment,verifyCorePaymentReply} from './evolutionCorePayment';
+import type {OrderPaymentService} from '../orderPayments/service';
 
 function fail():never{return deny('AUTONOMY_CORE_AUTHORITY_CHANGED','CONFLICT');}
 const money=(n:number)=>new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(n/100);
@@ -44,7 +46,7 @@ export function coreDraftText(order:Order):string{
   'Para confirmar, responda exatamente:', 'CONFIRMO PEDIDO '+order.id+' TOTAL '+order.totalMinor+' CENTAVOS'].join('\n');
 }
 export function coreConfirmedText(order:Order):string{
- return 'Pedido nº '+order.orderNumber+' confirmado. Total: '+money(order.totalMinor)+'. Nenhuma cobrança ou preparação foi iniciada.';
+ return coreConfirmationPaymentText(order);
 }
 /** Only the private worker factory constructs this authority. No HTTP route,
  * arbitrary tool command, tenant context, human role or approval ID accepted. */
@@ -242,6 +244,14 @@ export class EvolutionCoreDraftAuthority{
     rec.result?.orderId!==v.next.id||rec.result?.version!==2||rec.result?.totalMinor!==v.next.totalMinor||rec.result?.status!=='CONFIRMED')fail();
    await requireEvolutionConfirmation(tx,db,v.before,v.next);
   });
+ }
+ /** Payment execution is reachable only through this verified private worker.
+  * The T04 service, not the conversational model, owns PSP IO. */
+ async preparePayment(db:Firestore,j:AttendanceJob,reply:AttendanceReply,auth:AttendanceAuthorization,payments:Pick<OrderPaymentService,'createForService'>,now:number):Promise<AttendanceReply>{
+  return prepareCorePayment(db,j,reply,auth,payments,this.principal,this.env,now);
+ }
+ async verifyPaymentReply(db:Firestore,tx:Transaction,j:AttendanceJob,raw:unknown,text:string,now:number,phase:'REPLY'|'SEND'):Promise<void>{
+  return verifyCorePaymentReply(db,tx,j,raw,text,this.principal,this.env,now,phase);
  }
  async verifySend(db:Firestore,j:AttendanceJob,raw:unknown,text:string,now:number):Promise<void>{
   if(!configured(this.env,j)||!raw||typeof raw!=='object'||!validSessionEpoch(j.sessionEpoch))fail();

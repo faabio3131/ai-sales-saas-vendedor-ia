@@ -41,6 +41,21 @@ function harness(item=job()){
  return {store,ports,worker,state:()=>state};
 }
 describe('Evolution attendance bridge',()=>{
+ it('executes only a verified payment candidate and never retries after a committed payment',async()=>{
+  const id='order_'+'a'.repeat(64),request='PAGAR PEDIDO '+id+' TOTAL 2590 CENTAVOS VIA PIX';
+  const food:BusinessProfileRevision={...profile,capabilityRegistry:{...profile.capabilityRegistry,vertical:'FOOD_SERVICE'}};
+  const catalog:UnitCatalogRevision={...scope,version:2,effectiveFrom:'2026-01-01T00:00:00.000Z',createdAt:event.occurredAt,createdBy:'owner',currency:'BRL',items:[],deliveryZones:[],promotions:[]};
+  const reply:AttendanceReply={source:'CORE_PAYMENT',text:'Pagamento ainda não confirmado',profileVersion:1,catalogVersion:2,corePayment:{orderId:id,paymentId:'opay_'+'b'.repeat(32),receiptId:'fixture',paymentVersion:2,policyVersion:1,capabilityVersion:1}};
+  for(const scenario of ['missing','wrong_source','missing_proof','empty','deferred','suppressed','sent'] as const){
+   const h=harness(job(request));vi.mocked(h.ports.authorize).mockResolvedValue({profile:food,capabilityVersion:1,foodCatalog:catalog});
+   if(scenario!=='missing')h.ports.preparePayment=vi.fn(async()=>scenario==='wrong_source'?{...reply,source:'GREETING' as const}:scenario==='missing_proof'?{...reply,corePayment:undefined}:scenario==='empty'?{...reply,text:''}:reply);
+   if(scenario==='deferred')vi.mocked(h.store.reserve).mockResolvedValue('DEFERRED');
+   if(scenario==='suppressed')vi.mocked(h.store.reserve).mockResolvedValue('SUPPRESSED');
+   await h.worker.runOnce();expect(h.ports.ai.execute).not.toHaveBeenCalled();expect(h.store.defer).not.toHaveBeenCalled();
+   if(scenario==='sent'){expect(h.state()).toBe('SENT');expect(h.ports.send).toHaveBeenCalledTimes(1);}
+   else{expect(h.state()).toBe('HANDOFF');expect(h.ports.send).not.toHaveBeenCalled();}
+  }
+ });
  it('derives different customer, conversation and event ids across units and tenants',()=>{
   const ids=attendanceIds(scope,event);
   for(const s of [{...scope,unitId:'filial'},{...scope,tenantId:'tenant-b'}]){

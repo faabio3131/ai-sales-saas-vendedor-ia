@@ -1,13 +1,20 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import type {Firestore,DocumentData} from 'firebase-admin/firestore';
 import {FirestoreEvolutionAttendanceStore,stageEvolutionAttendance} from '../src/channels/evolutionAttendanceStore';
-import {attendanceHash,attendanceIds,type AttendanceJob,type AttendanceReply,type AttendanceAuthorization} from '../src/channels/evolutionAttendance';
+import {attendanceHash,attendanceIds,corePaymentCommand,type AttendanceJob,type AttendanceReply,type AttendanceAuthorization} from '../src/channels/evolutionAttendance';
 import {EvolutionCoreDraftAuthority} from '../src/governance/evolutionCoreDraft';
 import {foodOrderPreview} from '../src/channels/evolutionFoodOrderPreview';
 import {channelDocId} from '../src/channels/whatsappConnections';
 import {evolutionInstance} from '../src/channels/evolutionClient';
 import {receiptId} from '../src/governance/validation';
-import type {Order} from '../src/orders/model';
+import type {Order,OrderRepository} from '../src/orders/model';
+import {OrderPaymentService} from '../src/orderPayments/service';
+import {FirestoreOrderPaymentRepository} from '../src/orderPayments/firestoreRepository';
+import type {OrderPaymentMethod,ServicePaymentAuthority} from '../src/orderPayments/model';
+import {InMemoryMerchantProviderConnectionRepository,type MerchantProviderConnection} from '../src/payments/connections';
+import {TenantPaymentProviderResolver} from '../src/payments/resolver';
+import {PaymentMethodsService,type PaymentMethodsConfig} from '../src/payments/methods';
+import {fixturePaymentProvider} from './helpers/corePaymentProvider';
 
 type Snap={exists:boolean;data():DocumentData|undefined;get(k:string):unknown};
 type Ref={path:string;collection(name:string):{doc(id:string):Ref};get():Promise<Snap>};
@@ -92,7 +99,7 @@ async function fixture(delivery=true){
   claim:'evolutionPhoneReservations/'+attendanceHash(owner),confirmReceipt,confirmOut:'evolutionAttendanceOutbox/'+job.id};
  const mutate=(p:keyof typeof paths,field:string,value:unknown)=>rows.set(paths[p],{...rows.get(paths[p]),[field]:value});
  const stage=()=>db.runTransaction(tx=>authority.stageConfirm(db,tx,job,proposal,auth,Date.now()));
- return {rows,db,authority,store,original,job,order,auth,proposal,paths,mutate,stage};
+ return {rows,db,authority,store,original,job,order,auth,proposal,paths,mutate,stage,inbound};
 }
 describe('ORDER_CONFIRM — private authority, canonical source and transactional rejection',()=>{
  it.each([true,false])('atomically confirms a sent draft and verifies the exact response (delivery=%s)',async delivery=>{
@@ -146,5 +153,170 @@ describe('ORDER_CONFIRM — private authority, canonical source and transactiona
   await expect(f.authority.verifyConfirmSend(f.db,f.job,meta,result.text,Date.now())).rejects.toMatchObject({code:'AUTONOMY_CORE_AUTHORITY_CHANGED'});
   expect(f.rows.get(f.paths.order)?.status).toBe('CONFIRMED');
   expect(f.rows.get(f.paths.confirmOut)?.status).toBe('RESERVED');
+ });
+});
+
+async function paymentFixture(method:OrderPaymentMethod='PIX',delivery=true,providerId:'ASAAS'|'MERCADOPAGO'='ASAAS'){
+ const f=await fixture(delivery),{db,rows,store,authority,auth,order}=f;
+ const confirmed=await store.reserve(f.job,f.proposal,auth,Date.now());
+ if(typeof confirmed==='string')throw Error('confirmation fixture failed');
+ vi.setSystemTime(start+6000);await store.finish(f.job,'SENT',Date.now(),'confirm_sent');
+ f.mutate('policy','version',2);f.mutate('policy','allowedTools',['ORDER_DRAFT','ORDER_CONFIRM','PAYMENT_CREATE']);f.mutate('policy','maxPaymentMinor',10000);
+ const connection:MerchantProviderConnection={tenantId:s.tenantId,providerId,status:'ACTIVE',recipientId:'fixture-recipient',credentialRef:'fixture-vault-reference',version:1};
+ const connections=new InMemoryMerchantProviderConnectionRepository([connection]);
+ await connections.setPreference(s.tenantId,providerId);
+ const psp=fixturePaymentProvider(s.tenantId,providerId,connection.recipientId);
+ const resolver=new TenantPaymentProviderResolver(connections,new Map([[providerId,psp.provider]]));
+ const config:PaymentMethodsConfig={tenantId:s.tenantId,pixManualEnabled:true,pixKey:'fixture@example.test',cardOnDeliveryEnabled:true,cashOnDeliveryEnabled:true};
+ const paySettings='paymentMethodSettings/'+s.tenantId,merchant='merchantPaymentConnections/'+s.tenantId+'__'+providerId,prefs='merchantPaymentPreferences/'+s.tenantId;
+ rows.set(paySettings,config);rows.set(merchant,connection);rows.set(prefs,{tenantId:s.tenantId,preferredProviderId:providerId});
+ if(providerId==='MERCADOPAGO')f.mutate('customer','email','customer@example.test');
+ const orders={async findById(t:string,u:string,id:string){const o=rows.get('orders/'+id) as Order|undefined;return o?.tenantId===t&&o.unitId===u?structuredClone(o):null;}} as OrderRepository;
+ const repo=new FirestoreOrderPaymentRepository(()=>db);
+ const service=new OrderPaymentService(repo,orders,resolver,new PaymentMethodsService({
+  async get(t:string){return (rows.get('paymentMethodSettings/'+t) as PaymentMethodsConfig|undefined)??null;},
+  async save(c:PaymentMethodsConfig){rows.set('paymentMethodSettings/'+c.tenantId,c);return c;}
+ }));
+ vi.setSystemTime(start+8000);
+ const job=await f.inbound('pay_in','PAGAR PEDIDO '+order.id+' TOTAL '+order.totalMinor+' CENTAVOS VIA '+method);
+ const proposal:AttendanceReply={source:'CORE_PAYMENT',text:'',profileVersion:1,catalogVersion:1};
+ const receipt='governanceToolReceipts/'+receiptId(s,'core_pay_'+job.id),out='evolutionAttendanceOutbox/'+job.id;
+ const paths={...f.paths,confirmInbox:f.paths.inbox,confirmMessage:f.paths.message,confirmOutbound:'messages/evo_'+attendanceHash(s.tenantId,s.unitId,'out','confirm_sent'),
+  inbox:'evolutionInboundInbox/'+job.id,message:'messages/'+job.messageId,paySettings,merchant,prefs,payReceipt:receipt,payOut:out};
+ const mutate=(path:keyof typeof paths,field:string,value:unknown)=>rows.set(paths[path],{...rows.get(paths[path]),[field]:value});
+ const prepare=()=>authority.preparePayment(db,job,proposal,auth,service,Date.now());
+ const record=()=>repo.byOrder(s.tenantId,s.unitId,order.id);
+ return {...f,job,proposal,paths,mutate,prepare,record,repo,service,psp,resolver,connection};
+}
+describe('PAYMENT_CREATE — T07/T04 authenticated service saga',()=>{
+ it.each(['PIX','PAYMENT_LINK','CHECKOUT','PIX_MANUAL','CARD_ON_DELIVERY','CASH_ON_DELIVERY'] as const)('creates one governed %s, never infers settlement or releases production',async method=>{
+  const f=await paymentFixture(method),online=['PIX','PAYMENT_LINK','CHECKOUT'].includes(method);
+  expect(corePaymentCommand(f.job.text)).toEqual({orderId:f.order.id,totalMinor:f.order.totalMinor,method});
+  const reply=await f.prepare(),p=(await f.record())!;
+  expect(p).toMatchObject({orderId:f.order.id,method,status:'PENDING',version:2,amountMinor:f.order.totalMinor,provider:online?'ASAAS':'OFFLINE'});
+  expect(f.rows.get(f.paths.order)).toMatchObject({status:'CONFIRMED',version:4,paymentState:'PENDING',productionState:'NOT_DISPATCHED'});
+  expect(f.rows.get(f.paths.payReceipt)).toMatchObject({actorKind:'SERVICE',tool:'PAYMENT_CREATE',status:'COMPLETED',sourceEventId:f.job.id,result:{paymentId:p.id,status:'PENDING',method}});
+  expect(f.rows.get(f.paths.payReceipt)?.result).not.toHaveProperty('pixCode');
+  expect(f.rows.get(f.paths.payReceipt)?.result).not.toHaveProperty('paymentUrl');
+  expect(f.psp.creates()).toBe(online?1:0);
+  expect(reply.text).toContain('Pagamento ainda não confirmado');
+  if(method==='PIX')expect(reply.text).toContain(f.psp.state.code);
+  if(method==='PIX_MANUAL')expect(reply.text).toContain('fixture@example.test');
+  if(method==='PAYMENT_LINK'||method==='CHECKOUT')expect(reply.text).toContain(f.psp.state.url);
+  expect([...f.rows.keys()].filter(k=>k.startsWith('orderPaymentOutbox/'))).toHaveLength(2);
+  await expect(f.store.reserve(f.job,reply,f.auth,Date.now())).resolves.toBe('RESERVED');
+  expect(f.rows.get(f.paths.payOut)).toMatchObject({source:'CORE_PAYMENT',status:'RESERVED',corePayment:reply.corePayment});
+  await f.db.runTransaction(tx=>f.authority.verifyPaymentReply(f.db,tx,f.job,reply.corePayment,reply.text,Date.now(),'SEND'));
+  await f.store.finish(f.job,'SENT',Date.now(),'payment_sent');
+  await expect(f.prepare()).rejects.toThrow();
+  expect(f.psp.creates()).toBe(online?1:0);
+  expect([...f.rows.keys()].filter(k=>k.startsWith('orderPayments/'))).toHaveLength(1);
+  expect([...f.rows.keys()].some(k=>k.startsWith('productionOperations/'))).toBe(false);
+ });
+ it('only passes canonical payer email to Mercado Pago and never persists it in the receipt',async()=>{
+  const f=await paymentFixture('PIX',true,'MERCADOPAGO');await f.prepare();
+  expect(f.psp.last()?.payerEmail).toBe('customer@example.test');
+  expect(JSON.stringify(f.rows.get(f.paths.payReceipt))).not.toContain('customer@example.test');
+ });
+ it.each([undefined,'invalid','a@b'])('does not fabricate a Mercado Pago payer email (%s)',async email=>{
+  const f=await paymentFixture('PIX',true,'MERCADOPAGO');f.mutate('customer','email',email);
+  await expect(f.prepare()).rejects.toThrow();expect(f.psp.creates()).toBe(0);expect(await f.record()).toBeNull();
+ });
+ it('checks PSP settlement via GET, never the create result alone',async()=>{
+  const f=await paymentFixture();f.psp.state.issued='CONFIRMED';f.psp.state.checked='PENDING';
+  const reply=await f.prepare();expect(f.psp.provider.getPaymentStatus).toHaveBeenCalledOnce();
+  expect((await f.record())?.status).toBe('PENDING');expect(reply.text).toContain('Pagamento ainda não confirmado');
+  f.psp.state.checked='CONFIRMED';
+  const refreshed=await f.service.refreshVerified((await f.record())!);
+  expect(refreshed).toMatchObject({status:'CONFIRMED',verificationSource:'PSP_GET'});
+  expect(f.rows.get(f.paths.order)?.paymentState).toBe('CONFIRMED');
+  await expect(f.store.reserve(f.job,reply,f.auth,Date.now())).rejects.toThrow();
+  expect(f.psp.creates()).toBe(1);expect(f.rows.get(f.paths.order)?.productionState).toBe('NOT_DISPATCHED');
+ });
+ it('acknowledges a confirmed payment only after independent PSP GET',async()=>{
+  const f=await paymentFixture();f.psp.state.issued='CONFIRMED';f.psp.state.checked='CONFIRMED';
+  const reply=await f.prepare();expect(reply.text).toContain('Pagamento confirmado por consulta ao provedor');
+  expect(reply.text).not.toContain(f.psp.state.code);expect((await f.record())?.verificationSource).toBe('PSP_GET');
+  expect(f.psp.provider.getPaymentStatus).toHaveBeenCalledOnce();
+ });
+ it('reserves T04 and T07 together before provider creation and quarantines timeout without replay',async()=>{
+  const f=await paymentFixture();
+  f.psp.provider.createPix.mockImplementationOnce(async()=>{
+   expect((await f.record())?.status).toBe('CREATION_RESERVED');
+   expect(f.rows.get(f.paths.payReceipt)).toMatchObject({status:'RESERVED',result:{status:'CREATION_RESERVED'}});
+   expect(f.rows.get(f.paths.order)).toMatchObject({paymentState:'PENDING',version:3});
+   throw Error('fixture network timeout');
+  });
+  await expect(f.prepare()).rejects.toThrow();
+  expect((await f.record())?.status).toBe('RECONCILIATION_REQUIRED');expect((await f.record())?.providerPaymentId).toBeUndefined();
+  expect(f.rows.get(f.paths.payReceipt)?.status).toBe('REVIEW_REQUIRED');expect(f.rows.has(f.paths.payOut)).toBe(false);
+  await f.store.defer(f.job,Date.now()+130000);expect(f.rows.get(f.paths.inbox)?.state).toBe('HANDOFF');
+  await expect(f.prepare()).rejects.toThrow();expect(f.psp.creates()).toBe(1);
+ });
+ it('retains a verified PSP reference if the status GET fails, allowing reconciliation without another charge',async()=>{
+  const f=await paymentFixture();f.psp.state.issued='CONFIRMED';f.psp.provider.getPaymentStatus.mockRejectedValueOnce(Error('fixture GET timeout'));
+  await expect(f.prepare()).rejects.toThrow();
+  const p=(await f.record())!;expect(p.status).toBe('RECONCILIATION_REQUIRED');expect(p.providerPaymentId).toBe('fixture_psp_'+f.order.id);
+  expect(f.rows.get(f.paths.payReceipt)?.status).toBe('REVIEW_REQUIRED');
+  f.psp.state.checked='CONFIRMED';
+  expect(await f.service.refreshVerified(p)).toMatchObject({status:'CONFIRMED',verificationSource:'PSP_GET'});
+  expect(f.psp.creates()).toBe(1);
+ });
+ it('rejects a GET reporting another provider payment ID, even with the same amount',async()=>{
+  const f=await paymentFixture();f.psp.state.issued='CONFIRMED';
+  f.psp.provider.getPaymentStatus.mockResolvedValueOnce({provider:'ASAAS',providerPaymentId:'foreign_ref',status:'CONFIRMED',amountMinor:f.order.totalMinor,referenceId:s.tenantId+':'+f.order.id});
+  await expect(f.prepare()).rejects.toThrow();
+  expect((await f.record())?.status).toBe('RECONCILIATION_REQUIRED');
+  expect(f.rows.get(f.paths.order)?.paymentState).toBe('PENDING');
+ });
+ it('blocks a merchant account change during preflight, before reserving or creating',async()=>{
+  const f=await paymentFixture();f.psp.provider.preflightPix.mockImplementationOnce(async()=>{f.mutate('merchant','version',2);});
+  await expect(f.prepare()).rejects.toThrow();expect(f.psp.creates()).toBe(0);expect(await f.record()).toBeNull();
+ });
+ it('rechecks authority after reservation, blocks revoked policy before dispatch and leaves evidence for review',async()=>{
+  const f=await paymentFixture(),real=f.service.createForService.bind(f.service);
+  vi.spyOn(f.service,'createForService').mockImplementationOnce((s,id,input,a:ServicePaymentAuthority)=>real(s,id,input,{...a,beforeDispatch:async p=>{
+   f.mutate('policy','version',3);await a.beforeDispatch(p);
+  }}));
+  await expect(f.prepare()).rejects.toThrow();expect(f.psp.creates()).toBe(0);
+  expect((await f.record())?.status).toBe('RECONCILIATION_REQUIRED');expect(f.rows.get(f.paths.payReceipt)?.status).toBe('REVIEW_REQUIRED');
+ });
+ it.each(['CARD_ON_DELIVERY','CASH_ON_DELIVERY'] as const)('does not create %s on a pickup order',async method=>{
+  const f=await paymentFixture(method,false);await expect(f.prepare()).rejects.toThrow();expect(await f.record()).toBeNull();
+ });
+ const cases:Array<[keyof Awaited<ReturnType<typeof paymentFixture>>['paths'],string,unknown]>=[
+  ['order','version',1],['order','status','DRAFT'],['order','totalMinor',1],['order','customerId','foreign'],['order','createdBy','operator'],['order','tenantId','foreign'],['order','unitId','foreign'],['order','id','foreign'],['order','currency','USD'],['order','paymentState','PENDING'],['order','productionState','QUEUED'],['order','deliveryState','DELIVERED'],['order','customerConfirmation',undefined],
+  ['policy','allowedTools',['ORDER_CONFIRM']],['policy','maxPaymentMinor',0],['policy','maxPaymentMinor',500],['policy','maxPaymentMinor',20000],['policy','mode','COPILOT'],['sub','planCode','BASIC'],
+  ['conv','handlingMode','HUMAN'],['conv','lastInboundMessageId','foreign'],['conv','coreDraftOrderId','foreign'],['conv','coreDraftEventId','foreign'],['conv','status','CLOSED'],['conv','tenantId','foreign'],['conv','customerId','foreign'],['conv','channel','EMAIL'],['conv','externalConversationId','foreign'],
+  ['inbox','provider','META'],['inbox','claimId','foreign'],['inbox','leaseUntil',0],['inbox','state','RECEIVED'],['inbox','sessionEpoch','foreign'],['inbox','text','sim'],
+  ['message','text','forged'],['message','direction','OUTBOUND'],['message','senderType','AI'],['message','customerId','foreign'],['message','tenantId','foreign'],['message','externalMessageId','foreign'],['message','type','IMAGE'],
+  ['binding','status','DISCONNECTED'],['binding','sessionEpoch','foreign'],['binding','leaseUntil',start+100000],['binding','outboundLeaseId','busy'],['binding','reconciliationRequired',true],['binding','ownerPhone','foreign'],
+  ['confirmInbox','state','UNKNOWN'],['confirmInbox','provider','META'],['confirmInbox','sessionEpoch','foreign'],['confirmOut','status','UNKNOWN'],['confirmOut','source','GREETING'],['confirmOut','text','forged'],['confirmOut','payloadHash','foreign'],['confirmOut','externalMessageId','invalid id'],['confirmOut','coreConfirm',undefined],['confirmOut','recipient','foreign'],['confirmReceipt','status','REVIEW_REQUIRED'],['confirmReceipt','actorKind','HUMAN'],['confirmReceipt','requestHash','foreign'],['confirmReceipt','result',{}],['confirmOutbound','text','forged'],['confirmOutbound','senderType','CUSTOMER'],['confirmOutbound','idempotencyKey','foreign'],
+  ['profilePointer','latestVersion',2],['catalogPointer','latestVersion',2],['capPointer','latestVersion',2],['cap','enabledCapabilities',[]],['settings','version',2],['profile','expiresAt',iso(start)],['catalog','expiresAt',iso(start)],['cap','state','PENDING'],['original','state','UNKNOWN'],['pref','preference','OPT_OUT'],['pref','commercialRiskSignals',['FINANCIAL_DISPUTE']],['prefs','preferredProviderId','STONE'],['prefs','tenantId','foreign'],['merchant','status','DISABLED'],['merchant','recipientId',undefined],['merchant','credentialRef',undefined],['merchant','tenantId','foreign']
+ ];
+ it.each(cases)('rejects tampered %s.%s before payment reservation',async(path,field,value)=>{
+  const f=await paymentFixture();f.mutate(path,field,value);
+  const before=structuredClone([...f.rows.entries()]);
+  await expect(f.prepare()).rejects.toThrow();
+  expect([...f.rows.entries()]).toEqual(before);expect(f.psp.creates()).toBe(0);expect(await f.record()).toBeNull();expect(f.rows.has(f.paths.payReceipt)).toBe(false);
+ });
+ it.each([['PIX_MANUAL','pixManualEnabled',false],['PIX_MANUAL','pixKey','not a key'],['CARD_ON_DELIVERY','cardOnDeliveryEnabled',false],['CASH_ON_DELIVERY','cashOnDeliveryEnabled',false]] as const)('respects disabled or invalid %s configuration',async(method,field,value)=>{
+  const f=await paymentFixture(method);f.mutate('paySettings',field,value);await expect(f.prepare()).rejects.toThrow();expect(await f.record()).toBeNull();
+ });
+ it.each([['PIX','not a pix code'],['PAYMENT_LINK','https://user:pass@example.test/'],['CHECKOUT','https://example.test/ newline']] as const)('never sends invalid %s instrument',async(method,value)=>{
+  const f=await paymentFixture(method);if(method==='PIX')f.psp.state.code=value;else f.psp.state.url=value;
+  await expect(f.prepare()).rejects.toThrow();expect(f.rows.get(f.paths.payReceipt)?.status).toBe('REVIEW_REQUIRED');expect(f.rows.has(f.paths.payOut)).toBe(false);
+  expect(f.psp.creates()).toBe(1);
+ });
+ it.each([['policy','version',3],['payReceipt','status','REVIEW_REQUIRED'],['merchant','version',2],['conv','handlingMode','HUMAN'],['binding','sessionEpoch','foreign'],['pref','preference','OPT_OUT']] as const)('rechecks %s.%s before sending payment instructions',async(path,field,value)=>{
+  const f=await paymentFixture(),reply=await f.prepare();
+  await f.store.reserve(f.job,reply,f.auth,Date.now());f.mutate(path,field,value);
+  await expect(f.db.runTransaction(tx=>f.authority.verifyPaymentReply(f.db,tx,f.job,reply.corePayment,reply.text,Date.now(),'SEND'))).rejects.toThrow();
+  expect(f.psp.creates()).toBe(1);expect(f.rows.get(f.paths.payOut)?.status).toBe('RESERVED');
+ });
+ it('rejects malformed commands, free-text payment assertions, provider and payer overrides',()=>{
+  const id='order_'+'a'.repeat(64),base='PAGAR PEDIDO '+id+' TOTAL 5780 CENTAVOS VIA PIX';
+  expect(corePaymentCommand(base.toLowerCase())).toEqual({orderId:id,totalMinor:5780,method:'PIX'});
+  for(const x of ['paguei',base+' EMAIL x@y.test',base+' ASAAS',base.replace('5780','0'),base.replace('PIX','REFUND'),base.replace(id,'order_other')])expect(corePaymentCommand(x)).toBeNull();
  });
 });

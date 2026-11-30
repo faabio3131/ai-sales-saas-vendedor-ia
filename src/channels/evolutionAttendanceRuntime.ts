@@ -16,6 +16,7 @@ import {EvolutionV2Client,GoogleEvolutionVault} from './evolutionClient';
 import {FirestoreEvolutionAttendanceStore} from './evolutionAttendanceStore';
 import {FirestoreEvolutionContextReader} from './evolutionContext';
 import type {EvolutionCoreDraftAuthority} from '../governance/evolutionCoreDraft';
+import {createOrderPaymentRuntime} from '../orderPayments/runtime';
 import {EvolutionAttendanceWorker,attendanceHash,assertAttendanceJob,recentAttendance,sameAttendanceSession,type AttendanceJob} from './evolutionAttendance';
 
 /** Worker only. No HTTP endpoint can initiate a send or bypass the commercial gate. */
@@ -70,6 +71,10 @@ export function createEvolutionAttendanceRuntime(env:NodeJS.ProcessEnv=process.e
    const settings=delivery?.authorized&&delivery.assignmentVersion===cap.assignmentVersion?await fulfillments.get(j.tenantId,j.unitId):null;
    return {profile,capabilityVersion:cap.assignmentVersion,...(scopedCatalog?{foodCatalog:scopedCatalog}:{}),...(foodFulfillmentInScope(profile,settings)?{foodFulfillment:settings}:{}),context:await contextReader.read(j,profile,Date.now())};
   },
+  async preparePayment(j,reply,auth){
+   if(!coreDraft||!await binding(j))throw channelError('EVOLUTION_CORE_AUTHORITY_REQUIRED');
+   return coreDraft.preparePayment(db,j,reply,auth,createOrderPaymentRuntime().service,Date.now());
+  },
   async send(j,text){
    if(!enabled())throw channelError('EVOLUTION_ATTENDANCE_DISABLED');
    requirePilotLiveFeature('WHATSAPP_OUTBOUND',j.tenantId,j.unitId,env);
@@ -79,7 +84,7 @@ export function createEvolutionAttendanceRuntime(env:NodeJS.ProcessEnv=process.e
    if(!c||out.get('status')!=='RESERVED'||out.get('claimId')!==j.claimId||
     out.get('tenantId')!==j.tenantId||out.get('unitId')!==j.unitId||out.get('recipient')!==j.sender||!sameAttendanceSession(out.get('sessionEpoch'),j.sessionEpoch)||
     out.get('payloadHash')!==attendanceHash(j.id,j.sender,text))throw channelError('EVOLUTION_ATTENDANCE_RESERVATION_INVALID');
-   if(out.get('source')==='APPROVED_CATALOG'||out.get('source')==='CORE_CONFIRM'){
+   if(out.get('source')==='APPROVED_CATALOG'||out.get('source')==='CORE_CONFIRM'||out.get('source')==='CORE_PAYMENT'){
     const current=await catalogs.effective(j.tenantId,j.unitId,new Date().toISOString());
     if(!current||current.tenantId!==j.tenantId||current.unitId!==j.unitId||current.version!==out.get('catalogVersion'))throw channelError('EVOLUTION_ATTENDANCE_CATALOG_STALE');
    }
@@ -87,6 +92,10 @@ export function createEvolutionAttendanceRuntime(env:NodeJS.ProcessEnv=process.e
     const [settings,profile]=await Promise.all([fulfillments.get(j.tenantId,j.unitId),profiles.effective(j.tenantId,j.unitId,new Date().toISOString())]);
     if(!profile||profile.version!==out.get('profileVersion')||!foodFulfillmentInScope(profile,settings)||settings.version!==out.get('fulfillmentVersion'))
      throw channelError('EVOLUTION_ATTENDANCE_FULFILLMENT_STALE');
+   }
+   if(out.get('source')==='CORE_PAYMENT'||out.get('corePayment')!==undefined){
+    if(!coreDraft||out.get('source')!=='CORE_PAYMENT'||out.get('corePayment')===undefined)throw channelError('EVOLUTION_CORE_AUTHORITY_REQUIRED');
+    await db.runTransaction(tx=>coreDraft.verifyPaymentReply(db,tx,j,out.get('corePayment'),text,Date.now(),'SEND'));
    }
    if(out.get('source')==='CORE_CONFIRM'||out.get('coreConfirm')!==undefined){
     if(!coreDraft||out.get('source')!=='CORE_CONFIRM'||out.get('coreConfirm')===undefined)throw channelError('EVOLUTION_CORE_AUTHORITY_REQUIRED');

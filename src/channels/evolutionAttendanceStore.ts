@@ -1,7 +1,7 @@
 import {getFirestore,type Firestore,type Transaction} from 'firebase-admin/firestore';
 import {ensureFirebaseAdminApp} from '../infrastructure/firebaseAdmin';
 import {channelDocId,channelError,evolutionReconciliationPending} from './whatsappConnections';
-import {attendanceHash,attendanceIds,assertAttendanceJob,contactCommand,recentAttendance,sameAttendanceSession,
+import {attendanceHash,attendanceIds,assertAttendanceJob,contactCommand,corePaymentCommand,recentAttendance,sameAttendanceSession,
  type AttendanceEvent,type AttendanceScope,type AttendanceJob,type AttendanceStore,
  type AttendanceReply,type AttendanceAuthorization,type AttendanceReservation} from './evolutionAttendance';
 import type {Customer} from '../customers/model';
@@ -9,6 +9,7 @@ import type {Conversation,Message} from '../conversations/model';
 import type {Subscription} from '../plans/model';
 import {getPlanDefinition} from '../plans/catalog';
 import {mergeEvolutionRisks} from '../governance/risk';
+import {receiptId} from '../governance/validation';
 import {foodFulfillmentInScope} from './evolutionFoodOrderPreview';
 import type {UnitFulfillmentSettings} from '../fulfillment/model';
 import {memoryCommand,recordPointer,shouldRecordMemoryDecision,type MemoryDecision} from './evolutionMemoryCommand';
@@ -165,7 +166,7 @@ export class FirestoreEvolutionAttendanceStore implements AttendanceStore{
     !recentAttendance(j,now)||!sameScope(profile.data(),j)||!sameScope(cap.data(),j)||
     profile.get('latestVersion')!==authorization.profile.version||cap.get('latestVersion')!==authorization.capabilityVersion||
     reply.profileVersion!==authorization.profile.version)return 'SUPPRESSED';
-   if(reply.source==='APPROVED_CATALOG'||reply.source==='CORE_CONFIRM'){
+   if(reply.source==='APPROVED_CATALOG'||reply.source==='CORE_CONFIRM'||reply.source==='CORE_PAYMENT'){
     if(!authorization.foodCatalog||reply.catalogVersion!==authorization.foodCatalog.version||authorization.foodCatalog.tenantId!==j.tenantId||authorization.foodCatalog.unitId!==j.unitId)return 'SUPPRESSED';
     const root=this.db.collection('unitCommerceCatalogs').doc(channelDocId(j.tenantId,j.unitId));
     const pointer=await tx.get(root);
@@ -188,7 +189,8 @@ export class FirestoreEvolutionAttendanceStore implements AttendanceStore{
     !getPlanDefinition(plan.planCode).features.includes('AI_CHAT'))return 'SUPPRESSED';
    if(b.get('leaseUntil')>now||b.get('outboundLeaseId'))return 'DEFERRED';
    // A CORE_CONFIRM candidate has no sendable text until the transaction commits.
-   if(reply.source==='CORE_CONFIRM'&&!this.coreDraft)throw bad();
+   if((reply.source==='CORE_CONFIRM'||reply.source==='CORE_PAYMENT')&&!this.coreDraft)throw bad();
+   if(reply.source==='CORE_PAYMENT')await this.coreDraft!.verifyPaymentReply(this.db,tx,j,reply.corePayment,reply.text,Date.now(),'REPLY');
    const registered=reply.source==='CORE_CONFIRM'?await this.coreDraft!.stageConfirm(this.db,tx,j,reply,authorization,Date.now()):this.coreDraft?await this.coreDraft.stage(this.db,tx,j,reply,authorization,Date.now()):null;
    const finalReply=registered??reply;
    if(reply.source==='CORE_CONFIRM'&&!finalReply.coreConfirm)throw bad();
@@ -198,7 +200,7 @@ export class FirestoreEvolutionAttendanceStore implements AttendanceStore{
    tx.create(r.outbox,{tenantId:j.tenantId,unitId:j.unitId,jobId:j.id,claimId:j.claimId,
     conversationId:j.conversationId,customerId:j.customerId,recipient:j.sender,
     payloadHash:attendanceHash(j.id,j.sender,finalReply.text),text:finalReply.text,source:finalReply.source,
-    profileVersion:reply.profileVersion,...(reply.catalogVersion===undefined?{}:{catalogVersion:reply.catalogVersion}),...(reply.memoryVersion===undefined?{}:{memoryVersion:reply.memoryVersion}),...(finalReply.fulfillmentVersion===undefined?{}:{fulfillmentVersion:finalReply.fulfillmentVersion}),status:'RESERVED',createdAt:timestamp,...(finalReply.coreDraft?{coreDraft:finalReply.coreDraft}:{}),...(finalReply.coreConfirm?{coreConfirm:finalReply.coreConfirm}:{}),...(j.sessionEpoch===undefined?{}:{sessionEpoch:j.sessionEpoch})});
+    profileVersion:reply.profileVersion,...(reply.catalogVersion===undefined?{}:{catalogVersion:reply.catalogVersion}),...(reply.memoryVersion===undefined?{}:{memoryVersion:reply.memoryVersion}),...(finalReply.fulfillmentVersion===undefined?{}:{fulfillmentVersion:finalReply.fulfillmentVersion}),status:'RESERVED',createdAt:timestamp,...(finalReply.coreDraft?{coreDraft:finalReply.coreDraft}:{}),...(finalReply.coreConfirm?{coreConfirm:finalReply.coreConfirm}:{}),...(finalReply.corePayment?{corePayment:finalReply.corePayment}:{}),...(j.sessionEpoch===undefined?{}:{sessionEpoch:j.sessionEpoch})});
    tx.update(r.inbox,{state:'RESERVED',leaseUntil:now+60000});return registered?{status:'RESERVED',text:registered.text}:'RESERVED';
   });
  }
@@ -208,6 +210,16 @@ export class FirestoreEvolutionAttendanceStore implements AttendanceStore{
    const j=currentJob(await tx.get(r.inbox),input);
    if(j.state!=='PROCESSING'||j.claimId!==input.claimId)return;
    const out=await tx.get(r.outbox);if(out.exists)throw bad();
+   // After T04/T07 durable reservation an expired job is never requeued.
+   // Even a malformed receipt is an ambiguity, not permission for another charge.
+   if(corePaymentCommand(j.text)){
+    const receipt=await tx.get(this.db.collection('governanceToolReceipts').doc(receiptId({tenantId:j.tenantId,unitId:j.unitId},'core_pay_'+j.id)));
+    if(receipt.exists){
+     const conv=await tx.get(r.conversation),timestamp=new Date(now).toISOString();
+     if(conv.get('tenantId')===j.tenantId&&conv.get('customerId')===j.customerId&&conv.get('handlingMode')==='AI')tx.update(r.conversation,{handlingMode:'HANDOFF',updatedAt:timestamp});
+     tx.update(r.inbox,{state:'HANDOFF',finishedAt:timestamp,leaseUntil:0});return;
+    }
+   }
    tx.update(r.inbox,{state:'RECEIVED',claimId:'',leaseUntil:0,nextAttemptAt:now+3000});
   });
  }

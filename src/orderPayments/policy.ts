@@ -21,6 +21,15 @@ export function allowKeys(payload:unknown,keys:string[]):void{
     Object.keys(payload).some(x=>!keys.includes(x)))
     denyPayment('ORDER_PAYMENT_FIELDS_INVALID','VALIDATION');
 }
+/** Shared T04 invariant; callers must independently establish actor authority. */
+export function assertPayableOrder(tenantId:string,order:Order):void{
+    if(order.tenantId!==tenantId)denyPayment('ORDER_PAYMENT_SCOPE_DENIED','FORBIDDEN');
+    if(order.status!=='CONFIRMED'||!order.customerConfirmation||
+      order.customerConfirmation.totalMinor!==order.totalMinor||
+      order.totalMinor<=0||!Number.isSafeInteger(order.totalMinor))
+      denyPayment('ORDER_PAYMENT_REQUIRES_CONFIRMED_ORDER');
+    if(order.paymentState!=='NOT_REQUESTED')denyPayment('ORDER_PAYMENT_ALREADY_STARTED');
+}
 export class OrderPaymentPolicyEngine {
   operator(ctx:TenantContext):void{
     if(!ctx.tenantId?.trim()||!ctx.userId?.trim()||
@@ -37,12 +46,7 @@ export class OrderPaymentPolicyEngine {
   }
   create(ctx:TenantContext,order:Order):void{
     this.operator(ctx);
-    if(order.tenantId!==ctx.tenantId)denyPayment('ORDER_PAYMENT_SCOPE_DENIED','FORBIDDEN');
-    if(order.status!=='CONFIRMED'||!order.customerConfirmation||
-      order.customerConfirmation.totalMinor!==order.totalMinor||
-      order.totalMinor<=0||!Number.isSafeInteger(order.totalMinor))
-      denyPayment('ORDER_PAYMENT_REQUIRES_CONFIRMED_ORDER');
-    if(order.paymentState!=='NOT_REQUESTED')denyPayment('ORDER_PAYMENT_ALREADY_STARTED');
+    assertPayableOrder(ctx.tenantId,order);
   }
   verifyScope(ctx:TenantContext,record:OrderPayment,unitId:string):void{
     this.operator(ctx);

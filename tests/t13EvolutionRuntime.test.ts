@@ -101,6 +101,12 @@ describe('Evolution composed runtime (isolated ports)',()=>{
   }
   expect(f.send).not.toHaveBeenCalled();
  });
+ it('fails closed on a payment command without private core authority',async()=>{
+  const f=fixture(false,true,'PAGAR PEDIDO order_'+'a'.repeat(64)+' TOTAL 2590 CENTAVOS VIA PIX');
+  const result=await createEvolutionAttendanceRuntime(env).runOnce();
+  expect(result.failed).toBe(1);expect(f.reserve).not.toHaveBeenCalled();expect(f.send).not.toHaveBeenCalled();
+  expect(f.finish).toHaveBeenCalledWith(expect.objectContaining(s),'HANDOFF',expect.any(Number));
+ });
  it('routes explicit confirmation to the guarded store and refuses an unproven outbound reservation',async()=>{
   const f=fixture(false,true,'CONFIRMO PEDIDO order_'+'a'.repeat(64)+' TOTAL 2590 CENTAVOS');
   const result=await createEvolutionAttendanceRuntime(env).runOnce();

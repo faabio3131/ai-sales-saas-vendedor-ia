@@ -22,11 +22,17 @@ export interface AttendanceJob extends AttendanceScope,AttendanceEvent {
  sessionEpoch?:string;
 }
 export interface CoreConfirmationReservation {orderId:string;receiptId:string;orderVersion:number;policyVersion:number;draftEventId:string;capabilityVersion:number;}
-export interface AttendanceReply {text:string;source:'APPROVED_FACT'|'APPROVED_CATALOG'|'CORE_CONFIRM'|'GREETING'|'HANDOFF';profileVersion:number;catalogVersion?:number;memoryVersion?:number;fulfillmentVersion?:number;coreDraft?:{orderId:string;receiptId:string;orderVersion:number;policyVersion:number};coreConfirm?:CoreConfirmationReservation;}
+export interface CorePaymentReservation {orderId:string;paymentId:string;receiptId:string;paymentVersion:number;policyVersion:number;capabilityVersion:number;}
+export interface AttendanceReply {text:string;source:'APPROVED_FACT'|'APPROVED_CATALOG'|'CORE_CONFIRM'|'CORE_PAYMENT'|'GREETING'|'HANDOFF';profileVersion:number;catalogVersion?:number;memoryVersion?:number;fulfillmentVersion?:number;coreDraft?:{orderId:string;receiptId:string;orderVersion:number;policyVersion:number};coreConfirm?:CoreConfirmationReservation;corePayment?:CorePaymentReservation;}
 /** A command is an untrusted candidate, never authority. */
 export function coreConfirmationCommand(text:string):{orderId:string;totalMinor:number}|null{
  const m=/^CONFIRMO PEDIDO (order_[a-f0-9]{64}) TOTAL ([1-9][0-9]{0,8}) CENTAVOS$/i.exec(text.trim());
  return m?{orderId:m[1].toLowerCase(),totalMinor:Number(m[2])}:null;
+}
+/** The model cannot supply a provider, recipient, price or payer identity. */
+export function corePaymentCommand(text:string):{orderId:string;totalMinor:number;method:import('../orderPayments/model').OrderPaymentMethod}|null{
+ const m=/^PAGAR PEDIDO (order_[a-f0-9]{64}) TOTAL ([1-9][0-9]{0,8}) CENTAVOS VIA (PIX|PAYMENT_LINK|CHECKOUT|PIX_MANUAL|CARD_ON_DELIVERY|CASH_ON_DELIVERY)$/i.exec(text.trim());
+ return m?{orderId:m[1].toLowerCase(),totalMinor:Number(m[2]),method:m[3].toUpperCase() as import('../orderPayments/model').OrderPaymentMethod}:null;
 }
 export interface AttendanceContext extends AttendanceScope {customerId:string;sessionEpoch:string;previousTurns:string[];memory?:{version:number;summary:string;interests:string[];preferences:string[]};}
 export interface AttendanceAuthorization {profile:BusinessProfileRevision;capabilityVersion:number;foodCatalog?:UnitCatalogRevision;context?:AttendanceContext;foodFulfillment?:UnitFulfillmentSettings;}
@@ -78,6 +84,7 @@ export async function attendanceReply(j:AttendanceJob,profile:BusinessProfileRev
  const q=normalizedQuestion(j.text);
  if(hasInjectionMarkers(j.text)||j.text.length>500||classifyCommercialRisks(j.text).length)return result(fallback,'HANDOFF');
  if(catalog&&catalog.tenantId===j.tenantId&&catalog.unitId===j.unitId&&profile.capabilityRegistry.vertical==='FOOD_SERVICE'){
+  if(corePaymentCommand(j.text))return {...result('','CORE_PAYMENT'),catalogVersion:catalog.version};
   if(coreConfirmationCommand(j.text))return {...result('','CORE_CONFIRM'),catalogVersion:catalog.version};
   const text=foodCatalogReply(j.text,catalog);if(text)return {...result(text,'APPROVED_CATALOG'),catalogVersion:catalog.version};
   const proposal=foodOrderPreview(j.text,catalog,profile,fulfillment);
@@ -125,6 +132,7 @@ export interface AttendancePorts {
  enabled():boolean;
  authorize(j:AttendanceJob):Promise<AttendanceAuthorization|null>;
  send(j:AttendanceJob,text:string):Promise<string>;
+ preparePayment?(j:AttendanceJob,reply:AttendanceReply,auth:AttendanceAuthorization):Promise<AttendanceReply>;
  ai:AIRouterInterface;
 }
 export class EvolutionAttendanceWorker {
@@ -146,7 +154,7 @@ export class EvolutionAttendanceWorker {
     }
     const auth=await this.ports.authorize(job);
     if(!auth){await this.store.finish(job,'SUPPRESSED',this.now());continue;}
-    const reply=await attendanceReply(job,auth.profile,this.ports.ai,auth.foodCatalog,auth.context,auth.foodFulfillment);
+    let reply=await attendanceReply(job,auth.profile,this.ports.ai,auth.foodCatalog,auth.context,auth.foodFulfillment);
     // Never send a generic or speculative response automatically. Human handoff is durable.
     if(reply.source==='HANDOFF'){await this.store.finish(job,'HANDOFF',this.now());counters.handoff++;continue;}
     const fresh=await this.ports.authorize(job);
@@ -156,10 +164,24 @@ export class EvolutionAttendanceWorker {
     if(fresh.profile.version!==auth.profile.version||fresh.capabilityVersion!==auth.capabilityVersion||reply.catalogVersion!==undefined&&fresh.foodCatalog?.version!==reply.catalogVersion||reply.memoryVersion!==undefined&&fresh.context?.memory?.version!==reply.memoryVersion||reply.fulfillmentVersion!==undefined&&fresh.foodFulfillment?.version!==reply.fulfillmentVersion){
      await this.store.defer(job,this.now());continue;
     }
+    if(reply.source==='CORE_PAYMENT'){
+     if(!this.ports.preparePayment){await this.store.finish(job,'HANDOFF',this.now());counters.handoff++;continue;}
+     reply=await this.ports.preparePayment(job,reply,fresh);
+     if(reply.source!=='CORE_PAYMENT'||!reply.corePayment||!reply.text)throw channelError('EVOLUTION_CORE_PAYMENT_UNVERIFIED');
+    }
     const decision=await this.store.reserve(job,reply,fresh,this.now());
     if(decision==='STALE')continue;
-    if(decision==='DEFERRED'){await this.store.defer(job,this.now());continue;}
-    if(decision==='SUPPRESSED'){await this.store.finish(job,'SUPPRESSED',this.now());continue;}
+    if(decision==='DEFERRED'){
+     // A committed T04 payment must not be reissued by a deferred job.
+     if(reply.source==='CORE_PAYMENT'){await this.store.finish(job,'HANDOFF',this.now());counters.handoff++;}
+     else await this.store.defer(job,this.now());
+     continue;
+    }
+    if(decision==='SUPPRESSED'){
+     if(reply.source==='CORE_PAYMENT'){await this.store.finish(job,'HANDOFF',this.now());counters.handoff++;}
+     else await this.store.finish(job,'SUPPRESSED',this.now());
+     continue;
+    }
     reserved=true;
     const externalId=await this.ports.send(job,typeof decision==='object'?decision.text:reply.text);
     await this.store.finish(job,'SENT',this.now(),externalId);counters.sent++;

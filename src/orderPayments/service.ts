@@ -1,16 +1,16 @@
 import { createHash,randomUUID } from 'node:crypto';
 import {requirePilotLiveFeature} from '../operations/pilotFlags';
 import type { TenantContext } from '../types/contracts';
-import type { OrderRepository } from '../orders/model';
+import type { Order,OrderRepository } from '../orders/model';
 import { requireBusinessScope } from '../business/service';
 import type { ProviderPaymentResult } from '../payments/model';
 import type { PaymentMethodsService } from '../payments/methods';
 import { pagarmeOrderReference } from '../payments/pagarme';
-import { OrderPaymentPolicyEngine,allowKeys,denyPayment,paymentId,safeInteger } from './policy';
+import { OrderPaymentPolicyEngine,allowKeys,assertPayableOrder,denyPayment,paymentId,safeInteger } from './policy';
 import type {
   OrderPayment,OrderPaymentRepository,OrderPaymentProviderResolver,
   CreateOrderPaymentInput,ConfirmOfflineCollectionInput,RefundOrderPaymentInput,
-  OrderPaymentStatus,OrderPaymentEventKind
+  OrderPaymentStatus,OrderPaymentEventKind,ServicePaymentAuthority
 } from './model';
 
 const ONLINE=new Set(['PIX','PAYMENT_LINK','CHECKOUT']);
@@ -29,7 +29,7 @@ function expectedReference(provider:string,tenant:string,orderId:string):string 
   return tenant+':'+orderId;
 }
 function providerVerified(payment:OrderPayment,result:ProviderPaymentResult):void {
-  if(result.provider!==payment.provider||!result.providerPaymentId||
+  if(result.provider!==payment.provider||typeof result.providerPaymentId!=='string'||!result.providerPaymentId||result.providerPaymentId.length>200||
     (payment.providerPaymentId&&payment.providerPaymentId!==result.providerPaymentId)||
     result.amountMinor!==payment.amountMinor||
     result.referenceId!==expectedReference(payment.provider,payment.tenantId,payment.orderId)||
@@ -75,6 +75,20 @@ export class OrderPaymentService {
   }
   async create(ctx:TenantContext,unitId:string,orderId:string,input:CreateOrderPaymentInput):Promise<OrderPayment>{
     const scope=this.authorize(ctx,unitId);
+    return this.createScoped(scope,orderId,input,ctx.userId!,order=>this.policy.create(ctx,order));
+  }
+  /** Worker-only entrypoint; no TenantContext, role or approval is borrowed.
+   * The caller's atomic reservation must bind T07 service authority to T04. */
+  async createForService(scope:{tenantId:string;unitId:string},orderId:string,input:CreateOrderPaymentInput,authority:ServicePaymentAuthority):Promise<OrderPayment>{
+    if(!scope.tenantId?.trim()||!scope.unitId?.trim()||typeof authority.actorId!=='string'||
+       !/^service:[a-z][a-z0-9-]+@[a-z0-9-]+\.iam\.gserviceaccount\.com$/.test(authority.actorId)||
+       typeof authority.reserve!=='function'||typeof authority.beforeDispatch!=='function')
+      denyPayment('ORDER_PAYMENT_SERVICE_AUTHORITY_REQUIRED','FORBIDDEN');
+    allowKeys(input,['method','idempotencyKey','payerEmail']);
+    return this.createScoped(scope,orderId,input,authority.actorId,order=>assertPayableOrder(scope.tenantId,order),authority);
+  }
+  private async createScoped(scope:{tenantId:string;unitId:string},orderId:string,input:CreateOrderPaymentInput,actorId:string,authorizeOrder:(order:Order)=>void,authority?:ServicePaymentAuthority):Promise<OrderPayment>{
+    const unitId=scope.unitId;
     paymentId(orderId);
     allowKeys(input,['method','idempotencyKey','providerId','payerEmail','cashTenderedMinor']);
     if(!VALID_METHODS.has(input.method))denyPayment('ORDER_PAYMENT_METHOD_INVALID','VALIDATION');
@@ -97,11 +111,12 @@ export class OrderPaymentService {
     if(existing){
       if(existing.fingerprint!==hash||existing.orderId!==orderId)
         denyPayment('ORDER_PAYMENT_IDEMPOTENCY_CONFLICT');
+      if(authority)denyPayment('ORDER_PAYMENT_SERVICE_REPLAY_REQUIRES_REVIEW');
       return existing;
     }
     const order=await this.orders.findById(scope.tenantId,unitId,orderId);
     if(!order)denyPayment('ORDER_PAYMENT_ORDER_NOT_FOUND','NOT_FOUND');
-    this.policy.create(ctx,order);
+    authorizeOrder(order);
     let tendered:number|undefined,change:number|undefined;
     if(input.method==='CASH_ON_DELIVERY'&&input.cashTenderedMinor!==undefined){
       tendered=safeInteger(input.cashTenderedMinor,order.totalMinor);
@@ -117,6 +132,8 @@ export class OrderPaymentService {
     if(ONLINE.has(input.method))requirePilotLiveFeature('ONLINE_PAYMENT_CREATE',scope.tenantId,unitId);
     const selection=ONLINE.has(input.method)&&this.resolver.forNewPaymentWithBinding?
       await this.resolver.forNewPaymentWithBinding(scope.tenantId,input.providerId):undefined;
+    if(authority&&ONLINE.has(input.method)&&(!selection||! /^[a-f0-9]{64}$/.test(selection.bindingHash)))
+      denyPayment('ORDER_PAYMENT_SERVICE_MERCHANT_BINDING_REQUIRED','FORBIDDEN');
     const provider=selection?.provider??(ONLINE.has(input.method)?
       await this.resolver.forNewPayment(scope.tenantId,input.providerId):undefined);
     if(provider&&input.method!=='PIX'&&
@@ -133,21 +150,37 @@ export class OrderPaymentService {
       amountMinor:order.totalMinor,currency:'BRL',provider:provider?.id??'OFFLINE',
       ...(selection?{merchantBindingHash:selection.bindingHash}:{}),
       idempotencyKey:key,fingerprint:hash,createdAt:now,updatedAt:now,
-      createdBy:ctx.userId!,...(tendered!==undefined?{cashTenderedMinor:tendered}:{}),
+      createdBy:actorId,...(tendered!==undefined?{cashTenderedMinor:tendered}:{}),
       ...(change!==undefined?{changeMinor:change}:{}),
     };
-    const reserved=await this.store.reserve(draft);
-    if(!reserved.created)return reserved.payment; // No replay of uncertain external IO.
+    const reserved=await (authority?authority.reserve(draft):this.store.reserve(draft));
+    if(!reserved.created){
+      if(authority)denyPayment('ORDER_PAYMENT_SERVICE_REPLAY_REQUIRES_REVIEW');
+      return reserved.payment; // No replay of uncertain external IO.
+    }
     const record=reserved.payment;
+    if(authority){
+      try{
+        // Revalidate after durable reservation, before any PSP creation.
+        if(ONLINE.has(input.method))requirePilotLiveFeature('ONLINE_PAYMENT_CREATE',scope.tenantId,unitId);
+        await authority.beforeDispatch(record);
+      }catch{
+        await this.store.transition({...record,status:'RECONCILIATION_REQUIRED',version:2,
+          updatedAt:this.clock().toISOString()},record.version,'PAYMENT_RECONCILIATION_REQUIRED');
+        denyPayment('ORDER_PAYMENT_SERVICE_AUTHORITY_CHANGED','FORBIDDEN');
+      }
+    }
     if(!provider){
       return this.store.transition({...record,status:'PENDING',version:2,
         updatedAt:this.clock().toISOString()},record.version,'PAYMENT_AWAITING_VERIFICATION');
     }
+    let verifiedReference:string|undefined;
     try {
       const issued=input.method==='PIX'?await provider.createPix(request):
         input.method==='CHECKOUT'?await provider.createCheckout(request):
         await provider.createPaymentLink(request);
       providerVerified(record,issued);
+      verifiedReference=issued.providerPaymentId;
       if(input.method==='PIX'&&!issued.pixCode)
         denyPayment('ORDER_PAYMENT_PIX_CODE_MISSING','PROVIDER');
       if(input.method!=='PIX'&&(!issued.paymentUrl||
@@ -156,7 +189,7 @@ export class OrderPaymentService {
       // Never trust a status embedded in the create response for settlement.
       const result=issued.status==='CONFIRMED'?
         await provider.getPaymentStatus(issued.providerPaymentId):issued;
-      providerVerified(record,result);
+      providerVerified({...record,providerPaymentId:issued.providerPaymentId},result);
       const status=result.status as OrderPaymentStatus;
       if(status==='REFUNDED')denyPayment('ORDER_PAYMENT_UNEXPECTED_REFUND','PROVIDER');
       return this.store.transition({...record,providerPaymentId:issued.providerPaymentId,
@@ -170,8 +203,10 @@ export class OrderPaymentService {
       },1,statusEvent(status));
     }catch{
       // Provider call MAY have succeeded. Never retry createPix/createCheckout.
-      // A pending intent with no PSP ID requires operator/provider investigation.
+      // Preserve a verified reference for the existing GET/webhook reconciliation.
+      // Without a verified reference the existing investigation worker owns recovery.
       await this.store.transition({...record,status:'RECONCILIATION_REQUIRED',
+        ...(verifiedReference?{providerPaymentId:verifiedReference}:{}),
         version:2,updatedAt:this.clock().toISOString()},1,'PAYMENT_RECONCILIATION_REQUIRED');
       denyPayment('ORDER_PAYMENT_CREATION_UNCERTAIN','PROVIDER');
     }
