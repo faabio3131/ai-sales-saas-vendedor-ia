@@ -118,7 +118,7 @@ export class LeadService {
     return this.leads.create(definedFields({ id: randomUUID(), tenantId: tenant, customerId, conversationId, stage, ...candidate, createdAt: now, updatedAt: now }));
   }
 
-  async updateLead(context: TenantContext, id: string, input: Partial<Omit<Lead, 'id'|'tenantId'|'customerId'|'conversationId'|'createdAt'|'updatedAt'>> & {expectedUpdatedAt?:string}): Promise<Lead> {
+  async updateLead(context: TenantContext, id: string, input: Partial<Omit<Lead, 'id'|'tenantId'|'customerId'|'conversationId'|'createdAt'|'updatedAt'|'budgetMinor'>> & {expectedUpdatedAt?:string;budgetMinor?:number|null}): Promise<Lead> {
     crmInput(input,['stage','expectedUpdatedAt',...CANDIDATE_FIELDS]);
     const current = await this.getLead(context, id);
     assertCrmRevision(current,input.expectedUpdatedAt);
@@ -129,7 +129,7 @@ export class LeadService {
       interest: input.interest,
       purchaseIntent: input.purchaseIntent,
       urgency: input.urgency,
-      budgetMinor: input.budgetMinor,
+      budgetMinor: input.budgetMinor===null?undefined:input.budgetMinor,
       objection: input.objection,
       sentiment: input.sentiment,
       nextAction: input.nextAction,
@@ -174,17 +174,20 @@ export class LeadService {
     }));
   }
 
-  async updateOpportunity(context: TenantContext, id: string, input: { stage?: FunnelStage; title?: string; estimatedValueMinor?: number; nextAction?: string; nextActionAt?: string; lostReason?: string; expectedUpdatedAt?:string }): Promise<Opportunity> {
+  async updateOpportunity(context: TenantContext, id: string, input: { stage?: FunnelStage; title?: string|null; estimatedValueMinor?: number|null; nextAction?: string|null; nextActionAt?: string|null; lostReason?: string|null; expectedUpdatedAt?:string }): Promise<Opportunity> {
     crmInput(input,['stage','title','estimatedValueMinor','nextAction','nextActionAt','lostReason','expectedUpdatedAt']);
     const current = await this.getOpportunity(context, id);
     assertCrmRevision(current,input.expectedUpdatedAt);
     if (input.stage !== undefined && !validStage(input.stage)) throw new ApplicationError({ category: 'VALIDATION', code: 'OPPORTUNITY_STAGE_INVALID', message: 'Opportunity stage is invalid.' });
-    validateValue(input.estimatedValueMinor);
+    validateValue(input.estimatedValueMinor===null?undefined:input.estimatedValueMinor);
+    // Explicit null clears an optional administrative field. Omission and the
+    // historical empty-string behavior retain it; identity/currency stay fixed.
     return this.opportunities.update(definedFields({
-      ...current,stage:input.stage??current.stage,estimatedValueMinor:input.estimatedValueMinor??current.estimatedValueMinor,
-      nextActionAt:opportunityTime(input.nextActionAt)??current.nextActionAt,
-      title:opportunityText(input.title,160)??current.title,nextAction:opportunityText(input.nextAction,500)??current.nextAction,
-      lostReason:opportunityText(input.lostReason,500)??current.lostReason,updatedAt:nextCrmRevision(current)
+      ...current,stage:input.stage??current.stage,estimatedValueMinor:input.estimatedValueMinor===null?undefined:input.estimatedValueMinor??current.estimatedValueMinor,
+      nextActionAt:input.nextActionAt===null?undefined:opportunityTime(input.nextActionAt)??current.nextActionAt,
+      title:input.title===null?undefined:opportunityText(input.title,160)??current.title,
+      nextAction:input.nextAction===null?undefined:opportunityText(input.nextAction,500)??current.nextAction,
+      lostReason:input.lostReason===null?undefined:opportunityText(input.lostReason,500)??current.lostReason,updatedAt:nextCrmRevision(current)
     }),current);
   }
 }

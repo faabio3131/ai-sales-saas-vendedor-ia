@@ -1,7 +1,8 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import type {Customer,CustomerStatus} from '../customers/model';
 import {FUNNEL_STAGES,type Lead,type Opportunity,type FunnelStage} from '../leads/model';
-import {commercialError,commercialRequest,scopedList,scopedRecord} from './commercialWorkspaceApi';
+import {commercialError,commercialRequest} from './commercialWorkspaceApi';
+import {parseCrmData,customerRecord,leadRecord,opportunityRecord,LEAD_TEXT_FIELDS,LEAD_LABELS,LEAD_MAX,blankLead,blankOpportunity,leadDraft,opportunityDraft,leadFields,opportunityFields,createFields,stagePatch,type LeadDraft,type OpportunityDraft} from './crmWorkspace';
 
 const field='block w-full rounded-lg border border-slate-600 bg-slate-950 px-3 py-2.5 text-sm text-white';
 const button='min-h-11 rounded-lg border border-slate-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-50';
@@ -15,7 +16,26 @@ const empty=():Data=>({customers:[],leads:[],opportunities:[]});
 const money=(value:number)=>new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(value/100);
 function stageLabel(stage:FunnelStage){return stageLabels[stage]??'Etapa não reconhecida';}
 
-export function CommercialCrmPanel({tenantId,role}:{tenantId:string;role:string}){
+function LeadFields({draft,change,disabled}:{draft:LeadDraft;change:(d:LeadDraft)=>void;disabled:boolean}){
+ return <fieldset disabled={disabled} className="grid gap-3 sm:grid-cols-2"><legend className="text-sm text-slate-300">Informações comerciais (opcionais)</legend>
+  {LEAD_TEXT_FIELDS.map(k=><label key={k} className="text-sm text-slate-300">{LEAD_LABELS[k]}<input className={field} maxLength={LEAD_MAX[k]} value={draft[k]} onChange={e=>change({...draft,[k]:e.target.value})}/></label>)}
+  <label className="text-sm text-slate-300">Orçamento (R$)<input className={field} inputMode="decimal" maxLength={20} value={draft.budget} onChange={e=>change({...draft,budget:e.target.value})}/></label>
+ </fieldset>;
+}
+function OpportunityFields({draft,change,disabled,editing}:{draft:OpportunityDraft;change:(d:OpportunityDraft)=>void;disabled:boolean;editing:boolean}){
+ return <fieldset disabled={disabled} className="grid gap-3 sm:grid-cols-2"><legend className="text-sm text-slate-300">Informações da oportunidade (opcionais)</legend>
+  <label className="text-sm text-slate-300">Título<input className={field} maxLength={160} value={draft.title} onChange={e=>change({...draft,title:e.target.value})}/></label>
+  <label className="text-sm text-slate-300">Valor estimado (R$)<input className={field} inputMode="decimal" maxLength={20} value={draft.value} onChange={e=>change({...draft,value:e.target.value})}/></label>
+  <label className="text-sm text-slate-300">Próxima ação<input className={field} maxLength={500} value={draft.nextAction} onChange={e=>change({...draft,nextAction:e.target.value})}/></label>
+  <label className="text-sm text-slate-300">Data da próxima ação (com fuso)<input className={field} placeholder="2026-12-01T14:00-03:00" maxLength={35} value={draft.nextActionAt} onChange={e=>change({...draft,nextActionAt:e.target.value})}/></label>
+  {editing&&<label className="text-sm text-slate-300 sm:col-span-2">Motivo da perda<input className={field} maxLength={500} value={draft.lostReason} onChange={e=>change({...draft,lostReason:e.target.value})}/></label>}
+ </fieldset>;
+}
+
+export function CommercialCrmPanel(props:{tenantId:string;role:string}){
+ return <ScopedCrmPanel key={JSON.stringify([props.tenantId,props.role])} {...props}/>;
+}
+function ScopedCrmPanel({tenantId,role}:{tenantId:string;role:string}){
  const allowed=role==='OWNER'||role==='ADMIN';
  const [data,setData]=useState<Data>(empty);
  const [loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[ready,setReady]=useState(false);
@@ -23,7 +43,8 @@ export function CommercialCrmPanel({tenantId,role}:{tenantId:string;role:string}
  const [search,setSearch]=useState(''),[page,setPage]=useState(0);
  const [editId,setEditId]=useState<string|null>(null),[draft,setDraft]=useState<Draft>(blank);
  const [customerId,setCustomerId]=useState(''),[leadId,setLeadId]=useState('');
- const [title,setTitle]=useState(''),[value,setValue]=useState('');
+ const [newLead,setNewLead]=useState<LeadDraft>(blankLead),[editLead,setEditLead]=useState<LeadDraft>(blankLead);
+ const [newOpp,setNewOpp]=useState<OpportunityDraft>(blankOpportunity),[editOpp,setEditOpp]=useState<OpportunityDraft>(blankOpportunity);
  const [leadStage,setLeadStage]=useState<FunnelStage>('NOVO');
  const [selectedLead,setSelectedLead]=useState('');
  const [selectedOpportunity,setSelectedOpportunity]=useState('');
@@ -34,27 +55,34 @@ export function CommercialCrmPanel({tenantId,role}:{tenantId:string;role:string}
   const ctrl=new AbortController();
   setLoading(true);setReady(false);setData(empty());setError('');
   // Never reuse a draft or stage selection after a fresh server snapshot.
-  setEditId(null);setDraft(blank());setSelectedLead('');setSelectedOpportunity('');
+  setEditId(null);setDraft(blank());setSelectedLead('');setSelectedOpportunity('');setCustomerId('');setLeadId('');
+  setNewLead(blankLead());setEditLead(blankLead());setNewOpp(blankOpportunity());setEditOpp(blankOpportunity());
   Promise.all([
    commercialRequest(tenantId,'/api/customers',ctrl.signal),
    commercialRequest(tenantId,'/api/leads',ctrl.signal),
    commercialRequest(tenantId,'/api/leads/opportunities/list',ctrl.signal),
   ]).then(([customers,leads,opportunities])=>{
-   const next={customers:scopedList<Customer>(customers,tenantId),leads:scopedList<Lead>(leads,tenantId),opportunities:scopedList<Opportunity>(opportunities,tenantId)};
+   const next=parseCrmData(customers,leads,opportunities,tenantId);
    if(!ctrl.signal.aborted){setData(next);setReady(true);setPage(0);}
   }).catch(e=>{if(!ctrl.signal.aborted)setError(commercialError(e instanceof Error?e.message:undefined));})
   .finally(()=>{if(!ctrl.signal.aborted)setLoading(false);});
   return ()=>ctrl.abort();
  },[tenantId,allowed,reload]);
  useEffect(()=>()=>active.current?.abort(),[]);
- async function save<T extends {tenantId:string;id:string}>(path:string,method:'POST'|'PATCH',body:unknown,expectedId:string|undefined,onSuccess:(record:T)=>void){
+ async function save<T extends {tenantId:string;id:string}>(path:string,method:'POST'|'PATCH',body:unknown,expectedId:string|undefined,parse:(v:unknown,t:string,id?:string)=>T,onSuccess:(record:T)=>void){
   if(!allowed||!ready||writing.current)return;
   writing.current=true;setBusy(true);setError('');setNotice('');
   const ctrl=new AbortController();active.current=ctrl;
   try{
-   const record=scopedRecord<T>(await commercialRequest(tenantId,path,ctrl.signal,method,body),tenantId,expectedId);
+   const record=parse(await commercialRequest(tenantId,path,ctrl.signal,method,body),tenantId,expectedId);
    if(!ctrl.signal.aborted){onSuccess(record);setNotice('Operação confirmada pelo servidor. Atualizando os registros.');setReload(n=>n+1);}
-  }catch(e){if(!ctrl.signal.aborted)setError(commercialError(e instanceof Error?e.message:undefined));}
+  }catch(e){if(!ctrl.signal.aborted){const code=e instanceof Error?e.message:undefined;setError(commercialError(code));
+   // No retry of uncertain writes or use of an outdated revision. Reload is
+   // explicit; auth/scope failures remove records from the DOM immediately.
+   if(!code||['CRM_AUTH_DENIED','CRM_SCOPE_INVALID','CRM_RESPONSE_INVALID','CRM_CONCURRENT_STATE_CHANGED','CRM_REQUEST_FAILED'].includes(code)||code==='Failed to fetch'){
+    setReady(false);setData(empty());setEditId(null);setDraft(blank());setSelectedLead('');setSelectedOpportunity('');
+   }
+  }}
   finally{if(active.current===ctrl){active.current=null;writing.current=false;if(!ctrl.signal.aborted)setBusy(false);}}
  }
  const locked=busy||loading||!ready;
@@ -68,27 +96,27 @@ export function CommercialCrmPanel({tenantId,role}:{tenantId:string;role:string}
  function saveCustomer(e:FormEvent){e.preventDefault();
   const body={name:draft.name.trim(),phone:draft.phone.trim()||null,email:draft.email.trim()||null,status:draft.status};
   if(!body.name||locked)return;
-  if(editId){const current=data.customers.find(c=>c.id===editId);if(!current)return;const patch=boundCustomer?{name:body.name,email:body.email,status:body.status}:body;void save<Customer>('/api/customers/'+encodeURIComponent(editId),'PATCH',{...patch,expectedUpdatedAt:current.updatedAt},editId,cancelEdit);}
-  else void save<Customer>('/api/customers','POST',{name:body.name,...(body.phone?{phone:body.phone}:{}),...(body.email?{email:body.email}:{}),status:body.status},undefined,cancelEdit);
+  if(editId){const current=data.customers.find(c=>c.id===editId);if(!current)return;const patch=boundCustomer?{name:body.name,email:body.email,status:body.status}:body;void save<Customer>('/api/customers/'+encodeURIComponent(editId),'PATCH',{...patch,expectedUpdatedAt:current.updatedAt},editId,customerRecord,cancelEdit);}
+  else void save<Customer>('/api/customers','POST',{name:body.name,...(body.phone?{phone:body.phone}:{}),...(body.email?{email:body.email}:{}),status:body.status},undefined,customerRecord,cancelEdit);
  }
- function createLead(e:FormEvent){e.preventDefault();if(!activeCustomers.some(c=>c.id===customerId))return;
-  void save<Lead>('/api/leads','POST',{customerId,stage:'NOVO'},undefined,()=>setCustomerId(''));
+ function formError(e:unknown){setNotice('');setError(commercialError(e instanceof Error?e.message:undefined));}
+ function createLead(e:FormEvent){e.preventDefault();if(locked||!activeCustomers.some(c=>c.id===customerId))return;
+  try{const candidate=createFields(leadFields(newLead));void save<Lead>('/api/leads','POST',{customerId,stage:'NOVO',candidate},undefined,leadRecord,()=>setCustomerId(''));}catch(e){formError(e);}
  }
  function createOpportunity(e:FormEvent){e.preventDefault();
-  if(!data.leads.some(l=>l.id===leadId))return;
-  // Existing contract accepts integer BRL cents. Reject precision and overflow.
-  const v=value.trim().replace(',','.');
-  if(v&&!/^\d+(\.\d{1,2})?$/.test(v)){setError('Informe um valor em reais com até duas casas decimais.');return;}
-  const parts=v.split('.');
-  const minor=v?Number(parts[0])*100+Number((parts[1]??'').padEnd(2,'0')):undefined;
-  if(minor!==undefined&&!Number.isSafeInteger(minor)){setError('Valor fora do intervalo permitido.');return;}
-  void save<Opportunity>('/api/leads/opportunities','POST',{leadId,...(title.trim()?{title:title.trim()}:{}),...(minor===undefined?{}:{estimatedValueMinor:minor})},undefined,()=>{setLeadId('');setTitle('');setValue('');});
+  if(locked||!data.leads.some(l=>l.id===leadId))return;
+  try{const fields=createFields(opportunityFields(newOpp));delete fields.lostReason;
+   void save<Opportunity>('/api/leads/opportunities','POST',{leadId,...fields},undefined,opportunityRecord,()=>setLeadId(''));}catch(e){formError(e);}
  }
- function updateLead(e:FormEvent){e.preventDefault();const row=data.leads.find(l=>l.id===selectedLead);if(!row)return;
-  void save<Lead>('/api/leads/'+encodeURIComponent(row.id),'PATCH',{stage:leadStage,expectedUpdatedAt:row.updatedAt},row.id,()=>setSelectedLead(''));
+ function updateLead(e:FormEvent){e.preventDefault();const row=data.leads.find(l=>l.id===selectedLead);if(!row||locked)return;
+  try{const patch=stagePatch(leadStage,row,leadFields(editLead,row));
+   if(Object.keys(patch).length===1){setNotice('Nenhuma alteração para salvar.');return;}
+   void save<Lead>('/api/leads/'+encodeURIComponent(row.id),'PATCH',patch,row.id,leadRecord,()=>setSelectedLead(''));}catch(e){formError(e);}
  }
- function updateOpportunity(e:FormEvent){e.preventDefault();const row=data.opportunities.find(o=>o.id===selectedOpportunity);if(!row)return;
-  void save<Opportunity>('/api/leads/opportunities/'+encodeURIComponent(row.id),'PATCH',{stage:opportunityStage,expectedUpdatedAt:row.updatedAt},row.id,()=>setSelectedOpportunity(''));
+ function updateOpportunity(e:FormEvent){e.preventDefault();const row=data.opportunities.find(o=>o.id===selectedOpportunity);if(!row||locked)return;
+  try{const patch=stagePatch(opportunityStage,row,opportunityFields(editOpp,row));
+   if(Object.keys(patch).length===1){setNotice('Nenhuma alteração para salvar.');return;}
+   void save<Opportunity>('/api/leads/opportunities/'+encodeURIComponent(row.id),'PATCH',patch,row.id,opportunityRecord,()=>setSelectedOpportunity(''));}catch(e){formError(e);}
  }
  if(!allowed)return null;
  return <section className="space-y-5" aria-label="Clientes e CRM">
@@ -114,13 +142,13 @@ export function CommercialCrmPanel({tenantId,role}:{tenantId:string;role:string}
    {pageCount>1&&<div className="flex items-center gap-3"><button className={button} disabled={page===0} onClick={()=>setPage(p=>p-1)}>Anterior</button><span className="text-sm text-slate-300">{page+1} de {pageCount}</span><button className={button} disabled={page+1>=pageCount} onClick={()=>setPage(p=>p+1)}>Próxima</button></div>}
   </section>
   <section className={panel}><h3 className="text-lg font-semibold text-white">Leads ({data.leads.length})</h3>
-   <form onSubmit={createLead} className="space-y-2"><label className="text-sm text-slate-300">Cliente ativo<select className={field} value={customerId} onChange={e=>setCustomerId(e.target.value)} required><option value="">Selecione</option>{activeCustomers.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label><button className={primary} disabled={locked||!customerId}>Criar lead</button></form>
-   {data.leads.length===0?<p className="text-sm text-slate-300">Nenhum lead registrado.</p>:<form onSubmit={updateLead} className="space-y-2"><label className="text-sm text-slate-300">Lead<select className={field} value={selectedLead} onChange={e=>{setSelectedLead(e.target.value);setLeadStage(data.leads.find(l=>l.id===e.target.value)?.stage??'NOVO');}} required><option value="">Selecione</option>{data.leads.map(l=><option key={l.id} value={l.id}>{customerName(l.customerId)} · {stageLabel(l.stage)}{l.interest?' · '+l.interest:''}</option>)}</select></label><label className="text-sm text-slate-300">Etapa<select className={field} value={leadStage} onChange={e=>setLeadStage(e.target.value as FunnelStage)}>{FUNNEL_STAGES.map(s=><option key={s} value={s}>{stageLabel(s)}</option>)}</select></label><button className={button} disabled={locked||!selectedLead}>Salvar etapa do lead</button></form>}
+   <form onSubmit={createLead} className="space-y-2" aria-label="Novo lead"><label className="text-sm text-slate-300">Cliente ativo<select className={field} value={customerId} onChange={e=>setCustomerId(e.target.value)} required><option value="">Selecione</option>{activeCustomers.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label><LeadFields draft={newLead} change={setNewLead} disabled={locked}/><button className={primary} disabled={locked||!customerId}>Criar lead</button></form>
+   {data.leads.length===0?<p className="text-sm text-slate-300">Nenhum lead registrado.</p>:<form onSubmit={updateLead} className="space-y-2" aria-label="Editar lead"><label className="text-sm text-slate-300">Lead<select className={field} value={selectedLead} onChange={e=>{setSelectedLead(e.target.value);const row=data.leads.find(l=>l.id===e.target.value);setLeadStage(row?.stage??'NOVO');setEditLead(row?leadDraft(row):blankLead());}} required><option value="">Selecione</option>{data.leads.map(l=><option key={l.id} value={l.id}>{customerName(l.customerId)} · {stageLabel(l.stage)}{l.interest?' · '+l.interest:''}</option>)}</select></label><label className="text-sm text-slate-300">Etapa<select className={field} value={leadStage} onChange={e=>setLeadStage(e.target.value as FunnelStage)}>{FUNNEL_STAGES.map(s=><option key={s} value={s}>{stageLabel(s)}</option>)}</select></label>{selectedLead&&<><LeadFields draft={editLead} change={setEditLead} disabled={locked}/><p className="text-sm text-slate-300">Confiança da classificação: {data.leads.find(l=>l.id===selectedLead)?.confidence===undefined?'Não informada':Math.round(data.leads.find(l=>l.id===selectedLead)!.confidence!*100)+'%'}. Somente leitura.</p></>}<button className={button} disabled={locked||!selectedLead}>Salvar alterações do lead</button></form>}
   </section>
   <section className={panel}><h3 className="text-lg font-semibold text-white">Oportunidades ({data.opportunities.length})</h3>
-   <form onSubmit={createOpportunity} className="space-y-3"><label className="text-sm text-slate-300">Lead de origem<select className={field} value={leadId} onChange={e=>setLeadId(e.target.value)} required><option value="">Selecione</option>{data.leads.map(l=><option key={l.id} value={l.id}>{customerName(l.customerId)} · {stageLabel(l.stage)}</option>)}</select></label><label className="text-sm text-slate-300">Título<input className={field} value={title} maxLength={160} onChange={e=>setTitle(e.target.value)}/></label><label className="text-sm text-slate-300">Valor estimado (R$; opcional)<input className={field} inputMode="decimal" value={value} onChange={e=>setValue(e.target.value)}/></label><button className={primary} disabled={locked||!leadId}>Criar oportunidade</button></form>
-   {data.opportunities.length===0?<p className="text-sm text-slate-300">Nenhuma oportunidade registrada.</p>:<><div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">{FUNNEL_STAGES.map(stage=><div key={stage} className="rounded-lg border border-slate-700 p-3"><p className="font-semibold text-white">{stageLabel(stage)}</p>{data.opportunities.filter(o=>o.stage===stage).map(o=><button key={o.id} type="button" className={button+' mt-2 block w-full text-left'} disabled={locked} onClick={()=>{setSelectedOpportunity(o.id);setOpportunityStage(o.stage);}}><span className="block">{o.title??customerName(o.customerId)}</span><span className="block text-xs text-slate-300">{o.estimatedValueMinor===undefined?'Valor não informado':money(o.estimatedValueMinor)}</span></button>)}</div>)}</div>
-   {selectedOpportunity&&data.opportunities.some(o=>o.id===selectedOpportunity)&&<form onSubmit={updateOpportunity} className="space-y-2"><p className="text-sm text-slate-300">Oportunidade selecionada: {data.opportunities.find(o=>o.id===selectedOpportunity)?.title??customerName(data.opportunities.find(o=>o.id===selectedOpportunity)!.customerId)}</p><label className="text-sm text-slate-300">Nova etapa<select className={field} value={opportunityStage} onChange={e=>setOpportunityStage(e.target.value as FunnelStage)}>{FUNNEL_STAGES.map(s=><option key={s} value={s}>{stageLabel(s)}</option>)}</select></label><button className={button} disabled={locked}>Salvar etapa da oportunidade</button></form>}</>}
+   <form onSubmit={createOpportunity} className="space-y-3" aria-label="Nova oportunidade"><label className="text-sm text-slate-300">Lead de origem<select className={field} value={leadId} onChange={e=>setLeadId(e.target.value)} required><option value="">Selecione</option>{data.leads.map(l=><option key={l.id} value={l.id}>{customerName(l.customerId)} · {stageLabel(l.stage)}</option>)}</select></label><OpportunityFields draft={newOpp} change={setNewOpp} disabled={locked} editing={false}/><button className={primary} disabled={locked||!leadId}>Criar oportunidade</button></form>
+   {data.opportunities.length===0?<p className="text-sm text-slate-300">Nenhuma oportunidade registrada.</p>:<><div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">{FUNNEL_STAGES.map(stage=><div key={stage} className="rounded-lg border border-slate-700 p-3"><p className="font-semibold text-white">{stageLabel(stage)}</p>{data.opportunities.filter(o=>o.stage===stage).map(o=><button key={o.id} type="button" className={button+' mt-2 block w-full text-left'} disabled={locked} onClick={()=>{setSelectedOpportunity(o.id);setOpportunityStage(o.stage);setEditOpp(opportunityDraft(o));}}><span className="block">{o.title??customerName(o.customerId)}</span><span className="block text-xs text-slate-300">{o.estimatedValueMinor===undefined?'Valor não informado':money(o.estimatedValueMinor)}</span></button>)}</div>)}</div>
+   {selectedOpportunity&&data.opportunities.some(o=>o.id===selectedOpportunity)&&<form onSubmit={updateOpportunity} className="space-y-2" aria-label="Editar oportunidade"><p className="text-sm text-slate-300">Oportunidade selecionada: {data.opportunities.find(o=>o.id===selectedOpportunity)?.title??customerName(data.opportunities.find(o=>o.id===selectedOpportunity)!.customerId)}</p><label className="text-sm text-slate-300">Nova etapa<select className={field} value={opportunityStage} onChange={e=>setOpportunityStage(e.target.value as FunnelStage)}>{FUNNEL_STAGES.map(s=><option key={s} value={s}>{stageLabel(s)}</option>)}</select></label><OpportunityFields draft={editOpp} change={setEditOpp} disabled={locked} editing={true}/><button className={button} disabled={locked}>Salvar alterações da oportunidade</button></form>}</>}
   </section></>}
  </section>;
 }

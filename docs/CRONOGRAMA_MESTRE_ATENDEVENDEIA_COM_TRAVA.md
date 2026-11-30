@@ -380,3 +380,7 @@ FH-02 CI #776 SUCCESS 47/47. Candidata FH-03: reconstrução horizontal paralela
 ### FH-04 — escala, paridade e rollback
 
 FH-03 CI #777 tentativa 2 SUCCESS 47/47; #41 segue aberta. Candidata FH-04 implementa leitura paginada/orçamento, diferenças T05, rollback de leitura horizontal independente de T05/T12 e testes de escala interna/HTTP/browser. Runbook FH04_HORIZONTAL_FINANCE_RUNBOOK.md. Não marcar fechamento técnico antes da CI verde do SHA exato; materialização para volumes superiores ao envelope documentado e atribuição histórica comprovada não estão certificadas. Sem troca de autoridade ou alteração de produção. Certificação Claude Code ao final.
+
+### FH-04 — aprovação técnica / retomada CRM
+
+CI #778 SHA 48d1ea8c SUCCESS 47/47; FH-01 a FH-04 aprovadas nos gates internos, preservando limites de capacidade, T05/T12 e #41. Retomada das lacunas CRM no mesmo T13.7: campos, vínculo e jornada autenticada; política de papéis não ampliada por inferência. Sem certificação final/merge/deploy.

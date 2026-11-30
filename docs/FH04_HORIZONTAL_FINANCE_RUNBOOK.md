@@ -35,3 +35,7 @@ Base FH-03: SHA 0ef95987716d533da9779f03078e5a73aa740195, CI #777 tentativa 2 SU
 - Teste de paridade com diferenças assinadas, divergência de escopo/janela, reconstrução de recebimento e estorno; testes cumulativos das seis verticais e dois modos, concorrência e recuperação PSP GET.
 - HTTP autenticado: rollback de report/ask, continuidade de T05/T12, restauração; browser: indisponibilidade e recuperação sem valor horizontal obsoleto. CI integral do SHA candidato, inclusive SDK isolado, permanece obrigatória.
 - Somente registrar resultado após executar e verificar evidências. Não declarar escala de produção nem atribuição histórica sem prova. Caso haja regressão, corrigir causa e manter gate. FH-04 não implica certificação final da V1.0.
+
+## Evidência do gate FH-04
+
+CI #778 (46433623581), SHA 48d1ea8ccd7ee0d43a97641f276314607fe06f22, SUCCESS 47/47, 988 testes principais, 6/6 financeiro emulador, 23/23 T12, 17/17 Evolution, 24/24 SDK, browser PASS. 102 avisos de lock timeout, zero invalid/closed; #41 permanece aberta. Gate interno aprovado neste envelope, sem extrapolar capacidade de produção, sem alteração de autoridade. Evidência vinculada ao SHA exato.
