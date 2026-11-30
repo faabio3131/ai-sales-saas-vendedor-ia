@@ -47,6 +47,8 @@ import {FirestoreProviderIdentityLookup} from '../src/payments/providerIdentity'
 import {readTenantFinanceReconciliation} from '../src/finance/reconciliationInventory';
 import {HorizontalFinanceService} from '../src/finance/horizontalService';
 import {createHorizontalFinanceRouter} from '../src/finance/horizontalRoutes';
+import {createCustomersRouter} from '../src/customers/routes';
+import {createLeadsRouter} from '../src/leads/routes';
 import {PaymentService} from '../src/payments/service';
 import {FirestorePaymentMethodsRepository,PaymentMethodsService} from '../src/payments/methods';
 import type {PaymentProviderInterface} from '../src/payments/contracts';
@@ -372,5 +374,61 @@ describe.skipIf(!enabled)('FH-01 horizontal financial source binding',()=>{
   expect(creates).toBe(1);
   const after=await readTenantFinanceReconciliation(h.ctx);
   expect(after.issues.some(i=>i.code==='PAYMENT_RESERVATION_UNRESOLVED')).toBe(false);
+ },60000);
+});
+
+describe.skipIf(!enabled)('T13.7 CRM real authenticated HTTP and Firestore journey',()=>{
+ it('creates and edits customer, lead and opportunity with sessions, rejects foreign references and stale revisions',async()=>{
+  const a=await setup(),b=await setup(),owner='crm_owner_'+randomUUID(),admin='crm_admin_'+randomUUID(),staff='crm_staff_'+randomUUID();
+  const ownerDoc=a.db.collection('users').doc('crm_member_'+randomUUID());
+  await ownerDoc.create({authUserId:owner,tenantId:a.t,status:'ACTIVE',role:'OWNER'});
+  await a.db.collection('users').doc('crm_member_'+randomUUID()).create({authUserId:admin,tenantId:a.t,status:'ACTIVE',role:'ADMIN'});
+  await a.db.collection('users').doc('crm_member_'+randomUUID()).create({authUserId:staff,tenantId:b.t,status:'ACTIVE',role:'STAFF'});
+  const sessions=new SessionService(randomUUID()+randomUUID()),auth=createAuthenticationMiddleware(sessions),tenant=createTenantAuthorizationMiddleware(new FirestoreTenantMembershipRepository());
+  const app=express();app.use(express.json());
+  app.use('/api/customers',auth,tenant,createCustomersRouter());
+  app.use('/api/leads',auth,tenant,createLeadsRouter());app.use(errorHandler);
+  const server=app.listen(0,'127.0.0.1');await once(server,'listening');
+  try{
+   const origin='http://127.0.0.1:'+(server.address() as AddressInfo).port;
+   async function req(path:string,method='GET',data?:unknown,principal=owner,t=a.t){
+    const response=await fetch(origin+'/api'+path,{method,headers:{'x-tenant-id':t,...(principal?{cookie:SESSION_COOKIE_NAME+'='+sessions.create({authUserId:principal})}:{}),...(data===undefined?{}:{'content-type':'application/json'})},...(data===undefined?{}:{body:JSON.stringify(data)})});
+    return {status:response.status,body:await response.json() as {ok:boolean;data:any;error?:{code:string}}};
+   }
+   expect((await req('/customers','GET',undefined,'')).status).toBe(401);
+   expect((await req('/customers','GET',undefined,staff,a.t)).status).toBe(403);
+   expect((await req('/customers','GET',undefined,staff,b.t)).body.data).toEqual([expect.objectContaining({tenantId:b.t})]);
+   const created=await req('/customers','POST',{name:'Cliente CRM',phone:'5511990000000',email:'crm@example.test'});
+   expect(created.status).toBe(201);const c=created.body.data;
+   expect(c).toMatchObject({tenantId:a.t,name:'Cliente CRM',status:'ACTIVE'});
+   expect((await req('/customers/'+c.id,'GET',undefined,staff,b.t)).status).toBe(404);
+   expect((await req('/customers/'+c.id,'PATCH',{name:'Invasão'},staff,b.t)).status).toBe(404);
+   const changed=await req('/customers/'+c.id,'PATCH',{name:'Cliente revisado',email:null,expectedUpdatedAt:c.updatedAt},admin);
+   expect(changed.status).toBe(200);expect(changed.body.data.name).toBe('Cliente revisado');expect(changed.body.data.email).toBeUndefined();
+   expect((await req('/customers/'+c.id,'PATCH',{name:'Antigo',expectedUpdatedAt:c.updatedAt})).status).toBe(409);
+   expect((await req('/leads','POST',{customerId:'customer-'+b.t})).status).toBe(404);
+   const lead=await req('/leads','POST',{customerId:c.id,candidate:{interest:'Plano',budgetMinor:12345,nextAction:'Demonstração'}});
+   expect(lead.status).toBe(201);const l=lead.body.data;
+   expect(l).toMatchObject({tenantId:a.t,customerId:c.id,budgetMinor:12345,stage:'NOVO'});
+   const duplicate=await req('/leads','POST',{customerId:c.id});
+   expect(duplicate.body.data.id).toBe(l.id);
+   const edited=await req('/leads/'+l.id,'PATCH',{stage:'QUALIFICADO',budgetMinor:null,expectedUpdatedAt:l.updatedAt},admin);
+   expect(edited.status).toBe(200);expect(edited.body.data).toMatchObject({stage:'QUALIFICADO',interest:'Plano'});expect(edited.body.data.budgetMinor).toBeUndefined();
+   expect((await req('/leads/'+l.id,'PATCH',{stage:'PERDIDO',expectedUpdatedAt:l.updatedAt})).status).toBe(409);
+   const opp=await req('/leads/opportunities','POST',{leadId:l.id,title:'Proposta CRM',estimatedValueMinor:12345,nextAction:'Enviar',nextActionAt:'2026-12-01T14:00-03:00'});
+   expect(opp.status).toBe(201);const o=opp.body.data;
+   expect(o).toMatchObject({tenantId:a.t,customerId:c.id,leadId:l.id,stage:'QUALIFICADO',currency:'BRL',nextActionAt:'2026-12-01T17:00:00.000Z'});
+   const moved=await req('/leads/opportunities/'+o.id,'PATCH',{stage:'PERDIDO',lostReason:'Sem orçamento',estimatedValueMinor:null,expectedUpdatedAt:o.updatedAt},admin);
+   expect(moved.status).toBe(200);expect(moved.body.data).toMatchObject({stage:'PERDIDO',lostReason:'Sem orçamento',title:'Proposta CRM',nextAction:'Enviar'});expect(moved.body.data.estimatedValueMinor).toBeUndefined();
+   expect((await req('/leads/opportunities/'+o.id,'PATCH',{stage:'FECHADO',expectedUpdatedAt:o.updatedAt})).status).toBe(409);
+   expect((await req('/leads/opportunities/'+o.id,'GET',undefined,staff,b.t)).status).toBe(404);
+   expect((await req('/leads/opportunities','POST',{leadId:l.id},staff,b.t)).status).toBe(404);
+   expect((await req('/leads/opportunities/list','GET',undefined,staff,b.t)).body.data).toEqual([]);
+   expect((await req('/leads/opportunities/list')).body.data).toEqual([moved.body.data]);
+   await ownerDoc.update({status:'INACTIVE'});
+   expect((await req('/customers')).status).toBe(403);
+   expect((await req('/leads/'+l.id,'PATCH',{stage:'FECHADO'})).status).toBe(403);
+   expect((await a.db.collection('opportunities').doc(o.id).get()).data()).toEqual(moved.body.data);
+  }finally{await new Promise<void>((resolve,reject)=>server.close(e=>e?reject(e):resolve()));}
  },60000);
 });

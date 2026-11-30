@@ -79,7 +79,7 @@ function ScopedCrmPanel({tenantId,role}:{tenantId:string;role:string}){
   }catch(e){if(!ctrl.signal.aborted){const code=e instanceof Error?e.message:undefined;setError(commercialError(code));
    // No retry of uncertain writes or use of an outdated revision. Reload is
    // explicit; auth/scope failures remove records from the DOM immediately.
-   if(!code||['CRM_AUTH_DENIED','CRM_SCOPE_INVALID','CRM_RESPONSE_INVALID','CRM_CONCURRENT_STATE_CHANGED','CRM_REQUEST_FAILED'].includes(code)||code==='Failed to fetch'){
+   if(!['CRM_CHANNEL_IDENTITY_IMMUTABLE','CRM_INPUT_INVALID','LEAD_AI_OUTPUT_INVALID','OPPORTUNITY_VALUE_INVALID','OPPORTUNITY_NEXT_ACTION_AT_INVALID','CUSTOMER_IDENTITY_ALREADY_EXISTS','CUSTOMER_NAME_INVALID','CUSTOMER_PHONE_INVALID','CUSTOMER_EMAIL_INVALID'].includes(code??'')){
     setReady(false);setData(empty());setEditId(null);setDraft(blank());setSelectedLead('');setSelectedOpportunity('');
    }
   }}

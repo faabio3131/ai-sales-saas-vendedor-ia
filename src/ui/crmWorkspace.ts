@@ -51,7 +51,7 @@ export function parseCrmData(customers:unknown,leads:unknown,opportunities:unkno
 export function brlMinor(raw:string):number|undefined{
  const v=raw.trim().replace(',','.');
  if(!v)return undefined;
- if(!/^\d+(\.\d{1,2})?$/.test(v))throw Error('CRM_AMOUNT_INVALID');
+ if(v.length>20||!/^\d+(\.\d{1,2})?$/.test(v))throw Error('CRM_AMOUNT_INVALID');
  const [whole,decimal='']=v.split('.');
  // BigInt avoids floating point rounding at the safe-integer boundary.
  const amount=BigInt(whole)*100n+BigInt(decimal.padEnd(2,'0'));
