@@ -1,10 +1,10 @@
-# Proposta de ADR — Financeiro horizontal T13.7 (PENDENTE DE APROVAÇÃO)
+# ADR — Financeiro horizontal T13.7 (APROVADA PELO DIRETOR EM 30/11/2026)
 
 ## Problema e limites da autoridade vigente
 
 ADR-006 certifica o ledger T03/T04 de pedidos e recebimentos de alimentação. T12 certifica coortes de estado atual para comércio e serviços. Quote e Payment históricos contêm tenantId, mas não unitId canônico; o motor de vendas geral não tem atribuição financeira por unidade verificável. Não é correto converter cotações, preços de serviços ou comprovantes manuais em recebimentos PSP, nem atribuir toda movimentação a main. A tela por segmento já implementada não resolve esse problema de origem.
 
-## Decisão proposta (não implementada neste commit)
+## Decisão aprovada — construção interna
 
 Preservar as fontes T05 e T12, estendendo a autoridade determinística de recebimentos aos motores já existentes. Para novas operações de cotação/venda/pagamento, capturar tenant e unidade autorizados na criação do compromisso comercial, persistir vínculo imutável nos documentos e eventos posteriores, e rejeitar discrepâncias. A unidade vem de contexto autenticado, perfil vigente e capacidades/assinatura aplicáveis, nunca de um valor não verificado enviado pelo cliente. Não conceder poderes financeiros novos a outros papéis.
 
@@ -23,8 +23,12 @@ Um ledger horizontal derivado de eventos transacionais canônicos deve identific
 
 Contratos, esquema e ADR aprovado; fixtures de seis verticais e dois modos; autorização e isolamento; duplicidade, falhas parciais, corrida de estados, estorno posterior, reprocessamento e corte temporal; ledger reconstruído e comparado com fonte; históricos sem unidade bloqueados; testes de UI/API/emulador cumulativos. Homologação PSP real e liberação comercial são gates separados.
 
-Status: PROPOSTA. A aprovação do Diretor é necessária antes de alterar as definições financeiras e contratos canônicos, conforme docs/00_AUTHORITY_AND_EXECUTION_RULES.md. A CI verde do relatório de coortes não constitui aprovação deste ADR.
+Status: APROVADA pelo Diretor em 30/11/2026 (manifestação expressa: “APROVADO”). A aprovação autoriza a construção interna dos contratos definidos nesta ADR, não merge, deploy, ativação comercial, IAM, cobrança real ou troca imediata da autoridade T05. Base técnica: c0f83538b12a35b23896297d061af0c10c6c057f, CI #773 / 46422115383 SUCCESS 47/47. Certificação total pelo Claude Code ao final da V1.0.
 
 ## Preparação interna sem alteração de autoridade — candidata T13.7
 
-A implementação de integridade T05/T12 e a função privada readSectorEvidence preparam provas versionadas, não o ledger horizontal oficial. A reconstrução verifica escopo, continuidade e igualdade com a versão corrente, vínculo PSP, observações de quitação/estorno e registro manual; bloqueia duplicidade entre evidências observadas na unidade e T04. Sem atribuição histórica a main, soma horizontal, nova API ou escrita. Limites de leitura exigem estratégia posterior de projeção para grandes volumes. A aprovação desta proposta continua necessária para contratos financeiros novos, atribuição por unidade, reconciliação entre unidades/domínios, publicação de métricas e eventual substituição do ledger após paridade. A construção interna pode continuar nos contratos vigentes, sem homologação externa.
+A implementação de integridade T05/T12 e a função privada readSectorEvidence preparam provas versionadas, não o ledger horizontal oficial. A reconstrução verifica escopo, continuidade e igualdade com a versão corrente, vínculo PSP, observações de quitação/estorno e registro manual; bloqueia duplicidade entre evidências observadas na unidade e T04. Sem atribuição histórica a main, soma horizontal, nova API ou escrita. Limites de leitura exigem estratégia posterior de projeção para grandes volumes. Esta preparação precedeu a aprovação. Os novos contratos, atribuição por unidade, reconciliação entre unidades/domínios e publicação de métricas estão autorizados para engenharia interna; eventual substituição do ledger depende de paridade e gates técnicos. A construção interna pode continuar nos contratos vigentes, sem homologação externa.
+
+## Ordem de implementação autorizada
+
+FH-01: vínculo imutável de cotação, itens, pagamento e fatos com unidade, perfil e capability; transações e entitlement QUOTE/PAYMENTS, sem atribuir registros antigos. FH-02: reserva financeira unitária, observação PSP, identidade e conciliação global entre domínios/unidades; migração segregada e reprocessamento. FH-03: ledger histórico reconstruível e paridade T05, cobertura por domínio, API, painel e consultas cognitivas determinísticas. FH-04: testes cumulativos de seis verticais, dois modos, concorrência, estornos, idempotência, RBAC, rollback e documentação. Os códigos FH são subetapas de T13.2/T13.7, não novos blocos de produto. Nenhuma certificação antecipada.

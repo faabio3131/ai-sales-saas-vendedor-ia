@@ -364,3 +364,7 @@ A autorização de deploy anteriormente registrada não substitui a certificaç�
 
 ### 27/11/2026 — T13.7: Gemini real confirmado na Contabo (R4)
 - R3 0da9c93dcf0c258839855182d8899c3a57b30433: CI 46088182074 SUCCESS 44/44. Teste real manual do diretor (print): Secret Manager HTTP200 após concessão IAM temporária no segredo exclusivo; catálogo e Interactions v1 HTTP200. gemini-3.8-flash: 32 tokens incomplete (1355ms; 26 thought/2 output), 512 completed (2895ms; 119 thought/9 output), marcador exato GEMINI_REAL_SMOKE_PASS. R4 corrige orçamento somente do smoke e acrescenta regressão transport/adapter/router. Nova CI/revisão obrigatórias. Ainda não houve montagem da credencial no runtime certificado nem teste de atendimento real. LOW-02, QR e demais gates operacionais permanecem pendentes. T13.7 aberta, T14 bloqueada.
+
+### Decisão de continuidade — Financeiro horizontal (30/11/2026)
+
+Diretor aprovou a ADR `PROPOSTA_ADR_T13_7_FINANCEIRO_HORIZONTAL.md` (nome histórico preservado), após CI #773 SUCCESS 47/47. T13.2/T13.7 seguem em construção interna com subetapas FH-01 a FH-04, sem homologação externa intermediária. Não marcar T13.2 como encerrada até paridade, reconciliação, API/painel e testes do SHA. CRM restante preservado; certificação única final Claude Code conforme decisão de 29/11/2026.

@@ -148,3 +148,7 @@ Frontend não executa chamadas sensíveis a provedores. Backend valida sessão, 
 
 ## Mudança de contrato
 Executor não altera assinatura canônica apenas para facilitar implementação. Mudanças com impacto em arquitetura, produto, segurança, custo ou escopo exigem revisão e aprovação.
+
+## Extensão Financeiro Horizontal — ADR aprovada em 30/11/2026
+
+Novos compromissos comerciais devem persistir tenantId, unitId explícito validado por membership, perfil vigente, capability e entitlement, com vínculo imutável e versão monotônica. Novas cotações e respectivos itens são atômicos; pagamentos herdam o vínculo da cotação aceita, nunca do corpo isoladamente. Legados sem unidade comprovada permanecem não atribuídos. Recebimentos PSP, registros manuais, estornos e valores comerciais têm semânticas distintas. A projeção horizontal não substitui T05 até paridade e verificação. Operação integrada não implica dados externos verificados. Regras de acesso e gates de release existentes preservados.
