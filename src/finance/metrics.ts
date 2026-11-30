@@ -46,8 +46,11 @@ export function computeCommercialSnapshot(input:{
     !Number.isSafeInteger(order.subtotalMinor)||order.subtotalMinor<0||
     !Number.isSafeInteger(order.deliveryFeeMinor)||order.deliveryFeeMinor<0||
     !Number.isSafeInteger(order.discountMinor)||order.discountMinor<0||
+    !Number.isSafeInteger(order.subtotalMinor+order.deliveryFeeMinor)||
     order.subtotalMinor+order.deliveryFeeMinor-order.discountMinor!==order.totalMinor)
     corrupt('FINANCE_ORDER_TOTAL_MISMATCH');
+  if(!validInstant(order.createdAt)||!validInstant(order.updatedAt)||order.updatedAt<order.createdAt||!['DRAFT','CONFIRMED','CANCELLED'].includes(order.status))
+    corrupt('FINANCE_ORDER_TIME_OR_STATE_INVALID');
   if(order.status==='CONFIRMED'&&!order.customerConfirmation)
     corrupt('FINANCE_ORDER_CONFIRMATION_MISSING');
   if(order.customerConfirmation&&(
@@ -65,7 +68,7 @@ export function computeCommercialSnapshot(input:{
    a.paymentId.localeCompare(b.paymentId)||a.paymentVersion-b.paymentVersion);
  for(const e of events){
   if(e.tenantId!==tenantId||e.unitId!==unitId||!e.id||createdIds.has(e.id)||
-    !validInstant(e.occurredAt)||!Number.isSafeInteger(e.paymentVersion)||
+    !e.paymentId||!validInstant(e.occurredAt)||!Number.isSafeInteger(e.paymentVersion)||
     e.paymentVersion<1||e.amountMinor<=0||!Number.isSafeInteger(e.amountMinor)||
     expected[e.kind]!==e.status)
     corrupt('FINANCE_EVENT_INTEGRITY_FAILED');
@@ -91,6 +94,8 @@ export function computeCommercialSnapshot(input:{
   if(sorted[0]?.paymentVersion!==1||sorted[0].kind!=='PAYMENT_INTENT_RESERVED'||
     sorted.some((e,i)=>e.paymentVersion!==i+1))
     corrupt('FINANCE_PAYMENT_VERSION_GAP');
+  if(sorted.some(e=>e.provider!==sorted[0].provider||e.method!==sorted[0].method))
+    corrupt('FINANCE_PAYMENT_IDENTITY_CHANGED');
   if(sorted.some((e,i)=>i>0&&e.occurredAt<sorted[i-1].occurredAt))
     corrupt('FINANCE_EVENT_TIME_REGRESSION');
  }
@@ -110,7 +115,7 @@ export function computeCommercialSnapshot(input:{
   if(e.kind===receipt){
     const offline=e.provider==='OFFLINE'&&
       ['CASH_ON_DELIVERY','CARD_ON_DELIVERY'].includes(e.method);
-    const evidenceOK=offline?e.verificationSource==='OPERATOR_COD':
+    const evidenceOK=offline?e.verificationSource==='OPERATOR_COD'&&Boolean(e.verifiedBy?.trim())&&Boolean(e.receiptRef?.trim()):
       e.provider!=='OFFLINE'&&e.verificationSource==='PSP_GET';
     if(state.confirmed||!evidenceOK)
       corrupt('FINANCE_UNVERIFIED_OR_DUPLICATE_RECEIPT');
@@ -118,7 +123,7 @@ export function computeCommercialSnapshot(input:{
     if(within(e.occurredAt,window.startInclusive,window.endExclusive))
       metrics.confirmedReceiptsMinor=sum(metrics.confirmedReceiptsMinor,e.amountMinor);
   }else if(e.kind===refunded){
-    if(!state.confirmed||state.refunded||e.verificationSource!=='PSP_GET')
+    if(!state.confirmed||state.refunded||e.verificationSource!=='PSP_GET'||e.provider==='OFFLINE')
       corrupt('FINANCE_UNVERIFIED_REFUND');
     state.refunded=true;verifiedEvents++;
     if(within(e.occurredAt,window.startInclusive,window.endExclusive))
