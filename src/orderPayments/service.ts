@@ -1,5 +1,6 @@
 import { createHash,randomUUID } from 'node:crypto';
 import {requirePilotLiveFeature} from '../operations/pilotFlags';
+import {ApplicationError} from '../infrastructure/errors';
 import type { TenantContext } from '../types/contracts';
 import type { Order,OrderRepository } from '../orders/model';
 import { requireBusinessScope } from '../business/service';
@@ -17,6 +18,8 @@ const ONLINE=new Set(['PIX','PAYMENT_LINK','CHECKOUT']);
 const OFFLINE=new Set(['PIX_MANUAL','CARD_ON_DELIVERY','CASH_ON_DELIVERY']);
 const VALID_METHODS=new Set([...ONLINE,...OFFLINE]);
 const EXPECTED_STATUSES=new Set(['PENDING','CONFIRMED','FAILED','CANCELLED','EXPIRED','REFUNDED']);
+const referenceConflict=(error:unknown)=>error instanceof ApplicationError&&(
+ error.code.startsWith('PAYMENT_GLOBAL_')||error.code==='ORDER_PAYMENT_PROVIDER_ID_ALREADY_BOUND');
 function fingerprint(input:CreateOrderPaymentInput,scope:{tenantId:string;unitId:string;orderId:string}):string {
   const payload={...scope,method:input.method,providerId:input.providerId??null,
     payerEmail:input.payerEmail??null,cashTenderedMinor:input.cashTenderedMinor??null};
@@ -192,7 +195,7 @@ export class OrderPaymentService {
       providerVerified({...record,providerPaymentId:issued.providerPaymentId},result);
       const status=result.status as OrderPaymentStatus;
       if(status==='REFUNDED')denyPayment('ORDER_PAYMENT_UNEXPECTED_REFUND','PROVIDER');
-      return this.store.transition({...record,providerPaymentId:issued.providerPaymentId,
+      return await this.store.transition({...record,providerPaymentId:issued.providerPaymentId,
         status,version:2,updatedAt:this.clock().toISOString(),
         ...(issued.paymentUrl?{paymentUrl:issued.paymentUrl}:{}),
         ...(issued.pixCode?{pixCode:issued.pixCode}:{}),
@@ -201,13 +204,22 @@ export class OrderPaymentService {
         ...(status==='CONFIRMED'?{confirmedAt:this.clock().toISOString(),
           verificationSource:'PSP_GET' as const}:{}),
       },1,statusEvent(status));
-    }catch{
-      // Provider call MAY have succeeded. Never retry createPix/createCheckout.
-      // Preserve a verified reference for the existing GET/webhook reconciliation.
-      // Without a verified reference the existing investigation worker owns recovery.
-      await this.store.transition({...record,status:'RECONCILIATION_REQUIRED',
-        ...(verifiedReference?{providerPaymentId:verifiedReference}:{}),
-        version:2,updatedAt:this.clock().toISOString()},1,'PAYMENT_RECONCILIATION_REQUIRED');
+    }catch(error){
+      // The PSP call MAY have succeeded. Never retry creation. Only retain a
+      // verified reference if it is also uniquely attributable to this order.
+      const review:OrderPayment={...record,status:'RECONCILIATION_REQUIRED',
+        version:2,updatedAt:this.clock().toISOString()};
+      if(referenceConflict(error))verifiedReference=undefined;
+      try{
+        await this.store.transition({...review,...(verifiedReference?{providerPaymentId:verifiedReference}:{})},
+          1,'PAYMENT_RECONCILIATION_REQUIRED');
+      }catch(reconciliationError){
+        // A create or subsequent GET can fail before the identity is bound.
+        // If the retained reference belongs to another source, quarantine the
+        // reservation WITHOUT attaching that reference or changing its owner.
+        if(!verifiedReference||!referenceConflict(reconciliationError))throw reconciliationError;
+        await this.store.transition(review,1,'PAYMENT_RECONCILIATION_REQUIRED');
+      }
       denyPayment('ORDER_PAYMENT_CREATION_UNCERTAIN','PROVIDER');
     }
   }

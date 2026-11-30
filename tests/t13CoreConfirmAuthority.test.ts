@@ -18,10 +18,11 @@ import {fixturePaymentProvider} from './helpers/corePaymentProvider';
 import type {ProductionAdapterRegistry,ProductionDispatchPort} from '../src/fulfillment/model';
 import {recoveryConsentCommand,recoveryConsentUpdate} from '../src/channels/evolutionRecoveryConsent';
 import type {Opportunity,Lead} from '../src/leads/model';
+import {providerIdentityKey} from '../src/payments/providerIdentity';
 
 type Snap={exists:boolean;data():DocumentData|undefined;get(k:string):unknown};
 type Ref={path:string;collection(name:string):Collection;get():Promise<Snap>};
-type Query={path:string;filters:Array<[string,string,unknown]>;sort?:[string,string];max?:number;where(k:string,op:string,v:unknown):Query;orderBy(k:unknown,d?:string):Query;limit(n:number):Query;startAfter(id:string):Query;get():Promise<{docs:Array<Snap&{id:string}>}>};
+type Query={path:string;filters:Array<[string,string,unknown]>;sort?:[string,string];max?:number;where(k:string,op:string,v:unknown):Query;orderBy(k:unknown,d?:string):Query;limit(n:number):Query;startAfter(id:string):Query;get():Promise<{docs:Array<Snap&{id:string;ref:Ref}>;size:number;empty:boolean}>};
 type Collection=Query&{doc(id:string):Ref};
 /** Synthetic, local transaction double. The emulator suite independently tests real contention. */
 function database(){
@@ -30,18 +31,36 @@ function database(){
   const row=rows.get(path);
   return {exists:row!==undefined,data:()=>row===undefined?undefined:structuredClone(row),get:k=>row?.[k]};
  };
- const query=(path:string,filters:Query['filters']=[],sort?:Query['sort'],max?:number,after?:string):Query=>{
-  const q:Query={path,filters,sort,max,where:(k,op,v)=>query(path,[...filters,[k,op,v]],sort,max,after),orderBy:(k,d='asc')=>query(path,filters,[typeof k==='string'?k:'__name__',d],max,after),limit:n=>query(path,filters,sort,n,after),startAfter:id=>query(path,filters,sort,max,id),
+ const fieldValue=(row:DocumentData,field:string):unknown=>{
+  let value:unknown=row;
+  for(const part of field.split('.')){
+   if(!value||typeof value!=='object')return undefined;
+   value=(value as Record<string,unknown>)[part];
+  }
+  return value;
+ };
+ const query=(path:string,filters:Query['filters']=[],sort?:Query['sort'],max?:number,after?:string,group=false):Query=>{
+  const q:Query={path,filters,sort,max,where:(k,op,v)=>query(path,[...filters,[k,op,v]],sort,max,after,group),
+   orderBy:(k,d='asc')=>query(path,filters,[typeof k==='string'?k:'__name__',d],max,after,group),
+   limit:n=>query(path,filters,sort,n,after,group),startAfter:id=>query(path,filters,sort,max,id,group),
    get:async()=>{
-    let found=[...rows.entries()].filter(([k,v])=>k.startsWith(path+'/')&&!k.slice(path.length+1).includes('/')&&filters.every(([field,op,value])=>op==='=='?v[field]===value:op==='<='&&typeof v[field]===typeof value&&v[field]!==undefined&&v[field]<=(value as never)));
+    let found=[...rows.entries()].filter(([k,v])=>{
+     const parts=k.split('/');
+     const matches=group?parts.length%2===0&&parts.at(-2)===path:k.startsWith(path+'/')&&!k.slice(path.length+1).includes('/');
+     return matches&&filters.every(([field,op,value])=>{
+      const actual=fieldValue(v,field);
+      return op==='=='?actual===value:op==='<='&&actual!==undefined&&typeof actual===typeof value&&(actual as never)<=(value as never);
+     });
+    });
     if(sort)found.sort((a,b)=>{const x=sort[0]==='__name__'?a[0]:a[1][sort[0]],y=sort[0]==='__name__'?b[0]:b[1][sort[0]];return (x===y?0:x<y?-1:1)*(sort[1]==='desc'?-1:1);});
-    if(after!==undefined)found=found.filter(([k])=>k.slice(path.length+1)>after);
-    return {docs:found.slice(0,max??found.length).map(([k])=>({...snapshot(k),id:k.slice(path.length+1)}))};
+    if(after!==undefined)found=found.filter(([k])=>(group?k:k.slice(path.length+1))>after);
+    const docs=found.slice(0,max??found.length).map(([k])=>({...snapshot(k),id:k.split('/').at(-1)!,ref:ref(k)}));
+    return {docs,size:docs.length,empty:docs.length===0};
    }};return q;
  };
  const collection=(path:string):Collection=>({...query(path),doc:id=>ref(path+'/'+id)});
  const ref=(path:string):Ref=>({path,collection:name=>collection(path+'/'+name),get:async()=>snapshot(path)});
- const db={collection,
+ const db={collection,collectionGroup:(name:string)=>query(name,[],undefined,undefined,undefined,true),
   runTransaction:async<T>(callback:(tx:unknown)=>Promise<T>)=>{
    const staged:Array<(next:Map<string,DocumentData>)=>void>=[];
    const tx={
@@ -214,6 +233,10 @@ describe('PAYMENT_CREATE — T07/T04 authenticated service saga',()=>{
   expect(f.rows.get(f.paths.payReceipt)?.result).not.toHaveProperty('pixCode');
   expect(f.rows.get(f.paths.payReceipt)?.result).not.toHaveProperty('paymentUrl');
   expect(f.psp.creates()).toBe(online?1:0);
+  if(online){
+   const key=providerIdentityKey(s.tenantId,p.provider,p.providerPaymentId!);
+   expect(f.rows.get('financialProviderIdentities/'+key)).toMatchObject({id:key,owner:{...s,domain:'ORDER_PAYMENT',sourceId:p.id}});
+  }else expect([...f.rows.keys()].some(k=>k.startsWith('financialProviderIdentities/'))).toBe(false);
   expect(reply.text).toContain('Pagamento ainda não confirmado');
   if(method==='PIX')expect(reply.text).toContain(f.psp.state.code);
   if(method==='PIX_MANUAL')expect(reply.text).toContain('fixture@example.test');
@@ -227,6 +250,23 @@ describe('PAYMENT_CREATE — T07/T04 authenticated service saga',()=>{
   expect(f.psp.creates()).toBe(online?1:0);
   expect([...f.rows.keys()].filter(k=>k.startsWith('orderPayments/'))).toHaveLength(1);
   expect([...f.rows.keys()].some(k=>k.startsWith('productionOperations/'))).toBe(false);
+ });
+ it.each(['QUOTE_PAYMENT','RETAIL','BOOKING_DEPOSIT'] as const)('quarantines a conflicting %s reference without a second PSP create',async domain=>{
+  const f=await paymentFixture(),pid='fixture_psp_'+f.order.id,unitId='other',id='already-bound';
+  const unit=attendanceHash(s.tenantId,unitId),path=domain==='QUOTE_PAYMENT'?'payments/'+id:
+   domain==='RETAIL'?'retailUnits/'+unit+'/orders/'+id:'schedulingUnits/'+unit+'/bookings/'+id;
+  const ref={provider:'ASAAS',providerPaymentId:pid};
+  const original={tenantId:s.tenantId,id,...(domain==='QUOTE_PAYMENT'?ref:{unitId,...(domain==='RETAIL'?{payment:ref}:{deposit:ref})})};
+  f.rows.set(path,original);
+  await expect(f.prepare()).rejects.toThrow();
+  expect(await f.record()).toMatchObject({status:'RECONCILIATION_REQUIRED',version:2});
+  expect((await f.record())?.providerPaymentId).toBeUndefined();
+  expect(f.rows.get(path)).toEqual(original);
+  expect(f.rows.get(f.paths.payReceipt)?.status).toBe('REVIEW_REQUIRED');
+  expect(f.rows.has(f.paths.payOut)).toBe(false);
+  expect([...f.rows.keys()].filter(k=>k.startsWith('financialProviderIdentities/'))).toHaveLength(0);
+  await expect(f.prepare()).rejects.toThrow();
+  expect(f.psp.creates()).toBe(1);
  });
  it('only passes canonical payer email to Mercado Pago and never persists it in the receipt',async()=>{
   const f=await paymentFixture('PIX',true,'MERCADOPAGO');await f.prepare();
