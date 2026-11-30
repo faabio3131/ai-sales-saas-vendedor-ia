@@ -28,6 +28,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+          fetch-depth: 3
       - name: Node runtime
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -35,8 +36,11 @@ jobs:
       - name: Verify unchanged baseline inputs
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 6d2566a1a0ebac9d2a44e0044ced90524402ef01
-          git diff --exit-code HEAD^ HEAD -- src tests package.json package-lock.json scripts/t13FirestoreSdkContention.mjs scripts/t13FirestoreEmulatorHarness.sh scripts/t13FirestoreEmulatorIntegrity.mjs .github/workflows/blk010-validation.yml deploy
+          mkdir -p diag-evidence
+          git rev-parse HEAD | tee diag-evidence/diagnostic-head.txt
+          git merge-base --is-ancestor 6d2566a1a0ebac9d2a44e0044ced90524402ef01 HEAD
+          printf '%s\n' '6d2566a1a0ebac9d2a44e0044ced90524402ef01' > diag-evidence/baseline-head.txt
+          git diff --exit-code 6d2566a1a0ebac9d2a44e0044ced90524402ef01 HEAD -- src tests package.json package-lock.json scripts/t13FirestoreSdkContention.mjs scripts/t13FirestoreEmulatorHarness.sh scripts/t13FirestoreEmulatorIntegrity.mjs .github/workflows/blk010-validation.yml deploy
       - name: Install exact locked SDK
         run: npm ci --no-audit --no-fund
       - name: Select Java 21 and verify diagnostic artifact
