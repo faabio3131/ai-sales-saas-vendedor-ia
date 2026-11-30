@@ -2,6 +2,8 @@ import {randomUUID} from 'node:crypto';
 import {ApplicationError} from '../infrastructure/errors';
 import {SALES_PREPARATION_CONTRACT,parseSalesPreparationReceipt,type SalesPreparationRequest,type SalesPreparationReceipt} from './nfcoreSaleContract';
 
+import {GOVERNANCE_CONTRACT,governedSource,parseGovernedRecord,parseGovernedPreparation,requireApprovedReview,validateGovernedCommand,validateGovernedProposal,type RegistryKind,type GovernedRecord,type GovernedProposal,type GovernedPreparationCommand,type GovernedPreparationReceipt} from './nfcoreGovernanceContract';
+
 /** NFCore Bridge 1.1.0 transport; capability payload version 1.0.0.
  * Provider runtime at 3b13071e accepts prepared references, not neutral issuance
  * bodies. This adapter is never a tax authority; the additive sales extension delegates preparation to NFCore. */
@@ -14,7 +16,7 @@ export type Readiness='CONTRACT_ONLY'|'HOMOLOGATION_READY'|'PRODUCTION_APPROVED'
 export type CapabilityReceipt={correlationId:string;readiness:Readiness;capabilityVersion:string;capabilities:string[]};
 export type PreparedReceipt={correlationId:string;documentId:string;status:string;replay:boolean;recoveryRequired:boolean;resultReference:string|null};
 export type QueryReceipt={correlationId:string;accessKey:string;status:string;protocolReference:string|null};
-export type BridgeOptions={origin:string;scope:BridgeScope;credentialId:string;secret:string;timeoutMs?:number;syntheticMutationTest?:boolean;salesPreparationEnabled?:boolean};
+export type BridgeOptions={origin:string;scope:BridgeScope;credentialId:string;secret:string;timeoutMs?:number;syntheticMutationTest?:boolean;salesPreparationEnabled?:boolean;governedSalesEnabled?:boolean};
 const states=['draft','validating','ready_to_sign','signing','ready_to_transmit','transmitting','authorized','rejected','contingency','contingency_pending','cancel_requested','cancelled','error'];
 const actions=['nfe','nfce','nfse','issue','query','cancel','inutilize','contingency','reconcile','archive_reference'];
 const readiness=['CONTRACT_ONLY','HOMOLOGATION_READY','PRODUCTION_APPROVED'];
@@ -84,7 +86,7 @@ async function readResponse(response:Response):Promise<unknown>{
 }
 export class NFCoreBridge {
  private readonly origin:string;private readonly scope:Readonly<BridgeScope>;private readonly credentialId:string;private readonly secret:string;
- private readonly timeoutMs:number;private readonly synthetic:boolean;private readonly salesPreparation:boolean;
+ private readonly timeoutMs:number;private readonly synthetic:boolean;private readonly salesPreparation:boolean;private readonly governedSales:boolean;
  constructor(o:BridgeOptions){
   assertBridgeScope(o.scope);
   let u:URL;try{u=new URL(o.origin);}catch{fiscalError('NFCORE_ORIGIN_INVALID');}
@@ -96,14 +98,17 @@ export class NFCoreBridge {
   const timeout=o.timeoutMs??10000;if(!Number.isSafeInteger(timeout)||timeout<100||timeout>30000)fiscalError('NFCORE_TIMEOUT_INVALID');
   this.origin=u.origin;this.scope=Object.freeze({...o.scope});this.credentialId=o.credentialId;this.secret=o.secret;
   this.timeoutMs=timeout;this.synthetic=loopback&&o.syntheticMutationTest===true;
-  this.salesPreparation=o.salesPreparationEnabled===true;
+  this.salesPreparation=o.salesPreparationEnabled===true;this.governedSales=o.governedSalesEnabled===true;
+  if(this.salesPreparation&&this.governedSales)fiscalError('NFCORE_SALE_MODES_CONFLICT','FORBIDDEN');
  }
  assertScope(s:BridgeScope){assertBridgeScope(s);if(s.tenantId!==this.scope.tenantId||s.unitId!==this.scope.unitId)fiscalError('NFCORE_SCOPE_DENIED','FORBIDDEN');}
  assertSyntheticMutation(s:BridgeScope){this.assertScope(s);if(!this.synthetic||process.env.NODE_ENV!=='test')fiscalError('NFCORE_MUTATION_DISABLED','FORBIDDEN');}
  assertSalesPreparation(s:BridgeScope){this.assertScope(s);if(!this.salesPreparation)fiscalError('NFCORE_SALES_PREPARATION_DISABLED','FORBIDDEN');}
- private async post(path:'/v1/capabilities/query'|'/v1/queries'|'/v1/issuances'|'/v1/reconciliations'|'/v1/sales/preparations',payload:object,status:number,key?:string){
+ assertGovernedSales(s:BridgeScope){this.assertScope(s);if(!this.governedSales)fiscalError('NFCORE_GOVERNED_SALES_DISABLED','FORBIDDEN');}
+ private async post(path:'/v1/capabilities/query'|'/v1/queries'|'/v1/issuances'|'/v1/reconciliations'|'/v1/sales/preparations'|'/v1/fiscal-registry/records/query'|'/v1/fiscal-registry/records/proposals'|'/v1/sales/governed-preparations',payload:object,status:number,key?:string){
   if((path==='/v1/issuances'||path==='/v1/reconciliations')&&!this.synthetic)fiscalError('NFCORE_MUTATION_DISABLED','FORBIDDEN');
   if(path==='/v1/sales/preparations'&&!this.salesPreparation)fiscalError('NFCORE_SALES_PREPARATION_DISABLED','FORBIDDEN');
+  if((path==='/v1/fiscal-registry/records/query'||path==='/v1/fiscal-registry/records/proposals'||path==='/v1/sales/governed-preparations')&&!this.governedSales)fiscalError('NFCORE_GOVERNED_SALES_DISABLED','FORBIDDEN');
   const correlationId=randomUUID();
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),this.timeoutMs);
   try{
@@ -141,6 +146,33 @@ export class NFCoreBridge {
    fiscalError('NFCORE_SALE_REVIEW_BINDING_INVALID','CONFLICT');
   const r=await this.post('/v1/sales/preparations',request,200,key);
   return parseSalesPreparationReceipt(r.raw,request,r.correlationId);
+ }
+ async governedRecord(scope:BridgeScope,kind:RegistryKind,externalId:string):Promise<GovernedRecord>{
+  this.assertGovernedSales(scope);
+  if(!['recipient','product','service','review'].includes(kind)||!/^[-A-Za-z0-9_]{1,128}$/.test(externalId))fiscalError('NFCORE_GOVERNED_QUERY_INVALID');
+  const r=await this.post('/v1/fiscal-registry/records/query',{contract_version:GOVERNANCE_CONTRACT,kind,external_id:externalId},200);
+  return parseGovernedRecord(r.raw,kind,externalId);
+ }
+ async proposeGovernedRecord(scope:BridgeScope,proposal:GovernedProposal,key:string):Promise<GovernedRecord>{
+  this.assertGovernedSales(scope);validateGovernedProposal(proposal);
+  if(!text(key,256))fiscalError('NFCORE_GOVERNED_KEY_INVALID');
+  if(proposal.kind==='review'){
+   const source=governedSource(proposal.data.source);
+   if(source.tenant_id!==scope.tenantId||source.unit_id!==scope.unitId)fiscalError('NFCORE_SCOPE_DENIED','FORBIDDEN');
+  }
+  const r=await this.post('/v1/fiscal-registry/records/proposals',proposal,200,key);
+  const result=parseGovernedRecord(r.raw,proposal.kind,proposal.external_id);
+  if(result.version!==proposal.expected_version+1||result.state!=='draft')fiscalError('NFCORE_GOVERNED_RECORD_INVALID','PROVIDER');
+  return result;
+ }
+ async prepareGovernedSale(scope:BridgeScope,command:GovernedPreparationCommand,key:string):Promise<GovernedPreparationReceipt>{
+  this.assertGovernedSales(scope);
+  const c=validateGovernedCommand(command);
+  if(c.request.source.tenant_id!==scope.tenantId||c.request.source.unit_id!==scope.unitId||!text(key,256))
+   fiscalError('NFCORE_SALE_REVIEW_BINDING_INVALID','CONFLICT');
+  requireApprovedReview(await this.governedRecord(scope,'review',c.request.review.external_id),c.request.review);
+  const r=await this.post('/v1/sales/governed-preparations',c.request,200,key);
+  return parseGovernedPreparation(r.raw,c,r.correlationId);
  }
  /** Exact runtime transport implemented for internal loopback qualification only.
   * No real host can execute these methods until NFCore exposes source-bound
