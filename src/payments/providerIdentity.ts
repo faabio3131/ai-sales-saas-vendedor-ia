@@ -20,7 +20,7 @@ export function providerIdentityKey(t:string,p:string,pid:string){
  if(!segment(t)||!segment(p)||p==='OFFLINE'||typeof pid!=='string'||!pid.trim()||pid.trim()!==pid||pid.length>200||/[\x00-\x1f]/.test(pid))return conflict('PAYMENT_GLOBAL_IDENTITY_INVALID');
  return hash(t,p,pid);
 }
-function validOwner(o:PaymentIdentityOwner){
+export function validPaymentOwner(o:PaymentIdentityOwner){
  return segment(o.tenantId)&&segment(o.sourceId)&&PAYMENT_SOURCE_DOMAINS.includes(o.domain)&&
   (o.unitId===null?o.domain==='QUOTE_PAYMENT':segment(o.unitId));
 }
@@ -30,7 +30,7 @@ export function samePaymentOwner(a:PaymentIdentityOwner,b:PaymentIdentityOwner){
 export function ownerFromDocument(doc:QueryDocumentSnapshot,domain:PaymentSourceDomain,t:string):PaymentIdentityOwner{
  const row=doc.data(),unitId=row.unitId===undefined&&domain==='QUOTE_PAYMENT'?null:row.unitId;
  const owner:PaymentIdentityOwner={tenantId:row.tenantId,unitId,domain,sourceId:row.id};
- if(!validOwner(owner)||row.tenantId!==t||doc.id!==row.id)return conflict('PAYMENT_GLOBAL_SOURCE_SCOPE_INVALID');
+ if(!validPaymentOwner(owner)||row.tenantId!==t||doc.id!==row.id)return conflict('PAYMENT_GLOBAL_SOURCE_SCOPE_INVALID');
  const expected=domain==='QUOTE_PAYMENT'?'payments/'+row.id:domain==='ORDER_PAYMENT'?'orderPayments/'+row.id:
   domain==='RETAIL'?'retailUnits/'+hash(t,unitId)+'/orders/'+row.id:'schedulingUnits/'+hash(t,unitId)+'/bookings/'+row.id;
  if(doc.ref.path!==expected)return conflict('PAYMENT_GLOBAL_SOURCE_SCOPE_INVALID');
@@ -48,10 +48,10 @@ async function matches(db:Firestore,tx:Transaction,t:string,p:string,pid:string)
  if(found.length>1)return conflict();
  return found[0]??null;
 }
-function indexOwner(raw:FirebaseFirestore.DocumentData|undefined,key:string,t:string,p:string):PaymentIdentityOwner|null{
+export function readIdentityIndexOwner(raw:FirebaseFirestore.DocumentData|undefined,key:string,t:string,p:string):PaymentIdentityOwner|null{
  if(!raw)return null;
  const o=raw.owner as PaymentIdentityOwner|undefined;
- if(raw.id!==key||raw.schemaVersion!==1||raw.tenantId!==t||raw.provider!==p||!o||!validOwner(o)||o.tenantId!==t)
+ if(raw.id!==key||raw.schemaVersion!==1||raw.tenantId!==t||raw.provider!==p||!o||!validPaymentOwner(o)||o.tenantId!==t)
   return conflict('PAYMENT_GLOBAL_INDEX_CORRUPT');
  return o;
 }
@@ -60,10 +60,10 @@ function indexOwner(raw:FirebaseFirestore.DocumentData|undefined,key:string,t:st
  * Return a deferred write so callers can finish ALL transaction reads first. */
 export async function stageProviderIdentity(db:Firestore,tx:Transaction,owner:PaymentIdentityOwner,provider:string,pid:string|undefined):Promise<()=>void>{
  if(pid===undefined)return ()=>{};
- if(!validOwner(owner))return conflict('PAYMENT_GLOBAL_SOURCE_SCOPE_INVALID');
+ if(!validPaymentOwner(owner))return conflict('PAYMENT_GLOBAL_SOURCE_SCOPE_INVALID');
  const t=owner.tenantId,id=providerIdentityKey(t,provider,pid),ref=db.collection('financialProviderIdentities').doc(id);
  const [claim,found]=await Promise.all([tx.get(ref),matches(db,tx,t,provider,pid)]);
- const indexed=indexOwner(claim.data(),id,t,provider);
+ const indexed=readIdentityIndexOwner(claim.data(),id,t,provider);
  if(found&&!samePaymentOwner(found,owner)||indexed&&!samePaymentOwner(indexed,owner))return conflict();
  if(indexed&&!found)return conflict('PAYMENT_GLOBAL_INDEX_ORPHAN');
  if(indexed)return ()=>{};
@@ -75,7 +75,7 @@ export class FirestoreProviderIdentityLookup implements ProviderIdentityLookup{
   const id=providerIdentityKey(t,p,pid),db=getFirestore(ensureFirebaseAdminApp());
   return db.runTransaction(async tx=>{
    const [claim,found]=await Promise.all([tx.get(db.collection('financialProviderIdentities').doc(id)),matches(db,tx,t,p,pid)]);
-   const indexed=indexOwner(claim.data(),id,t,p);
+   const indexed=readIdentityIndexOwner(claim.data(),id,t,p);
    if(indexed&&(!found||!samePaymentOwner(indexed,found)))return conflict('PAYMENT_GLOBAL_INDEX_CORRUPT');
    return found;
   },{readOnly:true});

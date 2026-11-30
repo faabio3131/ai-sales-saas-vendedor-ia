@@ -2,6 +2,7 @@ import {ensureFirebaseAdminApp} from '../infrastructure/firebaseAdmin';
 import {getFirestore} from 'firebase-admin/firestore';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
+import {readMembershipStringField} from '../tenancy/firebaseMembershipRepository';
 import {ApplicationError} from '../infrastructure/errors';
 import type {TenantContext} from '../types/contracts';
 import type {Quote} from '../quotes/model';
@@ -19,6 +20,7 @@ export interface PaymentCreationIntentRepository {
  /** Must be an atomic create-only operation; never silently overwrite a prior attempt. */
  reserve(intent:PaymentCreationIntent):Promise<void>;
  reserveScoped?(context:TenantContext,intent:ScopedPaymentCreationIntent):Promise<void>;
+ readScopedForRecovery?(context:TenantContext,unitId:string,paymentId:string):Promise<{intent:ScopedPaymentCreationIntent;quote:Quote}>;
 }
 export function assertPayableScopedQuote(q:Quote|undefined,t:string,u:string):asserts q is Quote&{unitId:string;unitBinding:CommercialUnitBinding;version:number}{
  if(!q||q.tenantId!==t||q.unitId!==u||!isCommercialBinding(q.unitBinding)||
@@ -29,6 +31,32 @@ export function assertPayableScopedQuote(q:Quote|undefined,t:string,u:string):as
 export class FirestorePaymentCreationIntentRepository implements PaymentCreationIntentRepository {
  async reserve(_intent:PaymentCreationIntent):Promise<void>{
   return commercialDenied('PAYMENT_SCOPED_QUOTE_REQUIRED');
+ }
+ async readScopedForRecovery(context:TenantContext,unitId:string,paymentId:string){
+  const s=commercialScope(context,unitId);
+  if(!['OWNER','ADMIN'].includes(context.role??'')||!/^[a-f0-9]{64}$/.test(paymentId))return commercialDenied('PAYMENT_RECOVERY_AUTHORITY_REQUIRED');
+  const db=getFirestore(ensureFirebaseAdminApp());
+  return db.runTransaction(async tx=>{
+   const [member,snapshot]=await Promise.all([tx.get(db.collection('users').doc(context.userId!)),tx.get(db.collection('paymentCreationIntents').doc(paymentId))]);
+   const m=member.data(),i=snapshot.data() as ScopedPaymentCreationIntent|undefined;
+   if(!m||readMembershipStringField(m,'tenantId')!==s.tenantId||readMembershipStringField(m,'status')!=='ACTIVE'||
+    readMembershipStringField(m,'role')!==context.role||!readMembershipStringField(m,'authUserId'))
+    return commercialDenied('PAYMENT_RECOVERY_AUTHORITY_REQUIRED');
+   if(!i||i.tenantId!==s.tenantId||i.unitId!==s.unitId||i.paymentId!==paymentId||
+    !['PIX','PAYMENT_LINK'].includes(i.method)||i.providerId==='OFFLINE'||!/^[a-f0-9]{64}$/.test(i.merchantBindingHash??'')||
+    !isCommercialBinding(i.unitBinding)||paymentId!==createHash('sha256').update(JSON.stringify([s.tenantId,i.idempotencyKey])).digest('hex'))
+    return commercialDenied('PAYMENT_RECOVERY_SCOPE_UNPROVEN');
+   const [qdoc,res]=await Promise.all([tx.get(db.collection('quotes').doc(i.quoteId)),
+    tx.get(db.collection('quotePaymentReservations').doc(quoteReservationKey(s.tenantId,s.unitId,i.quoteId)))]);
+   const q=qdoc.data() as Quote|undefined;
+   assertPayableScopedQuote(q,s.tenantId,s.unitId);
+   if(q.id!==i.quoteId||q.version!==i.quoteVersion||q.totalMinor!==i.amountMinor||!sameCommercialBinding(q.unitBinding,i.unitBinding)||
+    res.get('tenantId')!==s.tenantId||res.get('unitId')!==s.unitId||res.get('quoteId')!==q.id||res.get('paymentId')!==paymentId||res.get('quoteVersion')!==q.version)
+    return commercialDenied('PAYMENT_RECOVERY_SCOPE_UNPROVEN','CONFLICT');
+   const version=await tx.get(qdoc.ref.collection('versions').doc(String(q.version)));
+   if(!version.exists||!isDeepStrictEqual(version.data(),q))return commercialDenied('PAYMENT_RECOVERY_SCOPE_UNPROVEN','CONFLICT');
+   return {intent:i,quote:q};
+  },{readOnly:true});
  }
  async reserveScoped(context:TenantContext,intent:ScopedPaymentCreationIntent):Promise<void>{
   const s=commercialScope(context,intent.unitId),db=getFirestore(ensureFirebaseAdminApp());

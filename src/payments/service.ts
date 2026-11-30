@@ -9,7 +9,8 @@ import { CreatePaymentInput, Payment, PaymentStatus } from './model';
 import { PaymentMethodsService } from './methods';
 import type {PaymentProviderResolver} from './resolver';
 import {assertPayableScopedQuote,type PaymentCreationIntentRepository} from './creationIntent';
-import {commercialScope,commercialDenied} from '../finance/commercialUnit';
+import {commercialScope,commercialDenied,sameCommercialBinding} from '../finance/commercialUnit';
+import {providerIdentityKey,type ProviderIdentityLookup} from './providerIdentity';
 import {pagarmeOrderReference} from './pagarme';
 import {createHash as bankHash} from 'node:crypto';
 
@@ -23,6 +24,7 @@ export class PaymentService {
     private readonly methodSettings?: PaymentMethodsService,
     private readonly providerResolver?: PaymentProviderResolver,
     private readonly creationIntents?:PaymentCreationIntentRepository,
+    private readonly identityLookup?:ProviderIdentityLookup,
   ) {}
 
   private tenant(context: TenantContext): string {
@@ -31,6 +33,12 @@ export class PaymentService {
     return tenantId;
   }
 
+  private async verifyGlobalIdentity(payment:Payment){
+    if(!payment.providerPaymentId||!this.identityLookup)return;
+    const owner=await this.identityLookup.locate(payment.tenantId,payment.provider,payment.providerPaymentId);
+    if(!owner||owner.tenantId!==payment.tenantId||owner.domain!=='QUOTE_PAYMENT'||owner.sourceId!==payment.id||
+      owner.unitId!==(payment.unitId??null))return commercialDenied('PAYMENT_GLOBAL_IDENTITY_CONFLICT','CONFLICT');
+  }
   private async notifyConfirmed(payment: Payment): Promise<void> {
     if (payment.status === 'CONFIRMED' && this.confirmationObserver) {
       await this.confirmationObserver.onConfirmed(payment);
@@ -60,6 +68,7 @@ export class PaymentService {
     const existing = await this.payments.findByIdempotencyKey(tenantId, key);
     if (existing) {
       if (existing.quoteId !== input.quoteId || existing.method !== input.method || scoped&&existing.unitId!==scoped.unitId) throw new ApplicationError({ category:'CONFLICT', code:'PAYMENT_IDEMPOTENCY_CONFLICT', message:'Idempotency key already belongs to another payment.' });
+      await this.verifyGlobalIdentity(existing);
       await this.notifyConfirmed(existing);
       return existing;
     }
@@ -167,9 +176,48 @@ export class PaymentService {
     return payment;
   }
 
+  /** OWNER/ADMIN recovery of an already reserved charge. No create/refund
+   * PSP operation is allowed. Unit and amount come from the immutable intent. */
+  async recoverScoped(context:TenantContext,unitId:string,paymentId:string,providerPaymentId:string):Promise<Payment>{
+    const scope=commercialScope(context,unitId);
+    if(!['OWNER','ADMIN'].includes(context.role??'')||!this.creationIntents?.readScopedForRecovery||!this.providerResolver)
+      return commercialDenied('PAYMENT_RECOVERY_AUTHORITY_REQUIRED');
+    const {intent,quote}=await this.creationIntents.readScopedForRecovery(context,scope.unitId,paymentId);
+    assertPayableScopedQuote(quote,scope.tenantId,scope.unitId);
+    providerIdentityKey(scope.tenantId,intent.providerId,providerPaymentId);
+    if(intent.paymentId!==paymentId||intent.tenantId!==scope.tenantId||intent.unitId!==scope.unitId||
+      intent.quoteId!==quote.id||intent.quoteVersion!==quote.version||intent.amountMinor!==quote.totalMinor||
+      !sameCommercialBinding(intent.unitBinding,quote.unitBinding)||!['PIX','PAYMENT_LINK'].includes(intent.method)||
+      !/^[a-f0-9]{64}$/.test(intent.merchantBindingHash??''))return commercialDenied('PAYMENT_RECOVERY_SCOPE_UNPROVEN');
+    const existing=await this.payments.findById(scope.tenantId,paymentId);
+    if(existing){
+      if(existing.unitId!==scope.unitId||existing.quoteId!==quote.id||existing.provider!==intent.providerId||
+        existing.providerPaymentId!==providerPaymentId||existing.merchantBindingHash!==intent.merchantBindingHash||
+        existing.amountMinor!==intent.amountMinor||existing.quoteVersion!==intent.quoteVersion||
+        !sameCommercialBinding(existing.unitBinding,intent.unitBinding))return commercialDenied('PAYMENT_RECOVERY_SCOPE_UNPROVEN','CONFLICT');
+      return this.refresh(context,paymentId);
+    }
+    const now=new Date().toISOString(),draft:Payment={
+      id:paymentId,tenantId:scope.tenantId,unitId:scope.unitId,unitBinding:quote.unitBinding,quoteVersion:quote.version,version:1,
+      customerId:quote.customerId,quoteId:quote.id,provider:intent.providerId,providerPaymentId,
+      merchantBindingHash:intent.merchantBindingHash!,method:intent.method as 'PIX'|'PAYMENT_LINK',
+      status:'PENDING',amountMinor:quote.totalMinor,currency:'BRL',idempotencyKey:intent.idempotencyKey,
+      createdAt:now,updatedAt:now,
+    };
+    const provider=await this.providerResolver.forRecordedPayment(draft),observed=await provider.getPaymentStatus(providerPaymentId);
+    this.assertVerified(draft,observed);
+    // A refund with no recorded original confirmation cannot establish a receipt.
+    if(observed.status==='REFUNDED')return commercialDenied('PAYMENT_REFUND_ORIGIN_REQUIRED','CONFLICT');
+    if(!['PENDING','CONFIRMED','FAILED','EXPIRED','CANCELLED'].includes(observed.status))
+      return commercialDenied('PAYMENT_RECOVERY_STATE_INVALID','CONFLICT');
+    const persisted=await this.payments.create(draft);
+    return this.applyStatus(persisted,observed.status);
+  }
+
   async refresh(context: TenantContext, id: string): Promise<Payment> {
     const payment = await this.get(context, id);
     if (!payment.providerPaymentId) return payment;
+    await this.verifyGlobalIdentity(payment);
     let result;
     try { const provider=this.providerResolver ? await this.providerResolver.forRecordedPayment(payment) : this.provider;
       result = await provider.getPaymentStatus(payment.providerPaymentId); }

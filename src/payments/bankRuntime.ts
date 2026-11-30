@@ -26,11 +26,12 @@ export function createBankPaymentRuntime(){
  const quotes=new FirestoreQuoteRepository();
  const fiscal=new SalesFiscalHandoffService(new FirestoreSalesFiscalHandoffRepository(),quotes,
   new FirestoreQuoteItemRepository());
+ const identityLookup=new FirestoreProviderIdentityLookup();
  const service=new PaymentService(payments,new FirestorePaymentWebhookEventRepository(),
-  quotes,new StructuralPaymentProvider(),fiscal,undefined,resolver);
+  quotes,new StructuralPaymentProvider(),fiscal,undefined,resolver,undefined,identityLookup);
  const orderRuntime=createOrderPaymentRuntime();
  return {payments,connections,vault,resolver,service,audit:new FirestoreVerifiedWebhookLedger(),
   orderPayments:orderRuntime.store,orderService:orderRuntime.service,
   multisector:new FirestoreMultisectorWebhookService(resolver),
-  identityLookup:new FirestoreProviderIdentityLookup(),recovery:new FirestoreVerifiedWebhookRecoveryRepository()};
+  identityLookup,recovery:new FirestoreVerifiedWebhookRecoveryRepository()};
 }
