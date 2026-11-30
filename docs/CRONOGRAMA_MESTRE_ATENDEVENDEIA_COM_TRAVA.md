@@ -384,3 +384,7 @@ FH-03 CI #777 tentativa 2 SUCCESS 47/47; #41 segue aberta. Candidata FH-04 imple
 ### FH-04 — aprovação técnica / retomada CRM
 
 CI #778 SHA 48d1ea8c SUCCESS 47/47; FH-01 a FH-04 aprovadas nos gates internos, preservando limites de capacidade, T05/T12 e #41. Retomada das lacunas CRM no mesmo T13.7: campos, vínculo e jornada autenticada; política de papéis não ampliada por inferência. Sem certificação final/merge/deploy.
+
+### CRM — gate de testes da candidata e autorização pendente
+
+CI #779 / 46436765988, HEAD `206105772baba688ac123861f4196e8b2960d443`: SUCCESS 47/47; 993 testes principais, 24/24 T12 (incluindo jornada HTTP CRM autenticada), 6/6 financeiro, 17/17 Evolution, 24/24 SDK; fixture Chromium CRM cumulativa aprovada. Campos comerciais e jornadas internas comprovados no escopo testado. A matriz de papéis da API segue pendente de decisão específica na proposta de ADR CRM RBAC. Não inferir aprovação da ADR pela CI nem encerrar CRM integralmente. AGENTS.md criado como entrada para as regras canônicas existentes, sem novas permissões. Command posterior conforme ordem; Claude Code somente ao final da V1.0. PR #44 Draft; nenhum merge/deploy.
