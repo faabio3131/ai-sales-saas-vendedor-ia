@@ -37,6 +37,16 @@ import {FinancialService} from '../src/finance/service';
 import {FinanceQuestionService} from '../src/finance/questions';
 import {FirestoreFinanceSourceRepository,FirestoreFinanceSettingsRepository} from '../src/finance/firestoreRepository';
 import {errorHandler} from '../src/api/middleware/errorHandler';
+import {QuoteService} from '../src/quotes/service';
+import {FirestoreQuoteRepository,FirestoreQuoteItemRepository} from '../src/quotes/firestoreRepository';
+import {FirestoreCatalogRepository} from '../src/catalog/firestoreRepository';
+import {FirestoreOpportunityRepository} from '../src/leads/firestoreRepository';
+import {FirestorePaymentRepository,FirestorePaymentWebhookEventRepository} from '../src/payments/firestoreRepository';
+import {FirestorePaymentCreationIntentRepository} from '../src/payments/creationIntent';
+import {PaymentService} from '../src/payments/service';
+import {FirestorePaymentMethodsRepository,PaymentMethodsService} from '../src/payments/methods';
+import type {PaymentProviderInterface} from '../src/payments/contracts';
+import type {ProviderPaymentRequest,ProviderPaymentResult} from '../src/payments/model';
 const enabled=process.env.T10_FIRESTORE_EMULATOR==='true';
 if(enabled&&(process.env.FIRESTORE_EMULATOR_HOST!=='127.0.0.1:8089'||process.env.FIREBASE_PROJECT_ID!=='demo-atendevende-t10'||process.env.NODE_ENV!=='test'))throw Error('Unsafe emulator configuration');
 const key=(...s:string[])=>createHash('sha256').update(JSON.stringify(s)).digest('hex');
@@ -188,5 +198,109 @@ describe.skipIf(!enabled)('T13.7 authenticated HTTP financial perimeter',()=>{
    await membership.update({status:'INACTIVE'});
    expect((await get(path,a.t,owner)).status).toBe(403);
   }finally{await new Promise<void>((resolve,reject)=>server.close(e=>e?reject(e):resolve()));}
+ },60000);
+});
+
+describe.skipIf(!enabled)('FH-01 horizontal financial source binding',()=>{
+ async function quoteFixture(template='general',mode='NATIVE_OPERATIONS'){
+  const h=await setup();await h.activate();await h.onboarding.create(h.ctx,h.u,input(template,mode));
+  const member=h.db.collection('users').doc(h.ctx.userId!);
+  await member.create({authUserId:'fixture-'+h.t,tenantId:h.t,status:'ACTIVE',role:'OWNER'});
+  const catalog=new FirestoreCatalogRepository(),itemId='item-'+h.t,now=new Date().toISOString();
+  await catalog.create({id:itemId,tenantId:h.t,type:'PRODUCT',name:'Item',active:true,priceMinor:5000,currency:'BRL',createdAt:now,updatedAt:now});
+  const quotes=new FirestoreQuoteRepository(),items=new FirestoreQuoteItemRepository(),
+   service=new QuoteService(quotes,items,catalog,new FirestoreCustomerRepository(),new FirestoreOpportunityRepository());
+  const req={unitId:h.u,customerId:'customer-'+h.t,items:[{catalogItemId:itemId,quantity:1}]};
+  return {...h,member,quotes,items,service,req};
+ }
+ it.each(['restaurant','retail','services','salon','aesthetics','general'])('binds quote and atomic items in %s, in both modes',async(template)=>{
+  for(const mode of ['NATIVE_OPERATIONS','INTEGRATED_OPERATIONS']){
+   const h=await quoteFixture(template,mode);
+   const created=await h.service.create(h.ctx,h.req),q=created.quote;
+   expect(q).toMatchObject({tenantId:h.t,unitId:h.u,version:1,unitBinding:{profileVersion:1,assignmentVersion:1,operationMode:mode,boundBy:h.ctx.userId}});
+   expect(created.items[0]).toMatchObject({quoteId:q.id,unitId:h.u,totalMinor:5000});
+   expect(await h.service.get(h.ctx,q.id)).toEqual(created);
+   const sent=await h.service.send(h.ctx,q.id);
+   const accepted=await h.service.accept(h.ctx,q.id);
+   expect(accepted).toMatchObject({status:'ACCEPTED',version:3,unitBinding:q.unitBinding});
+   expect(sent.version).toBe(2);
+   const ref=h.db.collection('quotes').doc(q.id);
+   expect((await ref.collection('versions').get()).size).toBe(3);
+   await expect(h.quotes.update({...accepted,unitId:'unconfigured'},h.ctx)).rejects.toMatchObject({code:'QUOTE_VERSION_CONFLICT'});
+  }
+ },60000);
+ it('denies missing unit, foreign profile, viewer, inactive membership, inactive plan and mass assignment',async()=>{
+  const h=await quoteFixture();
+  const {unitId:_unit,...without}=h.req;
+  await expect(h.service.create(h.ctx,without)).rejects.toMatchObject({code:'COMMERCIAL_UNIT_REQUIRED'});
+  await expect(h.service.create(h.ctx,{...h.req,unitId:'unconfigured'})).rejects.toMatchObject({code:'COMMERCIAL_UNIT_NOT_CONFIGURED'});
+  await expect(h.service.create({...h.ctx,role:'VIEWER'},h.req)).rejects.toMatchObject({code:'COMMERCIAL_OPERATOR_REQUIRED'});
+  await expect(h.service.create(h.ctx,{...h.req,unitBinding:{}} as typeof h.req)).rejects.toMatchObject({code:'QUOTE_FIELDS_INVALID'});
+  await h.member.update({status:'INACTIVE'});
+  await expect(h.service.create(h.ctx,h.req)).rejects.toMatchObject({code:'COMMERCIAL_MEMBERSHIP_REQUIRED'});
+  await h.member.update({status:'ACTIVE'});
+  await h.subs.upsert({...h.sub,status:'EXPIRED'});
+  await expect(h.service.create(h.ctx,h.req)).rejects.toMatchObject({code:'COMMERCIAL_PLAN_FEATURE_REQUIRED'});
+  expect((await h.db.collection('quotes').where('tenantId','==',h.t).get()).empty).toBe(true);
+ },60000);
+ it('serializes quote transitions and denies stale catalog/immutable snapshots',async()=>{
+  const h=await quoteFixture(),q=(await h.service.create(h.ctx,h.req)).quote;
+  const attempts=await Promise.allSettled([h.service.send(h.ctx,q.id),h.service.send(h.ctx,q.id)]);
+  expect(attempts.filter(a=>a.status==='fulfilled')).toHaveLength(1);
+  const sent=await h.quotes.findById(h.t,q.id);
+  expect(sent?.version).toBe(2);
+  await expect(h.quotes.update({...sent!,status:'ACCEPTED',totalMinor:1},h.ctx)).rejects.toMatchObject({code:'QUOTE_VERSION_CONFLICT'});
+  const legacy={...q,id:'legacy-'+h.t};delete legacy.unitId;delete legacy.unitBinding;delete legacy.version;
+  await h.db.collection('quotes').doc(legacy.id).create(legacy);
+  await expect(h.service.send(h.ctx,legacy.id)).rejects.toMatchObject({code:'COMMERCIAL_LEGACY_QUOTE_READ_ONLY'});
+ },60000);
+ it('reserves one scoped PSP payment, verifies settlement/refund and persists immutable events, no real traffic',async()=>{
+  const h=await quoteFixture(),q=(await h.service.create(h.ctx,h.req)).quote;
+  await h.service.send(h.ctx,q.id);const accepted=await h.service.accept(h.ctx,q.id);
+  let request:ProviderPaymentRequest|undefined,calls=0,status:ProviderPaymentResult['status']='CONFIRMED',wrong=false;
+  const result=():ProviderPaymentResult=>({provider:'ASAAS',providerPaymentId:'synthetic-'+h.t,status,amountMinor:request!.amountMinor+(wrong?1:0),referenceId:h.t+':'+request!.referenceId});
+  const provider={id:'ASAAS',createPix:async(r:ProviderPaymentRequest)=>{calls++;request=r;return result();},getPaymentStatus:async()=>result()} as unknown as PaymentProviderInterface;
+  const payRepo=new FirestorePaymentRepository(),payment=new PaymentService(payRepo,new FirestorePaymentWebhookEventRepository(),
+   h.quotes,provider,undefined,undefined,{forNewPayment:async()=>provider,forNewPaymentWithBinding:async()=>({provider,bindingHash:'a'.repeat(64)}),forRecordedPayment:async()=>provider},
+   new FirestorePaymentCreationIntentRepository());
+  const req={unitId:h.u,quoteId:q.id,method:'PIX' as const,idempotencyKey:'pay-one'};
+  await expect(payment.create(h.ctx,{...req,unitId:'other'})).rejects.toMatchObject({code:'PAYMENT_SCOPED_QUOTE_REQUIRED'});
+  await h.subs.upsert({...h.sub,planCode:'BASIC'});
+  await expect(payment.create(h.ctx,req)).rejects.toMatchObject({code:'COMMERCIAL_PLAN_FEATURE_REQUIRED'});
+  expect(calls).toBe(0);
+  await h.activate();
+  const results=await Promise.allSettled([payment.create(h.ctx,req),payment.create(h.ctx,{...req,idempotencyKey:'pay-two'})]);
+  expect(results.filter(x=>x.status==='fulfilled')).toHaveLength(1);expect(calls).toBe(1);
+  const winner=results.find(x=>x.status==='fulfilled')!;if(winner.status!=='fulfilled')throw Error('missing payment');
+  const p=winner.value;
+  expect(p).toMatchObject({tenantId:h.t,unitId:h.u,quoteVersion:accepted.version,version:1,status:'PENDING',amountMinor:5000,unitBinding:accepted.unitBinding});
+  const events=h.db.collection('fiscalPaymentEvents').where('paymentId','==',p.id);
+  expect((await events.get()).empty).toBe(true);
+  wrong=true;await expect(payment.refresh(h.ctx,p.id)).rejects.toMatchObject({code:'PAYMENT_PROVIDER_RECONCILIATION_FAILED'});wrong=false;
+  const paid=await payment.refresh(h.ctx,p.id);
+  expect(paid).toMatchObject({version:2,status:'CONFIRMED',verificationSource:'PSP_GET'});
+  expect((await events.get()).docs[0].data()).toMatchObject({unitId:h.u,quoteVersion:3,paymentVersion:2,verificationSource:'PSP_GET',amountMinor:5000});
+  status='REFUNDED';const refunded=await payment.refresh(h.ctx,p.id);
+  expect(refunded).toMatchObject({status:'REFUNDED',version:3,confirmedAt:paid.confirmedAt});
+  expect((await events.get()).size).toBe(2);
+  expect((await h.db.collection('payments').doc(p.id).collection('versions').get()).size).toBe(3);
+  await expect(payRepo.update({...refunded,unitId:'other'},'REFUNDED')).rejects.toMatchObject({code:'PAYMENT_FINANCIAL_IDENTITY_CONFLICT'});
+ },60000);
+ it('keeps manual payment pending and does not attribute legacy accepted quotes',async()=>{
+  const h=await quoteFixture(),q=(await h.service.create(h.ctx,h.req)).quote;
+  await h.service.send(h.ctx,q.id);const accepted=await h.service.accept(h.ctx,q.id);
+  const methodSettings=new PaymentMethodsService(new FirestorePaymentMethodsRepository());
+  await methodSettings.update(h.ctx,{pixManualEnabled:false,cardOnDeliveryEnabled:false,cashOnDeliveryEnabled:true});
+  const provider={} as PaymentProviderInterface;
+  const payment=new PaymentService(new FirestorePaymentRepository(),new FirestorePaymentWebhookEventRepository(),
+   h.quotes,provider,undefined,methodSettings,undefined,new FirestorePaymentCreationIntentRepository());
+  const req={unitId:h.u,quoteId:q.id,method:'CASH_ON_DELIVERY' as const,idempotencyKey:'manual-one'};
+  const p=await payment.create(h.ctx,req);
+  expect(p).toMatchObject({unitId:h.u,provider:'OFFLINE',status:'PENDING',version:1});
+  expect(await payment.create(h.ctx,req)).toEqual(p);
+  expect((await h.db.collection('fiscalPaymentEvents').where('paymentId','==',p.id).get()).empty).toBe(true);
+  const legacy={...accepted,id:'legacy-'+h.t};delete legacy.unitId;delete legacy.unitBinding;delete legacy.version;
+  await h.db.collection('quotes').doc(legacy.id).create(legacy);
+  await expect(payment.create(h.ctx,{...req,quoteId:legacy.id,idempotencyKey:'legacy'})).rejects.toMatchObject({code:'PAYMENT_SCOPED_QUOTE_REQUIRED'});
  },60000);
 });

@@ -1,4 +1,5 @@
 import { ApplicationError } from '../infrastructure/errors';
+import {isCommercialBinding,sameCommercialBinding} from '../finance/commercialUnit';
 import { Payment } from '../payments/model';
 import { QuoteItemRepository, QuoteRepository } from '../quotes/contracts';
 import { PaymentConfirmationObserver, SalesFiscalHandoffRepository } from './contracts';
@@ -56,7 +57,7 @@ export class SalesFiscalHandoffService implements PaymentConfirmationObserver {
         message: 'Fiscal handoff requires an accepted quote.',
       });
     }
-    if (quote.customerId !== payment.customerId || quote.totalMinor !== payment.amountMinor || quote.currency !== payment.currency || quote.unitId!==payment.unitId || payment.unitId!==undefined&&quote.version!==payment.quoteVersion) {
+    if (quote.customerId !== payment.customerId || quote.totalMinor !== payment.amountMinor || quote.currency !== payment.currency || quote.unitId!==payment.unitId || payment.unitId!==undefined&&(quote.version!==payment.quoteVersion||!isCommercialBinding(payment.unitBinding)||!sameCommercialBinding(quote.unitBinding,payment.unitBinding))) {
       throw new ApplicationError({
         category: 'CONFLICT',
         code: 'FISCAL_SETTLEMENT_SOURCE_MISMATCH',

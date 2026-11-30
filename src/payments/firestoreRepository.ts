@@ -64,6 +64,8 @@ async function verifyScopedPayment(db:Firestore,tx:Transaction,p:Payment){
   i.amountMinor!==p.amountMinor||i.method!==p.method||i.providerId!==p.provider||i.idempotencyKey!==p.idempotencyKey||
   i.merchantBindingHash!==p.merchantBindingHash||!sameCommercialBinding(i.unitBinding,p.unitBinding))
    conflict('PAYMENT_SCOPED_BINDING_INVALID');
+ const version=await tx.get(quote.ref.collection('versions').doc(String(q.version)));
+ if(!version.exists||!isDeepStrictEqual(version.data(),q))conflict('PAYMENT_SCOPED_BINDING_INVALID');
 }
 export class FirestorePaymentRepository implements PaymentRepository{
  async listByTenant(tenantId:string){

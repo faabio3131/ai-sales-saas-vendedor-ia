@@ -145,3 +145,7 @@ Preparação histórica privada e somente leitura: reconstrução de evidências
 ## Decisão do Diretor — Financeiro Horizontal — 30/11/2026
 
 CI #773 (46422115383) do SHA c0f83538b12a35b23896297d061af0c10c6c057f: SUCCESS 47/47. ADR financeira horizontal explicitamente aprovada pelo Diretor. FH-01 autorizado; FH-02 a FH-04 definidos na ADR e sujeitos aos gates internos. A revisão do CRM remanescente está preservada; Claude Code apenas na certificação integral final. Sem merge/deploy/cobranças reais.
+
+### FH-01 — candidata: vínculo unitário e histórico comercial
+
+Implementação: nova cotação recebe unidade explícita validada transacionalmente por membership vigente, perfil, capability CORE_CUSTOMERS e entitlement QUOTE; itens e revisão inicial atômicos, alterações CAS e revisões imutáveis. Pagamento requer cotação aceita vinculada e PAYMENTS, reserva única por cotação e idempotência, herda unidade/binding/versão da cotação, persiste versões e fatos PSP confirmados/estornados com escopo. Métodos manuais permanecem pendentes; live PSP de cotações continua bloqueado. Legado não reatribuído; leitura histórica preservada. Testes emulador incluem seis verticais/dois modos, negativa de RBAC e plano, concorrência, PSP sintético, estorno e isolamento. Nova CI integral obrigatória. FH-02/03/04 ainda pendentes: identidade PSP global cross-domain/unidade, reconciliar histórico sem unidade, estratégia de projeção e recuperação, ledger horizontal, paridade T05, API/UI/IA e gates de escala. Nenhuma alteração de produção ou certificação final antecipada.

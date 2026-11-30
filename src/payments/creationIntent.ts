@@ -1,6 +1,7 @@
 import {ensureFirebaseAdminApp} from '../infrastructure/firebaseAdmin';
 import {getFirestore} from 'firebase-admin/firestore';
 import {createHash} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
 import {ApplicationError} from '../infrastructure/errors';
 import type {TenantContext} from '../types/contracts';
 import type {Quote} from '../quotes/model';
@@ -46,6 +47,15 @@ export class FirestorePaymentCreationIntentRepository implements PaymentCreation
     intent.paymentId!==createHash('sha256').update(JSON.stringify([s.tenantId,intent.idempotencyKey])).digest('hex')||
     (intent.providerId!=='OFFLINE'&&!/^[a-f0-9]{64}$/.test(intent.merchantBindingHash??'')))
      return commercialDenied('PAYMENT_QUOTE_BINDING_MISMATCH','CONFLICT');
+   const version=await tx.get(quote.ref.collection('versions').doc(String(q.version)));
+   if(!version.exists||!isDeepStrictEqual(version.data(),q))return commercialDenied('PAYMENT_QUOTE_BINDING_MISMATCH','CONFLICT');
+   if(intent.providerId==='OFFLINE'){
+    const m=await tx.get(db.collection('paymentMethodSettings').doc(s.tenantId));
+    if(m.get('tenantId')!==s.tenantId||!(
+      intent.method==='PIX_MANUAL'&&m.get('pixManualEnabled')===true&&typeof m.get('pixKey')==='string'&&m.get('pixKey').trim()||
+      intent.method==='CARD_ON_DELIVERY'&&m.get('cardOnDeliveryEnabled')===true||
+      intent.method==='CASH_ON_DELIVERY'&&m.get('cashOnDeliveryEnabled')===true))return commercialDenied('PAYMENT_METHOD_DISABLED');
+   }else if(!['PIX','PAYMENT_LINK'].includes(intent.method))return commercialDenied('PAYMENT_METHOD_DISABLED');
    if(prior.exists||byQuote.exists||payment.exists)return commercialDenied('PAYMENT_CREATION_UNCERTAIN','CONFLICT');
    // Distinct idempotency keys cannot create a second payment for a quote.
    tx.create(ref,intent);tx.create(reservation,{...s,quoteId:q.id,paymentId:intent.paymentId,quoteVersion:q.version});

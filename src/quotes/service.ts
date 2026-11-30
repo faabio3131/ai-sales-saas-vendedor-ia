@@ -32,6 +32,7 @@ export class QuoteService {
     const quote = await this.quotes.findById(tenantId, quoteId);
     if (!quote) throw new ApplicationError({ category: 'NOT_FOUND', code: 'QUOTE_NOT_FOUND', message: 'Quote not found.' });
     const items = await this.quoteItems.listByQuote(tenantId, quote.id);
+    if(items.some(i=>i.tenantId!==tenantId||i.quoteId!==quote.id||i.unitId!==quote.unitId))return commercialDenied('QUOTE_ITEM_SOURCE_MISMATCH','CONFLICT');
     return { quote, items };
   }
 
@@ -41,13 +42,13 @@ export class QuoteService {
       return commercialDenied('QUOTE_FIELDS_INVALID','VALIDATION');
     const scope=this.quotes.createScoped?commercialScope(context,input.unitId):undefined;
     if(!scope&&input.unitId!==undefined)return commercialDenied('COMMERCIAL_UNIT_AUTHORITY_REQUIRED');
-    if (typeof input.customerId!=='string'||!input.customerId.trim()) throw new ApplicationError({ category: 'VALIDATION', code: 'QUOTE_CUSTOMER_REQUIRED', message: 'Customer is required.' });
+    if (typeof input.customerId!=='string'||!input.customerId.trim()||input.customerId.includes('/')) throw new ApplicationError({ category: 'VALIDATION', code: 'QUOTE_CUSTOMER_REQUIRED', message: 'Customer is required.' });
     if (!Array.isArray(input.items) || input.items.length === 0 || input.items.length>100) throw new ApplicationError({ category: 'VALIDATION', code: 'QUOTE_ITEMS_REQUIRED', message: 'At least one quote item is required.' });
 
     const customer = await this.customers.findById(tenantId, input.customerId.trim());
     if (!customer) throw new ApplicationError({ category: 'NOT_FOUND', code: 'CUSTOMER_NOT_FOUND', message: 'Customer not found.' });
 
-    if(input.opportunityId!==undefined&&(typeof input.opportunityId!=='string'||!input.opportunityId.trim()))return commercialDenied('QUOTE_FIELDS_INVALID','VALIDATION');
+    if(input.opportunityId!==undefined&&(typeof input.opportunityId!=='string'||!input.opportunityId.trim()||input.opportunityId.includes('/')))return commercialDenied('QUOTE_FIELDS_INVALID','VALIDATION');
     if (input.opportunityId) {
       const opportunity = await this.opportunities.findById(tenantId, input.opportunityId);
       if (!opportunity) throw new ApplicationError({ category: 'NOT_FOUND', code: 'OPPORTUNITY_NOT_FOUND', message: 'Opportunity not found.' });
@@ -58,7 +59,7 @@ export class QuoteService {
     const items: QuoteItem[] = [];
     for (const inputItem of input.items) {
       if(!inputItem||typeof inputItem!=='object'||Array.isArray(inputItem)||Object.keys(inputItem).some(k=>!['catalogItemId','quantity'].includes(k)))return commercialDenied('QUOTE_FIELDS_INVALID','VALIDATION');
-      if (typeof inputItem.catalogItemId!=='string'||!inputItem.catalogItemId.trim()) throw new ApplicationError({ category: 'VALIDATION', code: 'QUOTE_CATALOG_ITEM_REQUIRED', message: 'Catalog item is required.' });
+      if (typeof inputItem.catalogItemId!=='string'||!inputItem.catalogItemId.trim()||inputItem.catalogItemId.includes('/')) throw new ApplicationError({ category: 'VALIDATION', code: 'QUOTE_CATALOG_ITEM_REQUIRED', message: 'Catalog item is required.' });
       if (!Number.isSafeInteger(inputItem.quantity) || inputItem.quantity <= 0) throw new ApplicationError({ category: 'VALIDATION', code: 'QUOTE_QUANTITY_INVALID', message: 'Quantity must be a positive integer.' });
       const catalogItem = await this.catalog.findById(tenantId, inputItem.catalogItemId.trim());
       if (!catalogItem || !catalogItem.active) throw new ApplicationError({ category: 'NOT_FOUND', code: 'CATALOG_ITEM_NOT_AVAILABLE', message: 'Catalog item is not available.' });
@@ -85,7 +86,7 @@ export class QuoteService {
     if (!Number.isSafeInteger(subtotalMinor)||!Number.isSafeInteger(discountMinor) || discountMinor < 0 || discountMinor > subtotalMinor) {
       throw new ApplicationError({ category: 'VALIDATION', code: 'QUOTE_DISCOUNT_INVALID', message: 'Discount is invalid.' });
     }
-    if (input.validUntil && Number.isNaN(Date.parse(input.validUntil))) {
+    if (input.validUntil!==undefined&&(typeof input.validUntil!=='string'||!Number.isFinite(Date.parse(input.validUntil)))) {
       throw new ApplicationError({ category: 'VALIDATION', code: 'QUOTE_VALID_UNTIL_INVALID', message: 'Quote validity date is invalid.' });
     }
 
@@ -100,7 +101,7 @@ export class QuoteService {
       subtotalMinor,
       discountMinor,
       totalMinor: subtotalMinor - discountMinor,
-      ...(input.validUntil?{validUntil:input.validUntil}:{}),
+      ...(input.validUntil?{validUntil:new Date(input.validUntil).toISOString()}:{}),
       createdAt: now,
       updatedAt: now,
     };
