@@ -55,3 +55,46 @@ Ambiente local: Node 24.22.3 e Java 21.0.13.1, distinto do Node 22 da CI. A sond
 Uma rodada preliminar de 12 contratos por braço obteve 24 asserções satisfeitas, mas os dois subprocessos terminaram com exit 1: indisponibilidade persistente durante a primeira leitura de uma transação readOnly produziu uma rejeição interna não tratada do SDK. Essa rodada foi **FAILURE**, não aprovação. O defeito ocorreu com e sem candidato e não foi corrigido ou suprimido. O teste de orçamento passou a provocar indisponibilidade na leitura subsequente, após adquirir o ID; assim mede o orçamento pretendido sem confundir esse caminho com a falha readOnly inicial. O risco inicial continua registrado e impede alegação de correção integral de falhas do SDK.
 
 Após essas correções, validação dirigida dos quatro cenários afetados em dois processos resultou em 8/8 contratos e exit 0 nos dois braços: aborto de transação existente, leituras plain/readTime fora do override e orçamento persistente após aquisição. O observador contou exatamente as requisições recebidas pelo servidor sintético. Controle: códigos 10→3→3, um callback, nenhum commit. Candidato: código 10, dois callbacks, nova transação e um commit sintético. Orçamento persistente: 16/6 RPCs totais (primeira leitura bem-sucedida + 15/5 falhas), código 14 final nos dois modos. A CI executará a versão final completa, 12 contratos por braço, sem filtro. Esses testes não substituem armazenamento/atomicidade do emulador.
+
+## Resultado do transporte BatchGetDocuments — mecanismo confirmado
+
+[Run 46490076452](https://github.com/faabio3131/ai-sales-saas-vendedor-ia/actions/runs/46490076452), SHA `4ebf7c4af846462f587a15c955006094c0f76389`, primeira tentativa. Resultado global FAILURE, preservando as falhas dos controles:
+
+| Transporte / bloco | SDK | T11 | Resultado |
+| --- | --- | --- | --- |
+| default / 1 | 24/24 | FAIL | FAILURE |
+| default / 2 | 24/24 | PASS | SUCCESS |
+| default / 3 | 22/24 | PASS | FAILURE |
+| candidate / 1 | 24/24 | PASS | SUCCESS |
+| candidate / 2 | 24/24 | PASS | SUCCESS |
+| candidate / 3 | 24/24 | PASS | SUCCESS |
+
+O contrato determinístico separado passou 24/24 verificações, com exit 0 nos dois subprocessos. Os resultados de carga natural são 70/72 SDK e 2/3 suítes T11 no controle, 72/72 SDK e 3/3 T11 no candidato. Os testes originais continuaram inalterados.
+
+No [controle / bloco 3](https://github.com/faabio3131/ai-sales-saas-vendedor-ia/actions/runs/46490076452/job/142099994408), `shared/parallel n=8 rep=1` e `rep=2` tiveram uma rejeição terminal código 3, embora cada estado final registrasse 1/1 criação e 4/4 documentos. O trace natural, sem falha injetada, identifica no processo 2581 a mesma transação simbólica `T32` e documento `D19`:
+
+| RPC | Início relativo (ms) | Erro relativo (ms) | Código | Headers / respostas |
+| --- | --- | --- | --- | --- |
+| 123 | 19743 | 21758 | 10 ABORTED | false / 0 |
+| 147 | 24689 | 24697 | 3 INVALID_ARGUMENT | false / 0 |
+| 154 | 29417 | 29421 | 3 INVALID_ARGUMENT | false / 0 |
+
+Isso confirma nesta carga o mecanismo anteriormente hipotético: o transporte repete uma leitura com ID encerrado e substitui o aborto original pelo erro permanente que chega ao runner. Outra transação (`T17`) teve leituras paralelas com códigos 13 e 10, seguidas por código 3 no ID antigo. Portanto um código 3 bruto de uma leitura antiga não é, isoladamente, falha terminal; é necessário verificar o resultado da transação e a coerência do estado. O candidato natural não registrou erros de leitura nesta amostra: sua ausência de rejeições complementa o contrato determinístico, mas não demonstra uma recuperação natural específica que o trace não observou.
+
+### Lacuna encontrada no T11: RunQuery
+
+O [controle / bloco 1](https://github.com/faabio3131/ai-sales-saas-vendedor-ia/actions/runs/46490076452/job/142099994656) falhou em `src/scheduling/firestoreRepository.ts:69`, na consulta `trx.get(...collection('versions').where(...))`. O stack passa por `retry-request`, `QueryUtil`, `Transaction.getQueryFn`; os logs do emulador registram duas falhas `reuseExisting -> create -> runQuery`. O observador e o override dessa rodada cobriam somente BatchGetDocuments, por isso não fornecem o primeiro código da consulta nem qualificam o transporte RunQuery.
+
+A fonte instalada do SDK 9.4.1 confirma que RunQuery também passa por `Firestore.requestStream`. A requisição distingue `transaction`, `newTransaction` e `readTime`, e a retomada por cursor em QueryUtil já exclui consultas transacionais. Isso sustenta uma expansão estritamente para RunQuery com `transaction` ou `newTransaction`, preservando consultas comuns e com `readTime`. A candidata BatchGet isolada não é promovida como solução completa.
+
+## Experimento focado RunQuery pré-definido
+
+O workflow passa a chamar-se `Firestore transaction query diagnostic`, mantendo seu arquivo e branch diagnósticos. A mudança material desta fase é estender o override e o observador a `runQuery` transacional. Mantêm-se emulador 1.19.8, Java 21, Node 22, grafo travado, regras, concorrência e todos os asserts canônicos.
+
+- Default/candidate × três blocos novos, cada um executando o T11 original; seis suítes planejadas. Cada log deve conter invocações RunQuery e resumo do observador.
+- Não repetir as 144 sondas SDK já concluídas sem uma nova hipótese sobre BatchGetDocuments. A validação cumulativa da correção instalada continuará incluindo as sondas originais.
+- Manter o contrato determinístico documental de 24 verificações e o probe de isolamento existente, com seus limites já registrados. A regressão permanente acrescentará contratos de consultas existentes/lazy, erros permanentes, consultas parciais/vazias e controles plain/readTime.
+- O candidato usa `noResponseRetries=0` somente em BatchGetDocuments/RunQuery com transação; consulta comum ou com apenas `readTime` mantém suas opções. Sem habilitar o motor alternativo do GAX, alterar códigos do runner ou ignorar rejeições.
+- Preserve todos os resultados, inclusive falhas do controle. Uma rodada sem falhas não comprova ausência de intermitência. Não exigir zero código 3 bruto de RPC antigo quando a transação puder terminar corretamente.
+
+Smoke local da expansão: T11 original passou, exit 0, com RunQuery observado, Node 24.22.3 e Java 21.0.13.1. É evidência local; a comparação Node 22 e a CI da integração permanente ainda estão pendentes neste commit. PR #44 e seus gates permanecem inalterados nesta branch diagnóstica.

@@ -1,4 +1,4 @@
-name: Firestore transaction transport diagnostic
+name: Firestore transaction query diagnostic
 on:
   push:
     branches: ['diag/t13-firestore-emulator-ab-20261130']
@@ -108,7 +108,7 @@ jobs:
           node scripts/t13FirestoreEmulatorIntegrity.mjs /tmp/firestore-emulator.jar
           bash -n scripts/diagnostics/firestoreEmulatorABHarness.sh
           node --check scripts/diagnostics/firestoreTransactionalReadTransport.cjs
-      - name: Fixed experiment - T11 and all four unchanged SDK cells
+      - name: Focused query experiment - unchanged T11
         run: |
           set -euo pipefail
           printf '%s\n' 'DIAG_EXPERIMENT natural-emulator-no-fault-injection'
@@ -124,19 +124,13 @@ jobs:
               status=1
             fi
           }
-          run_case t11 timeout 300s npm test -- tests/t11FirestoreEmulator.test.ts
-          for scope in shared disjoint; do
-            for reads in parallel batched; do
-              run_case "sdk-$scope-$reads" env DIAG_SCOPE="$scope" DIAG_READS="$reads" timeout 300s node scripts/t13FirestoreSdkContention.mjs
-            done
-          done
-          grep -h 'SDK_PROBE {' diag-evidence/sdk-*.log > diag-evidence/probes.jsonl || true
-          test "$(wc -l < diag-evidence/probes.jsonl)" = 24
-          test "$(wc -l < diag-evidence/cases.tsv)" = 5
-          for log in diag-evidence/sdk-*.log; do
-            grep -q '"event":"rpc_start"' "$log"
-            grep -q '"event":"observer_summary"' "$log"
-          done
+          run_case t11 timeout 300s npm test -- tests/t11FirestoreEmulator.test.ts --reporter=default --silent=false
+          test "$(wc -l < diag-evidence/cases.tsv)" = 1
+          grep -q '"event":"rpc_start".*"method":"runQuery"' diag-evidence/t11.log
+          if test "$DIAG_TRANSPORT_MODE" = candidate; then
+            grep -q '"event":"scoped_override".*"method":"runQuery"' diag-evidence/t11.log
+          fi
+          grep -q '"event":"observer_summary"' diag-evidence/t11.log
           test "$status" = 0
       - name: Transaction isolation regression probe
         if: always() && steps.artifact_identity.outcome == 'success'
@@ -147,7 +141,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: firestore-transport-${{ matrix.transport }}-block-${{ matrix.block }}
+          name: firestore-query-${{ matrix.transport }}-block-${{ matrix.block }}
           path: diag-evidence/
           retention-days: 30
           if-no-files-found: error
