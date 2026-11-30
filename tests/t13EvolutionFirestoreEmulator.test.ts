@@ -18,6 +18,9 @@ import {verifyEvolutionMemoryReference} from '../src/channels/evolutionMemoryEvi
 import {verifyEvolutionCommercialConfirmation,evolutionCommercialRiskSignals} from '../src/governance/evolutionTrust';
 import {FirestoreScopedMemoryRepository} from '../src/business/firestoreRepository';
 import type {ScopedCustomerMemory} from '../src/business/memoryModel';
+import {EvolutionCoreDraftAuthority} from '../src/governance/evolutionCoreDraft';
+import {foodOrderPreview} from '../src/channels/evolutionFoodOrderPreview';
+import {receiptId} from '../src/governance/validation';
 
 const enabled=process.env.T10_FIRESTORE_EMULATOR==='true';
 if(enabled&&(process.env.FIRESTORE_EMULATOR_HOST!=='127.0.0.1:8089'||
@@ -383,6 +386,76 @@ describe.skipIf(!enabled)('Evolution real Firestore atomic inbound, CRM and outb
   expect((await db.collection('evolutionAttendanceOutbox').doc(fresh.id).get()).get('fulfillmentVersion')).toBe(2);
   await worker.finish(active!,'SENT',Date.now(),'preview-synthetic');
   expect((await db.collection('orders').where('tenantId','==',s.tenantId).get()).empty).toBe(true);
+ },60000);
+ it('commits a service-authorized draft, T07 receipt, sequence and reserved response atomically, never a payment',async()=>{
+  const db=getFirestore(ensureFirebaseAdminApp()),s={tenantId:'core_'+randomUUID().replace(/-/g,''),unitId:'main'},inbound=new FirestoreEvolutionStore();
+  const ownerPhone='5511'+String(Math.floor(100000000+Math.random()*899999999)),sender=ownerPhone==='5511999999999'?'5511888888888':'5511999999999';
+  const env={...process.env,EVOLUTION_CORE_AUTONOMY_ENABLED:'true',EVOLUTION_PAIRING_ENABLED:'true',EVOLUTION_INBOUND_ENABLED:'true',EVOLUTION_ATTENDANCE_ENABLED:'true',ATENDEVENDE_PILOT_LIVE_ENABLED:'true',ATENDEVENDE_PILOT_GO_LIVE_APPROVED:'true'};
+  const authority=EvolutionCoreDraftAuthority.forEmulator(env),worker=new FirestoreEvolutionAttendanceStore(db,authority);
+  await inbound.acquire(s,'core-connect',true,'connect');await inbound.finish(s,'core-connect','CONNECTED',ownerPhone);
+  const at=new Date().toISOString(),key=channelDocId(s.tenantId,s.unitId);
+  const profile:BusinessProfileRevision={...s,version:1,effectiveFrom:at,createdAt:at,createdBy:'owner',identity:{assistantName:'Fixture',voiceStyle:'PROFESSIONAL'},capabilityRegistry:{vertical:'FOOD_SERVICE',capabilities:['FOOD_SERVICE','ORDERING','DELIVERY'],operationMode:'NATIVE_OPERATIONS',integrationStatus:'NOT_CONFIGURED'},policy:{timezone:'America/Sao_Paulo',locale:'pt-BR',memoryRetentionDays:90,personalMemoryDefault:'DENY',prohibitUnverifiedClaims:true},facts:[]};
+  const catalog:import('../src/commerce/model').UnitCatalogRevision={...s,version:1,effectiveFrom:at,createdAt:at,createdBy:'owner',currency:'BRL',items:[{id:'meal',name:'Marmita',kind:'ITEM',active:true,priceMinor:2590}],deliveryZones:[{id:'centro',name:'Centro',active:true,feeMinor:600}],promotions:[]};
+  const settings:import('../src/fulfillment/model').UnitFulfillmentSettings={...s,version:1,operationMode:'NATIVE_OPERATIONS',postalRanges:[{zoneId:'centro',fromCep:'01001000',toCep:'01001999'}],prepMinutes:20,deliveryMinutes:15,pickupMinutes:5,activeOperations:0,createdBy:'owner',updatedAt:at};
+  const cap:import('../src/capabilities/model').CapabilityAssignment={...s,schemaVersion:1,version:1,templateId:'FOOD_SERVICE_STD',templateVersion:1,vertical:'FOOD_SERVICE',state:'ENABLED_INTERNAL',enabledCapabilities:['CORE_AI_ASSIST','CORE_KNOWLEDGE','CORE_CUSTOMERS','FOOD_ORDERING','FOOD_DELIVERY'],pendingCapabilities:[],operationMode:'NATIVE_OPERATIONS',profileVersion:1,createdAt:at,createdBy:'owner',reason:'fixture autorizado'};
+  const policy:import('../src/governance/model').AutonomyPolicy={...s,version:1,mode:'AUTONOMOUS_GOVERNED',allowedTools:['ORDER_DRAFT'],maxOrderMinor:10000,maxPaymentMinor:0,updatedBy:'owner',updatedAt:at};
+  const cat=db.collection('unitCommerceCatalogs').doc(key),business=db.collection('businessProfiles').doc(key),caps=db.collection('unitCapabilityAssignments').doc(key),conf=db.collection('unitFulfillmentSettings').doc(key),pol=db.collection('governanceUnitPolicies').doc(key),sub=db.collection('subscriptions').doc(s.tenantId);
+  await Promise.all([business.create({...s,latestVersion:1}),business.collection('versions').doc('1').create(profile),caps.create({...s,latestVersion:1}),caps.collection('versions').doc('1').create(cap),
+   sub.create({id:s.tenantId,tenantId:s.tenantId,status:'ACTIVE',planCode:'PREMIUM',periodStart:'2020-01-01T00:00:00Z',periodEnd:'2099-01-01T00:00:00Z',createdAt:at,updatedAt:at}),
+   cat.create({...s,latestVersion:1}),cat.collection('versions').doc('1').create(catalog),conf.create(settings),pol.create(policy)]);
+  const text='quero 2 Marmita para entrega em Rua Teste 123 CEP 01001000',preview=foodOrderPreview(text,catalog,profile,settings)!;
+  const auth={profile,capabilityVersion:1,foodCatalog:catalog,foodFulfillment:settings};
+  const reply={text:preview.text,source:'APPROVED_CATALOG' as const,profileVersion:1,catalogVersion:1,fulfillmentVersion:1};
+  const event=async(label:string,phone=sender,body=text)=>{
+   const e={externalMessageId:label+'_'+randomUUID(),sender:phone,text:body,occurredAt:new Date().toISOString()};
+   await inbound.persist(s,e.externalMessageId,e);
+   return (await db.collection('evolutionInboundInbox').doc(attendanceIds(s,e).id).get()).data() as AttendanceJob;
+  };
+  const orders=()=>db.collection('orders').where('tenantId','==',s.tenantId).get();
+  const receipts=()=>db.collection('governanceToolReceipts').where('tenantId','==',s.tenantId).get();
+  const claim=async(j:AttendanceJob)=>{const c=await worker.claim(j,'claim_'+randomUUID(),Date.now());expect(c).not.toBeNull();return c!;};
+  // No plan entitlement or no approved policy: read-only response, no write.
+  await sub.update({planCode:'BASIC'});
+  const denied=await claim(await event('core_denied'));
+  expect(await worker.reserve(denied,reply,auth,Date.now())).toBe('RESERVED');
+  await worker.finish(denied,'SENT',Date.now(),'preview_only');
+  expect((await orders()).empty).toBe(true);expect((await receipts()).empty).toBe(true);
+  await sub.update({planCode:'PREMIUM'});await pol.update({mode:'COPILOT'});
+  const copilot=await claim(await event('core_copilot'));
+  expect(await worker.reserve(copilot,reply,auth,Date.now())).toBe('RESERVED');
+  await worker.finish(copilot,'SENT',Date.now(),'preview_copilot');
+  expect((await orders()).empty).toBe(true);await pol.update({mode:'AUTONOMOUS_GOVERNED'});
+  const j=await claim(await event('core_allowed'));
+  const result=await worker.reserve(j,reply,auth,Date.now());
+  expect(result).toMatchObject({status:'RESERVED'});
+  if(typeof result==='string')throw Error('missing canonical draft response');
+  const orderId='order_'+attendanceHash('core-draft',j.id),id=receiptId(s,'core_draft_'+j.id),out=db.collection('evolutionAttendanceOutbox').doc(j.id);
+  const order=(await db.collection('orders').doc(orderId).get()).data() as Order;
+  expect(order).toMatchObject({...s,customerId:j.customerId,id:orderId,status:'DRAFT',totalMinor:5780,version:1,orderNumber:1,paymentState:'NOT_REQUESTED',productionState:'NOT_DISPATCHED'});
+  expect(order.createdBy).toMatch(/^service:/);
+  expect((await db.collection('governanceToolReceipts').doc(id).get()).data()).toMatchObject({...s,actorKind:'SERVICE',sourceEventId:j.id,sessionEpoch:j.sessionEpoch,status:'COMPLETED',policyVersion:1,result:{orderId,totalMinor:5780,status:'DRAFT'}});
+  expect((await out.get()).data()).toMatchObject({status:'RESERVED',text:result.text,coreDraft:{orderId,receiptId:id,orderVersion:1,policyVersion:1}});
+  expect(result.text).toContain('CONFIRMO PEDIDO '+orderId+' TOTAL 5780 CENTAVOS');
+  await authority.verifySend(db,j,(await out.get()).get('coreDraft'),result.text,Date.now());
+  await pol.update({version:2});
+  await expect(authority.verifySend(db,j,(await out.get()).get('coreDraft'),result.text,Date.now())).rejects.toMatchObject({code:'AUTONOMY_CORE_AUTHORITY_CHANGED'});
+  await pol.update({version:1});
+  expect(await worker.reserve(j,reply,auth,Date.now())).toBe('STALE');
+  await worker.finish(j,'SENT',Date.now(),'core_synthetic');
+  const duplicate=await claim(await event('core_new_message'));
+  await expect(worker.reserve(duplicate,reply,auth,Date.now())).rejects.toMatchObject({code:'AUTONOMY_ACTIVE_DRAFT_REQUIRES_REVIEW'});
+  expect((await db.collection('evolutionAttendanceOutbox').doc(duplicate.id).get()).exists).toBe(false);
+  expect((await orders()).size).toBe(1);expect((await receipts()).size).toBe(1);
+  await worker.finish(duplicate,'HANDOFF',Date.now());
+  // New customer, same tenant, risk persists and prevents atomic draft/outbox.
+  const other=sender==='5511777777777'?'5511666666666':'5511777777777';
+  await event('core_risk',other,'Tenho alergia a amendoim');
+  const risky=await claim(await event('core_risk_order',other));
+  await expect(worker.reserve(risky,reply,auth,Date.now())).rejects.toMatchObject({code:'AUTONOMY_CORE_AUTHORITY_CHANGED'});
+  expect((await orders()).size).toBe(1);expect((await receipts()).size).toBe(1);
+  expect((await db.collection('evolutionAttendanceOutbox').doc(risky.id).get()).exists).toBe(false);
+  expect((await db.collection('orderPayments').where('tenantId','==',s.tenantId).get()).empty).toBe(true);
+  expect((await db.collection('productionOperations').where('tenantId','==',s.tenantId).get()).empty).toBe(true);
  },60000);
  it('binds inbound work to the verified session and suppresses old jobs after a new pairing',async()=>{
   const db=getFirestore(ensureFirebaseAdminApp()),s={tenantId:'evo_epoch_'+randomUUID().replace(/-/g,''),unitId:'main'};

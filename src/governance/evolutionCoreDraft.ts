@@ -18,7 +18,7 @@ import {deny,receiptId,hashRequest,validateToolRequest} from './validation';
 import type {AutonomyPolicy,ToolReceipt} from './model';
 import {pilotLiveFeatureEnabled} from '../operations/pilotFlags';
 
-const fail=():never=>deny('AUTONOMY_CORE_AUTHORITY_CHANGED','CONFLICT');
+function fail():never{return deny('AUTONOMY_CORE_AUTHORITY_CHANGED','CONFLICT');}
 const money=(n:number)=>new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(n/100);
 const scopeMatch=(v:{tenantId:string;unitId:string}|undefined,j:AttendanceJob)=>!!v&&v.tenantId===j.tenantId&&v.unitId===j.unitId;
 function currentVersion(row:DocumentSnapshot,j:AttendanceJob,v:number){return row.get('tenantId')===j.tenantId&&row.get('unitId')===j.unitId&&row.get('latestVersion')===v&&Number.isSafeInteger(v)&&v>0;}
@@ -91,7 +91,7 @@ export class EvolutionCoreDraftAuthority{
   const profile=profileRow.data() as BusinessProfileRevision|undefined,catalog=catRow.data() as UnitCatalogRevision|undefined,cap=capRow.data() as CapabilityAssignment|undefined;
   if(!profile||!catalog||!liveRevision(profile,j,auth.profile.version,at)||!liveRevision(catalog,j,preview.catalogVersion,at)||
    profile.policy.prohibitUnverifiedClaims!==true||!profile.capabilityRegistry.capabilities.includes('FOOD_SERVICE')||
-   !cap||!scopeMatch(cap,j)||cap.schemaVersion!==1||cap.version!==auth.capabilityVersion||cap.templateId!=='FOOD_SERVICE_STD'||cap.templateVersion!==1||cap.vertical!=='FOOD_SERVICE'||cap.state!=='ENABLED_INTERNAL'||cap.operationMode!==profile.capabilityRegistry.operationMode||
+   !cap||!scopeMatch(cap,j)||cap.schemaVersion!==1||cap.version!==auth.capabilityVersion||cap.profileVersion!==profile.version||cap.templateId!=='FOOD_SERVICE_STD'||cap.templateVersion!==1||cap.vertical!=='FOOD_SERVICE'||cap.state!=='ENABLED_INTERNAL'||cap.operationMode!==profile.capabilityRegistry.operationMode||
    !['CORE_AI_ASSIST','CORE_CUSTOMERS','CORE_KNOWLEDGE','FOOD_ORDERING'].every(x=>cap.enabledCapabilities.includes(x as CapabilityAssignment['enabledCapabilities'][number])))fail();
   let settings:UnitFulfillmentSettings|undefined;
   if(preview.fulfillment.kind==='DELIVERY'){

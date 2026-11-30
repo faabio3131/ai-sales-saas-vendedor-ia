@@ -137,6 +137,13 @@ describe('Evolution attendance bridge',()=>{
   expect(contactCommand('AUTORIZO ATENDIMENTO WHATSAPP')).toBe('OPT_IN');
   expect(contactCommand('AUTORIZO MEMÓRIA COMERCIAL')).toBeNull();
  });
+ it('sends only the canonical text returned by the atomic reservation, not the preliminary preview',async()=>{
+  const h=harness();
+  vi.mocked(h.store.reserve).mockResolvedValueOnce({status:'RESERVED',text:'Rascunho registrado: confirmação necessária'});
+  const result=await h.worker.runOnce();
+  expect(result.sent).toBe(1);
+  expect(h.ports.send).toHaveBeenCalledWith(expect.objectContaining({id:job().id}),'Rascunho registrado: confirmação necessária');
+ });
  it('does not read or send anything when the worker is disabled',async()=>{
   const h=harness();vi.mocked(h.ports.enabled).mockReturnValue(false);
   expect((await h.worker.runOnce()).processed).toBe(0);
