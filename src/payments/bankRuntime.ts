@@ -14,6 +14,7 @@ import {PaymentService} from './service';
 import {FirestoreVerifiedWebhookLedger} from './webhookLedger';
 import {FirestoreMultisectorWebhookService} from './multisectorWebhook';
 import {FirestoreVerifiedWebhookRecoveryRepository} from './webhookRecovery';
+import {FirestoreProviderIdentityLookup} from './providerIdentity';
 
 export function createBankPaymentRuntime(){
  const payments=new FirestorePaymentRepository();
@@ -31,5 +32,5 @@ export function createBankPaymentRuntime(){
  return {payments,connections,vault,resolver,service,audit:new FirestoreVerifiedWebhookLedger(),
   orderPayments:orderRuntime.store,orderService:orderRuntime.service,
   multisector:new FirestoreMultisectorWebhookService(resolver),
-  recovery:new FirestoreVerifiedWebhookRecoveryRepository()};
+  identityLookup:new FirestoreProviderIdentityLookup(),recovery:new FirestoreVerifiedWebhookRecoveryRepository()};
 }

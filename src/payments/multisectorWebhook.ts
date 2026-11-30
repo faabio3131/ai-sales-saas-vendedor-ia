@@ -3,6 +3,7 @@ import {getFirestore} from 'firebase-admin/firestore';
 import {ensureFirebaseAdminApp} from '../infrastructure/firebaseAdmin';
 import {ApplicationError} from '../infrastructure/errors';
 import type {TenantContext} from '../types/contracts';
+import type {PaymentIdentityOwner} from './providerIdentity';
 import type {PaymentProviderResolver} from './resolver';
 import type {RetailOrder} from '../retail/model';
 import type {Booking} from '../scheduling/model';
@@ -19,7 +20,7 @@ export type MultisectorWebhookResult={
  status:RetailOrder['payment']['state']|Booking['deposit']['status'];
 };
 export interface MultisectorWebhookService {
- refreshVerified(tenantId:string,provider:string,providerPaymentId:string):Promise<MultisectorWebhookResult|null>;
+ refreshVerified(tenantId:string,provider:string,providerPaymentId:string,expected?:PaymentIdentityOwner):Promise<MultisectorWebhookResult|null>;
 }
 const scopeKey=(t:string,u:string)=>createHash('sha256').update(JSON.stringify([t,u])).digest('hex');
 function mismatch():never{
@@ -38,7 +39,7 @@ export class FirestoreMultisectorWebhookService implements MultisectorWebhookSer
   this.retail=new RetailPaymentService(retailService,resolver);
   this.booking=new BookingDepositService(scheduleStore,scheduling,resolver);
  }
- async refreshVerified(t:string,provider:string,pid:string):Promise<MultisectorWebhookResult|null>{
+ async refreshVerified(t:string,provider:string,pid:string,expected?:PaymentIdentityOwner):Promise<MultisectorWebhookResult|null>{
   if(!t||!provider||!pid||pid.length>200)return mismatch();
   const database=getFirestore(ensureFirebaseAdminApp());
   const [retail,bookings]=await Promise.all([
@@ -55,6 +56,7 @@ export class FirestoreMultisectorWebhookService implements MultisectorWebhookSer
    row.id!==doc.id)return mismatch();
   const root=retail.empty?'schedulingUnits':'retailUnits';
   if(doc.ref.parent.parent?.path!==root+'/'+scopeKey(t,row.unitId))return mismatch();
+  if(expected&&(expected.tenantId!==t||expected.unitId!==row.unitId||expected.sourceId!==row.id||expected.domain!==(retail.empty?'BOOKING_DEPOSIT':'RETAIL')))return mismatch();
   // A trusted internal actor is constructed here, never from webhook headers.
   // Each domain still enforces scope and only PSP GET can settle.
   const ctx:TenantContext={tenantId:t,userId:'verified-psp-webhook',role:'OWNER',

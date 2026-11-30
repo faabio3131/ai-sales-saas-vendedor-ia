@@ -6,6 +6,7 @@ import {sameCommercialBinding,isCommercialBinding} from '../finance/commercialUn
 import {assertPayableScopedQuote,quoteReservationKey,type ScopedPaymentCreationIntent} from './creationIntent';
 import type {Quote} from '../quotes/model';
 import {ApplicationError} from '../infrastructure/errors';
+import {stageProviderIdentity} from './providerIdentity';
 import type {PaymentRepository,PaymentWebhookEventRepository} from './contracts';
 import type {Payment,PaymentStatus,PaymentWebhookEvent} from './model';
 
@@ -84,7 +85,8 @@ export class FirestorePaymentRepository implements PaymentRepository{
  }
  async findByProviderPaymentId(tenantId:string,provider:string,providerPaymentId:string){
   const result=await database().collection('payments').where('tenantId','==',tenantId)
-   .where('provider','==',provider).where('providerPaymentId','==',providerPaymentId).limit(1).get();
+   .where('provider','==',provider).where('providerPaymentId','==',providerPaymentId).limit(2).get();
+  if(result.size>1)conflict('PAYMENT_GLOBAL_IDENTITY_CONFLICT');
   return result.empty?null:result.docs[0].data() as Payment;
  }
  async create(payment:Payment){
@@ -94,17 +96,18 @@ export class FirestorePaymentRepository implements PaymentRepository{
     await verifyScopedPayment(db,tx,payment);
     if(payment.version!==1||!['PENDING','FAILED','CANCELLED','EXPIRED','CREATED'].includes(payment.status)||payment.confirmedAt||payment.verificationSource||payment.verifiedAt)
      conflict('PAYMENT_SCOPED_CREATION_INVALID');
-    tx.create(ref,payment);tx.create(ref.collection('versions').doc('1'),payment);return payment;
+    const commit=await stageProviderIdentity(db,tx,{tenantId:payment.tenantId,unitId:payment.unitId!,domain:'QUOTE_PAYMENT',sourceId:payment.id},payment.provider,payment.providerPaymentId);
+    commit();tx.create(ref,payment);tx.create(ref.collection('versions').doc('1'),payment);return payment;
    });
   }
   const event=fiscalFact(payment,null);
-  if(!event){await ref.create(payment);return payment;}
-  const eventRef=db.collection('fiscalPaymentEvents').doc(event.id);
+  const eventRef=event?db.collection('fiscalPaymentEvents').doc(event.id):null;
   await db.runTransaction(async tx=>{
-   const [existing,eventExisting]=await Promise.all([tx.get(ref),tx.get(eventRef)]);
-   if(existing.exists||eventExisting.exists)conflict('PAYMENT_CREATION_CONFLICT');
-   tx.create(ref,payment);
-   tx.create(eventRef,event);
+   const existing=await tx.get(ref),eventExisting=eventRef?await tx.get(eventRef):null;
+   if(existing.exists||eventExisting?.exists)conflict('PAYMENT_CREATION_CONFLICT');
+   const commit=await stageProviderIdentity(db,tx,{tenantId:payment.tenantId,unitId:null,domain:'QUOTE_PAYMENT',sourceId:payment.id},payment.provider,payment.providerPaymentId);
+   commit();tx.create(ref,payment);
+   if(eventRef&&event)tx.create(eventRef,event);
   });
   return payment;
  }
@@ -141,7 +144,8 @@ export class FirestorePaymentRepository implements PaymentRepository{
    const oldEvent=eventRef?await tx.get(eventRef):null;
    if(priorStatus===payment.status&&prior.confirmedAt===payment.confirmedAt&&oldEvent?.exists)
     return prior;
-   tx.set(ref,payment);
+   const commit=await stageProviderIdentity(db,tx,{tenantId:payment.tenantId,unitId:payment.unitId??null,domain:'QUOTE_PAYMENT',sourceId:payment.id},payment.provider,payment.providerPaymentId);
+   commit();tx.set(ref,payment);
    if(payment.unitId!==undefined)tx.create(ref.collection('versions').doc(String(payment.version)),payment);
    if(eventRef&&event&&!oldEvent?.exists)
     tx.create(eventRef,{...event,previousStatus:priorStatus});

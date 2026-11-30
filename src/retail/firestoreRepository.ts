@@ -8,6 +8,7 @@ import type {BusinessProfileRevision} from '../business/model';
 import type {Subscription} from '../plans/model';
 import {planAllows} from './plan';
 import {reject} from '../scheduling/rules';
+import {stageProviderIdentity} from '../payments/providerIdentity';
 const key=(...x:string[])=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 export class FirestoreRetailRepository implements RetailRepository{
  async transact<T>(s:Scope,work:(tx:RetailTransaction)=>Promise<T>){
@@ -58,6 +59,9 @@ export class FirestoreRetailRepository implements RetailRepository{
     if(!Number.isSafeInteger(count)||count<0)return reject('RETAIL_ACTIVE_COUNT_CORRUPT','INTERNAL');
     if(staged){
      const before=await port.order(staged.id);
+     if(before?.payment.providerPaymentId&&(before.payment.providerPaymentId!==staged.payment.providerPaymentId||before.payment.provider!==staged.payment.provider))return reject('RETAIL_PSP_MISMATCH','CONFLICT');
+     const commit=await stageProviderIdentity(db,trx,{...s,domain:'RETAIL',sourceId:staged.id},staged.payment.provider??'',staged.payment.providerPaymentId);
+     writes.unshift(commit);
      count+=Number(staged.status==='CONFIRMED')-Number(before?.status==='CONFIRMED');
      if(staged.status==='COMPLETED'&&before?.status!=='COMPLETED'){
       const fiscal=retailFiscalIntent(staged);

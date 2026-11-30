@@ -3,6 +3,7 @@ import { getFirestore,type DocumentReference,type Firestore,type Transaction } f
 import { ensureFirebaseAdminApp } from '../infrastructure/firebaseAdmin';
 import type { Order } from '../orders/model';
 import { denyPayment } from './policy';
+import {stageProviderIdentity} from '../payments/providerIdentity';
 import type {
  OrderPayment,OrderPaymentRepository,OrderPaymentStatus,OrderPaymentEventKind,OutboxRecord
 } from './model';
@@ -149,6 +150,8 @@ export class FirestoreOrderPaymentRepository implements OrderPaymentRepository {
         denyPayment('ORDER_PAYMENT_REFUND_EVIDENCE_REQUIRED');
       if(next.status==='CONFIRMED'&&order.status==='CANCELLED')
         denyPayment('ORDER_PAYMENT_CANCELLED_ORDER','CONFLICT');
+      const commitIdentity=await stageProviderIdentity(database,tx,{tenantId:next.tenantId,unitId:next.unitId,domain:'ORDER_PAYMENT',sourceId:next.id},next.provider,next.providerPaymentId);
+      commitIdentity();
       if(providerIndex)tx.create(providerIndex,{
         tenantId:next.tenantId,provider:next.provider,
         providerPaymentId:next.providerPaymentId,paymentId:next.id,
