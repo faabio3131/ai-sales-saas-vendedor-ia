@@ -8,7 +8,8 @@ import { PaymentProviderInterface, PaymentRepository, PaymentWebhookEventReposit
 import { CreatePaymentInput, Payment, PaymentStatus } from './model';
 import { PaymentMethodsService } from './methods';
 import type {PaymentProviderResolver} from './resolver';
-import type {PaymentCreationIntentRepository} from './creationIntent';
+import {assertPayableScopedQuote,type PaymentCreationIntentRepository} from './creationIntent';
+import {commercialScope,commercialDenied} from '../finance/commercialUnit';
 import {pagarmeOrderReference} from './pagarme';
 import {createHash as bankHash} from 'node:crypto';
 
@@ -46,14 +47,19 @@ export class PaymentService {
 
   async create(context: TenantContext, input: CreatePaymentInput): Promise<Payment> {
     const tenantId = this.tenant(context);
-    const key = input.idempotencyKey?.trim();
+    if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(k=>!['quoteId','unitId','method','idempotencyKey','payerEmail','providerId'].includes(k)))
+      return commercialDenied('PAYMENT_FIELDS_INVALID','VALIDATION');
+    if(typeof input.quoteId!=='string'||!input.quoteId.trim()||input.quoteId.includes('/'))return commercialDenied('PAYMENT_QUOTE_REQUIRED','VALIDATION');
+    const scoped=this.creationIntents?.reserveScoped?commercialScope(context,input.unitId):undefined;
+    if(!scoped&&input.unitId!==undefined)return commercialDenied('COMMERCIAL_UNIT_AUTHORITY_REQUIRED');
+    const key = typeof input.idempotencyKey==='string'?input.idempotencyKey.trim():'';
     if (!key) throw new ApplicationError({ category:'VALIDATION', code:'PAYMENT_IDEMPOTENCY_REQUIRED', message:'Idempotency key is required.' });
     if (!['PIX', 'PAYMENT_LINK', 'PIX_MANUAL', 'CARD_ON_DELIVERY', 'CASH_ON_DELIVERY'].includes(input.method)) throw new ApplicationError({ category:'VALIDATION', code:'PAYMENT_METHOD_INVALID', message:'Payment method is invalid.' });
     if(key.length>128) throw new ApplicationError({category:'VALIDATION',code:'PAYMENT_IDEMPOTENCY_INVALID',message:'Invalid idempotency key.'});
     const paymentId=createHash('sha256').update(JSON.stringify([tenantId,key])).digest('hex');
     const existing = await this.payments.findByIdempotencyKey(tenantId, key);
     if (existing) {
-      if (existing.quoteId !== input.quoteId || existing.method !== input.method) throw new ApplicationError({ category:'CONFLICT', code:'PAYMENT_IDEMPOTENCY_CONFLICT', message:'Idempotency key already belongs to another payment.' });
+      if (existing.quoteId !== input.quoteId || existing.method !== input.method || scoped&&existing.unitId!==scoped.unitId) throw new ApplicationError({ category:'CONFLICT', code:'PAYMENT_IDEMPOTENCY_CONFLICT', message:'Idempotency key already belongs to another payment.' });
       await this.notifyConfirmed(existing);
       return existing;
     }
@@ -61,23 +67,39 @@ export class PaymentService {
     const quote = await this.quotes.findById(tenantId, input.quoteId);
     if (!quote) throw new ApplicationError({ category:'NOT_FOUND', code:'QUOTE_NOT_FOUND', message:'Quote not found.' });
     if (quote.status !== 'ACCEPTED') throw new ApplicationError({ category:'CONFLICT', code:'QUOTE_NOT_ACCEPTED', message:'Quote must be accepted before payment creation.' });
-    if (quote.totalMinor <= 0) throw new ApplicationError({ category:'VALIDATION', code:'PAYMENT_AMOUNT_INVALID', message:'Payment amount must be positive.' });
+    if (!Number.isSafeInteger(quote.totalMinor)||quote.totalMinor <= 0) throw new ApplicationError({ category:'VALIDATION', code:'PAYMENT_AMOUNT_INVALID', message:'Payment amount must be positive.' });
+
+    const scopeFields:Partial<Payment>={};
+    if(scoped){
+      assertPayableScopedQuote(quote,tenantId,scoped.unitId);
+      Object.assign(scopeFields,{unitId:scoped.unitId,unitBinding:quote.unitBinding,quoteVersion:quote.version,version:1});
+    }else if(quote.unitId!==undefined)return commercialDenied('PAYMENT_SCOPED_QUOTE_REQUIRED');
+    const reserveScoped=async(providerId:string,merchantBindingHash?:string)=>{
+      if(!scoped)return;
+      assertPayableScopedQuote(quote,tenantId,scoped.unitId);
+      await this.creationIntents!.reserveScoped!(context,{tenantId,unitId:scoped.unitId,paymentId,quoteId:quote.id,
+       quoteVersion:quote.version,unitBinding:quote.unitBinding,amountMinor:quote.totalMinor,
+       idempotencyKey:key,method:input.method,providerId,createdAt:new Date().toISOString(),
+       ...(merchantBindingHash?{merchantBindingHash}:{})});
+    };
 
     if (input.method === 'PIX_MANUAL' || input.method === 'CARD_ON_DELIVERY' || input.method === 'CASH_ON_DELIVERY') {
       if (!this.methodSettings || !(await this.methodSettings.isEnabled(tenantId, input.method))) {
         throw new ApplicationError({ category:'FORBIDDEN', code:'PAYMENT_METHOD_DISABLED', message:'Payment method has not been enabled for this business.' });
       }
       // Never generate a fictitious bank payment ID or mark an offline payment as paid.
+      await reserveScoped('OFFLINE');
       const now = new Date().toISOString();
       return this.payments.create({
-        id: paymentId, tenantId, customerId: quote.customerId, quoteId: quote.id,
+        ...scopeFields,id: paymentId, tenantId, customerId: quote.customerId, quoteId: quote.id,
         provider: 'OFFLINE', method: input.method, status: 'PENDING',
         amountMinor: quote.totalMinor, currency: quote.currency,
         idempotencyKey: key, createdAt: now, updatedAt: now,
       });
     }
 
-    // Legacy quotes have no authenticated unit scope; live PSP creation remains denied.
+    // FH-01: keep the existing live-creation denial, even for newly bound quotes.
+    // A separate internal gate will validate the complete provider/ledger path.
     requirePilotLiveFeature('ONLINE_PAYMENT_CREATE',tenantId,undefined);
     const request = {
       payerEmail:input.payerEmail,
@@ -98,13 +120,21 @@ export class PaymentService {
         ? await this.providerResolver.forNewPayment(tenantId,input.providerId):this.provider);
       merchantBindingHash=selection?.bindingHash;
       // Claim before non-atomic external I/O: unknown outcomes must be reconciled, not retried blindly.
-      if(this.creationIntents)await this.creationIntents.reserve({
+      if(scoped)await reserveScoped(provider.id,merchantBindingHash);
+      else if(this.creationIntents)await this.creationIntents.reserve({
         tenantId,paymentId,quoteId:quote.id,method:input.method,providerId:provider.id,
         createdAt:new Date().toISOString(),
       });
       providerResult = input.method === 'PIX'
         ? await provider.createPix(request)
         : await provider.createPaymentLink(request);
+      if(scoped){
+       if(providerResult.status==='REFUNDED'||providerResult.provider!==provider.id||!providerResult.providerPaymentId)
+        return commercialDenied('PAYMENT_CREATION_UNCERTAIN','CONFLICT');
+       this.assertVerified({...scopeFields,id:paymentId,tenantId,customerId:quote.customerId,quoteId:quote.id,
+        method:input.method,provider:provider.id,providerPaymentId:providerResult.providerPaymentId,amountMinor:quote.totalMinor,
+        currency:'BRL',status:'PENDING',idempotencyKey:key,createdAt:'',updatedAt:''},providerResult);
+      }
     } catch (error) {
       if (error instanceof ApplicationError) throw error;
       throw new ApplicationError({ category:'PROVIDER', code:'PAYMENT_PROVIDER_ERROR', message:'Payment provider failed.', retryable:true });
@@ -112,7 +142,7 @@ export class PaymentService {
 
     const now = new Date().toISOString();
     const payment = await this.payments.create({
-      id: paymentId,
+      ...scopeFields,id: paymentId,
       tenantId,
       customerId: quote.customerId,
       quoteId: quote.id,
@@ -125,10 +155,10 @@ export class PaymentService {
       amountMinor: quote.totalMinor,
       currency: quote.currency,
       idempotencyKey: key,
-      paymentUrl: providerResult.paymentUrl,
-      pixCode: providerResult.pixCode,
-      pixQrCodeBase64: providerResult.pixQrCodeBase64,
-      expiresAt: providerResult.expiresAt,
+      ...(providerResult.paymentUrl?{paymentUrl:providerResult.paymentUrl}:{}),
+      ...(providerResult.pixCode?{pixCode:providerResult.pixCode}:{}),
+      ...(providerResult.pixQrCodeBase64?{pixQrCodeBase64:providerResult.pixQrCodeBase64}:{}),
+      ...(providerResult.expiresAt?{expiresAt:providerResult.expiresAt}:{}),
       // A confirmation timestamp is written only after verified PSP GET.
       createdAt: now,
       updatedAt: now,
@@ -153,7 +183,7 @@ export class PaymentService {
 
   private assertVerified(payment:Payment, result: import('./model').ProviderPaymentResult):void {
     if(result.provider!==payment.provider || result.providerPaymentId!==payment.providerPaymentId ||
-      (['MERCADOPAGO','EFI','ASAAS','BANCO_INTER','BANCO_DO_BRASIL','PAGARME','PAGBANK'].includes(payment.provider) &&
+      ((payment.unitId!==undefined||['MERCADOPAGO','EFI','ASAAS','BANCO_INTER','BANCO_DO_BRASIL','PAGARME','PAGBANK'].includes(payment.provider)) &&
         (result.amountMinor!==payment.amountMinor ||
          result.referenceId!==(payment.provider==='PAGARME'
            ? pagarmeOrderReference(payment.tenantId,payment.quoteId)
@@ -178,11 +208,14 @@ export class PaymentService {
     }
 
     const now = new Date().toISOString();
+    if(payment.unitId!==undefined&&status==='REFUNDED'&&(!payment.confirmedAt||payment.status!=='CONFIRMED'))
+      return commercialDenied('PAYMENT_REFUND_ORIGIN_REQUIRED','CONFLICT');
     const updated: Payment = {
-      ...payment,
-      status,
-      confirmedAt: status === 'CONFIRMED' ? (payment.confirmedAt ?? now) : payment.confirmedAt,
-      updatedAt: now,
+      ...payment,status,
+      ...(status==='CONFIRMED'?{confirmedAt:payment.confirmedAt??now}:{}),
+      ...(payment.unitId!==undefined?{version:(payment.version??0)+1,
+       ...(['CONFIRMED','REFUNDED'].includes(status)?{verificationSource:'PSP_GET' as const,verifiedAt:now}:{})}:{}),
+      updatedAt:now,
     };
     const persisted = await this.payments.update(updated,payment.status);
     await this.notifyConfirmed(persisted);

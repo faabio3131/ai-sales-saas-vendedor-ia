@@ -17,6 +17,7 @@ export interface SalesFiscalHandoffItem {
 export interface SalesFiscalHandoff {
   id: string;
   tenantId: string;
+  unitId?:string;
   hostNamespace: 'fm.vendedor-ia';
   packId: 'sales';
   operationKind: 'sale';

@@ -25,7 +25,7 @@ export class FirestoreSalesFiscalHandoffRepository implements SalesFiscalHandoff
     return db().runTransaction(async tx=>{
       const previous=(await tx.get(ref)).data() as SalesFiscalHandoff|undefined;
       if(previous){
-        if(previous.tenantId!==handoff.tenantId||previous.paymentId!==handoff.paymentId||
+        if(previous.tenantId!==handoff.tenantId||previous.unitId!==handoff.unitId||previous.paymentId!==handoff.paymentId||
            previous.quoteId!==handoff.quoteId||previous.customerId!==handoff.customerId||
            previous.idempotencyKey!==handoff.idempotencyKey||
            previous.amountMinor!==handoff.amountMinor||
