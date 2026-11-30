@@ -1,3 +1,7 @@
+import {NFCoreBridge} from '../src/fiscal/nfcoreBridge';
+import {FirestoreNFCoreJournal,NFCoreReadinessService,type FiscalSourceSelector} from '../src/fiscal/nfcoreJournal';
+import {FirestoreSyntheticAttemptJournal,NFCoreSyntheticAttemptService} from '../src/fiscal/nfcoreSyntheticAttempt';
+import {fiscalFood,nfcoreFixture,capabilityReply,preparedReply,fiscalJurisdiction} from './nfcoreBridgeSupport';
 import {describe,it,expect,vi} from 'vitest';
 import {FirestoreGovernanceRepository} from '../src/governance/repository';
 import type {AutonomyPolicy,ToolReceipt} from '../src/governance/model';
@@ -508,5 +512,64 @@ describe.skipIf(!enabled)('T13.7 CRM real authenticated HTTP and Firestore journ
    expect((await a.db.collection('customers').doc(c.id).get()).get('name')).toBe('Cliente revisado');
    expect((await a.db.collection('leads').doc(l.id).get()).get('stage')).toBe('QUALIFICADO');
   }finally{await new Promise<void>((resolve,reject)=>server.close(e=>e?reject(e):resolve()));}
+ },60000);
+});
+
+describe.skipIf(!enabled)('T13.5 NFCore isolated fiscal journal and HTTP transport',()=>{
+ it('persists exact source and readiness, rejects foreign scope and stale/refunded source after network round trip',async()=>{
+  const db=getFirestore(ensureFirebaseAdminApp()),scope={tenantId:'nfcore_'+randomUUID().replaceAll('-',''),unitId:'main'};
+  const {order,payment}=fiscalFood(scope.tenantId,scope.unitId,'order-'+randomUUID());
+  await db.collection('orders').doc(order.id).create(order);
+  const p=db.collection('orderPayments').doc(payment.id);await p.create(payment);
+  const selector:FiscalSourceSelector={...scope,domain:'FOOD_ORDER',recordId:payment.id};
+  const journal=new FirestoreNFCoreJournal(db);
+  let refund=false;
+  const fixture=await nfcoreFixture(async c=>{
+   if(refund)await p.update({status:'REFUNDED',version:payment.version+1});
+   return capabilityReply(c);
+  });
+  try{
+   const bridge=new NFCoreBridge({origin:fixture.origin,scope,credentialId:'fixture-nfcore',secret:'s'.repeat(40)});
+   const service=new NFCoreReadinessService(journal,bridge);
+   const result=await service.inspect(selector,fiscalJurisdiction);
+   expect(result).toMatchObject({tenantId:scope.tenantId,unitId:scope.unitId,automaticIssuanceAuthorized:false,externalFiscalDocumentId:null,receipt:{readiness:'HOMOLOGATION_READY'}});
+   expect((await db.collection('nfcoreCapabilityObservations').doc(result.id).get()).data()).toEqual(result);
+   expect((await journal.capture(selector)).id).toBe(result.sourceSnapshotId);
+   expect((await db.collection('nfcoreSourceSnapshots').doc(result.sourceSnapshotId).get()).get('amountMinor')).toBe(5000);
+   await expect(journal.capture({...selector,unitId:'other'})).rejects.toMatchObject({code:'NFCORE_SOURCE_SCOPE_DENIED'});
+   refund=true;
+   await expect(service.inspect(selector,fiscalJurisdiction)).rejects.toMatchObject({code:'NFCORE_SOURCE_INVALID'});
+   expect((await db.collection('nfcoreCapabilityObservations').where('tenantId','==',scope.tenantId).get()).size).toBe(1);
+   expect((await p.get()).get('status')).toBe('REFUNDED');
+   expect(fixture.calls).toHaveLength(2);
+  }finally{await fixture.close();}
+ },60000);
+ it('reserves an attempt before HTTP, never reissues an uncertain mutation, reconciles the same synthetic prepared reference and persists acknowledgement',async()=>{
+  const db=getFirestore(ensureFirebaseAdminApp()),scope={tenantId:'nfcore_'+randomUUID().replaceAll('-',''),unitId:'main'};
+  const {order,payment}=fiscalFood(scope.tenantId,scope.unitId,'order-'+randomUUID());
+  await db.collection('orders').doc(order.id).create(order);
+  await db.collection('orderPayments').doc(payment.id).create(payment);
+  const selector:FiscalSourceSelector={...scope,domain:'FOOD_ORDER',recordId:payment.id};
+  const fixture=await nfcoreFixture(c=>c.path==='/v1/capabilities/query'?capabilityReply(c):c.path==='/v1/issuances'?{status:202,disconnect:true}:preparedReply(c));
+  try{
+   const bridge=new NFCoreBridge({origin:fixture.origin,scope,credentialId:'fixture-nfcore',secret:'s'.repeat(40),syntheticMutationTest:true});
+   const service=new NFCoreSyntheticAttemptService(new FirestoreNFCoreJournal(db),new FirestoreSyntheticAttemptJournal(db),bridge);
+   await expect(service.reconcile(selector,fiscalJurisdiction,'fixture-doc')).rejects.toMatchObject({code:'NFCORE_PREPARED_BINDING_CONFLICT'});
+   await expect(service.issue(selector,fiscalJurisdiction,'fixture-doc')).rejects.toMatchObject({code:'NFCORE_REMOTE_UNCONFIRMED'});
+   const pending=await service.issue(selector,fiscalJurisdiction,'fixture-doc');
+   expect(pending).toMatchObject({phase:'ISSUE_UNCERTAIN',synthetic:true,externalFiscalDocumentId:null,automaticIssuanceAuthorized:false});
+   expect(fixture.calls.filter(c=>c.path==='/v1/issuances')).toHaveLength(1);
+   await expect(service.issue(selector,fiscalJurisdiction,'other-doc')).rejects.toMatchObject({code:'NFCORE_PREPARED_BINDING_CONFLICT'});
+   await expect(service.reconcile(selector,fiscalJurisdiction,'other-doc')).rejects.toMatchObject({code:'NFCORE_PREPARED_BINDING_CONFLICT'});
+   const result=await service.reconcile(selector,fiscalJurisdiction,'fixture-doc');
+   expect(result).toMatchObject({phase:'TEST_AUTHORIZED',externalFiscalDocumentId:null,automaticIssuanceAuthorized:false,lastReceipt:{documentId:'fixture-doc',status:'authorized'}});
+   expect((await db.collection('nfcoreSyntheticAttempts').doc(result.id).get()).data()).toEqual(result);
+   expect(await service.issue(selector,fiscalJurisdiction,'fixture-doc')).toEqual(result);
+   expect(await service.reconcile(selector,fiscalJurisdiction,'fixture-doc')).toEqual(result);
+   expect(fixture.calls.filter(c=>c.path==='/v1/reconciliations')).toHaveLength(1);
+   expect(fixture.calls.filter(c=>c.path==='/v1/issuances')).toHaveLength(1);
+   expect(fixture.calls.find(c=>c.path==='/v1/issuances')?.headers['idempotency-key']).toBe(result.issueKey);
+   expect((await db.collection('orderPayments').doc(payment.id).get()).data()).toEqual(payment);
+  }finally{await fixture.close();}
  },60000);
 });
