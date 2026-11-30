@@ -18,7 +18,7 @@ window.fetch=async(input,init)=>{
  calls.push({url,tenant,method,body});
  check(init?.credentials==='same-origin'&&!!tenant,'missing auth');
  const unit=/\/units\/([^/]+)/.exec(url)?.[1]??'main',s={tenantId:tenant,unitId:unit};
- if(url==='/api/customers')return ok([{tenantId:tenant,id:customerId,name:tenant==='tenant-b'?'Cliente B':'Cliente A',phone:'5511999999999',status:'ACTIVE',externalIdentities:[{source:'evolution',value:unit+':5511999999999'}]}]);
+ if(url==='/api/customers?view=food&unitId=main')return ok([{tenantId:tenant,id:customerId,name:tenant==='tenant-b'?'Cliente B':'Cliente A',phone:'5511999999999',status:'ACTIVE',externalIdentities:[{source:'evolution',value:unit+':5511999999999'}]}]);
  if(url==='/api/conversations')return ok([{tenantId:tenant,id:conversationId,customerId,channel:'WHATSAPP',externalConversationId:conversationId,status:'OPEN',handlingMode:mode}]);
  if(url.includes('/catalog'))return ok({...s,version:1,effectiveFrom:before,items:[{id:'meal',name:tenant==='tenant-b'?'Prato B':'Marmita A',active:true,kind:'ITEM',priceMinor:2590}],deliveryZones:[{id:'centro',active:true,name:'Centro',feeMinor:500}],promotions:[]});
  if(url.startsWith('/api/business/units/')&&url.endsWith('/active'))return ok({capabilityRegistry:{operationMode:'NATIVE_OPERATIONS'}});
@@ -67,6 +67,8 @@ function change(el:HTMLInputElement|HTMLSelectElement,value:string){const proto=
 function mount(t:string,role:string){flushSync(()=>root.render(<FoodOperationsPanel tenantId={t} unitId="main" role={role}/>));}
 async function run(){
  mount('tenant-a','DELIVERY');check(!document.querySelector('[aria-label="Cardápio e pedidos alimentares"]')&&calls.length===0,'denied role loaded');
+ mount('tenant-a','STAFF');await until(()=>text().includes('Cliente A'),'operator contact unavailable');
+ check(calls.some(c=>c.url==='/api/customers?view=food&unitId=main'&&c.tenant==='tenant-a'),'food contact scope missing');
  mount('tenant-a','OWNER');await until(()=>text().includes('Cliente A'),'no customers');
  change(field<HTMLSelectElement>('Cliente'),customerId);click('Assumir atendimento humano');
  await until(()=>text().includes('Atendimento humano ativo'),'handoff missing');

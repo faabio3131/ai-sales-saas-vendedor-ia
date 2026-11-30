@@ -57,7 +57,9 @@ export async function runCrmBrowserFixture(root:Root){
  const mount=(tenantId:string,role:string)=>flushSync(()=>root.render(<CommercialCrmPanel tenantId={tenantId} role={role}/>));
  const ready=()=>wait(()=>!!form('Novo cliente')&&Array.from(panel()?.querySelectorAll<HTMLButtonElement>('button')??[]).some(b=>b.textContent?.trim()==='Atualizar registros'&&!b.disabled),'CRM not ready');
  try{
-  mount('a','STAFF');assert(!panel()&&calls.length===0,'unauthorized UI mounted');
+  for(const role of ['MANAGER','ATTENDANT','OPERATOR','STAFF','CASHIER','VIEWER','DELIVERY','UNKNOWN','']){
+   mount('a',role);assert(!panel()&&calls.length===0,'unauthorized UI mounted: '+role);
+  }
   mount('a','OWNER');await ready();
   click('Editar');assert(input('Telefone',form('Editar cliente')).disabled,'authenticated phone editable');
   change('Nome','Contato revisado',form('Editar cliente'));click('Salvar alterações',form('Editar cliente'));

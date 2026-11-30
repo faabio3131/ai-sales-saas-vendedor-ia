@@ -22,6 +22,7 @@ export function commercialError(code:unknown):string {
  if(code==='CUSTOMER_IDENTITY_ALREADY_EXISTS')return 'Esta identidade externa já pertence a outro cadastro.';
  if(code==='CUSTOMER_NAME_INVALID'||code==='CUSTOMER_PHONE_INVALID'||code==='CUSTOMER_EMAIL_INVALID')return 'Confira nome, telefone e e-mail do cliente.';
  if(code==='CRM_CHANNEL_IDENTITY_IMMUTABLE')return 'A identidade autenticada do canal não pode ser alterada pelo CRM.';
+ if(code==='CRM_REVISION_REQUIRED')return 'Atualize os registros para obter a revisão atual antes de salvar.';
  if(code==='CRM_CONCURRENT_STATE_CHANGED')return 'O registro foi alterado em outra operação. Atualize os dados antes de editar novamente.';
  if(code==='CRM_SCOPE_INVALID'||code==='CRM_RESPONSE_INVALID')return 'A resposta não pôde ser validada para esta empresa. Nenhum dado será exibido.';
  if(code==='TENANT_ACCESS_DENIED'||code==='TENANT_CONTEXT_REQUIRED'||code==='AUTHENTICATED_PRINCIPAL_REQUIRED'||code==='CRM_AUTH_DENIED')return 'Acesso não autorizado. Entre novamente ou selecione uma empresa permitida.';
@@ -36,7 +37,7 @@ export async function commercialRequest(tenant:string,path:string,signal:AbortSi
  const payload=await response.json() as {ok?:boolean;data?:unknown;error?:{code?:string}};
  if(!response.ok||payload?.ok!==true){
   const code=payload?.error?.code;
-  if([400,409].includes(response.status)&&typeof code==='string'&&['CRM_CONCURRENT_STATE_CHANGED','CRM_CHANNEL_IDENTITY_IMMUTABLE','CRM_INPUT_INVALID','LEAD_AI_OUTPUT_INVALID','OPPORTUNITY_VALUE_INVALID','OPPORTUNITY_NEXT_ACTION_AT_INVALID','CUSTOMER_IDENTITY_ALREADY_EXISTS','CUSTOMER_NAME_INVALID','CUSTOMER_PHONE_INVALID','CUSTOMER_EMAIL_INVALID'].includes(code))throw Error(code);
+  if([400,409].includes(response.status)&&typeof code==='string'&&['CRM_CONCURRENT_STATE_CHANGED','CRM_REVISION_REQUIRED','CRM_CHANNEL_IDENTITY_IMMUTABLE','CRM_INPUT_INVALID','LEAD_AI_OUTPUT_INVALID','OPPORTUNITY_VALUE_INVALID','OPPORTUNITY_NEXT_ACTION_AT_INVALID','CUSTOMER_IDENTITY_ALREADY_EXISTS','CUSTOMER_NAME_INVALID','CUSTOMER_PHONE_INVALID','CUSTOMER_EMAIL_INVALID'].includes(code))throw Error(code);
   throw Error('CRM_REQUEST_FAILED');
  }
  return payload.data;

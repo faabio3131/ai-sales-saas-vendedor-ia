@@ -1,3 +1,4 @@
+import {canAdministerCrm} from '../crm/access';
 import { useEffect, useMemo, useState } from 'react';
 import { Activity, Bot, LockKeyhole, MessageCircle, RefreshCw, Target, Users } from 'lucide-react';
 import { resolveWorkspaceMemberships, WorkspaceMembership } from './workspaceAccess';
@@ -58,6 +59,7 @@ export function ProductWorkspaceView() {
   );
 
   const role = selectedMembership?.role ?? '';
+  const crmAdmin=canAdministerCrm(role);
   const page = authorizedWorkspacePage(requestedPage, role);
   const navigation = workspacePageLinks(role);
   const roleLabel = ({ OWNER: 'Proprietário', ADMIN: 'Administrador', MANAGER: 'Gerente', ATTENDANT: 'Atendente', OPERATOR: 'Operador', STAFF: 'Equipe', CASHIER: 'Caixa', DELIVERY: 'Entregador' } as Record<string,string>)[role] ?? 'Usuário';
@@ -107,6 +109,7 @@ export function ProductWorkspaceView() {
     const controller = new AbortController();
     setDashboard(null);
     localStorage.setItem('vendedor-ia:tenant-id', tenantId);
+    if(!crmAdmin){setLoading(false);setError(null);return ()=>controller.abort();}
     async function loadDashboard() {
       setLoading(true);
       setError(null);
@@ -130,9 +133,9 @@ export function ProductWorkspaceView() {
     }
     void loadDashboard();
     return () => controller.abort();
-  }, [tenantId]);
+  }, [tenantId,crmAdmin]);
 
-  const visibleDashboard = dashboard?.tenantId===tenantId ? dashboard : null;
+  const visibleDashboard = crmAdmin&&dashboard?.tenantId===tenantId ? dashboard : null;
   const cards = visibleDashboard ? [
     { label: 'Leads', value: visibleDashboard.metrics.leadsTotal, icon: Users },
     { label: 'Oportunidades', value: visibleDashboard.metrics.opportunitiesOpen, icon: Target },
@@ -232,6 +235,7 @@ export function ProductWorkspaceView() {
             </div>
             <Target className="h-5 w-5 text-emerald-400" />
           </div>
+          {!crmAdmin&&<p className="text-sm text-slate-300">Os indicadores e dados administrativos são restritos ao proprietário e ao administrador. Use Empresa e módulos para as operações permitidas ao seu perfil.</p>}
           {visibleDashboard && !visibleDashboard.attention.length && !loading && <p className="rounded-xl border border-slate-800 bg-slate-950/50 p-4 text-sm text-slate-400">Nenhuma ação pendente neste momento.</p>}
           <div className="space-y-2">
             {visibleDashboard?.attention.slice(0, 8).map((item) => (
@@ -254,7 +258,7 @@ export function ProductWorkspaceView() {
       </section>
       </div>
       {page === 'atendimentos' && <CommercialActivityPanel tenantId={tenantId} role={role}/>}
-      {page === 'crm' && (selectedMembership.role === 'OWNER' || selectedMembership.role === 'ADMIN') && <CommercialCrmPanel key={'crm-'+tenantId+'-'+role} tenantId={tenantId} role={role}/>}
+      {page === 'crm' && crmAdmin && <CommercialCrmPanel key={'crm-'+tenantId+'-'+role} tenantId={tenantId} role={role}/>}
       {page === 'financeiro' && (selectedMembership.role === 'OWNER' || selectedMembership.role === 'ADMIN') && (
         <FinancialPanel key={tenantId+'-'+role} tenantId={tenantId} role={selectedMembership.role} />
       )}
@@ -269,7 +273,7 @@ export function ProductWorkspaceView() {
         </div>
       )}
       <div hidden={page !== 'empresa'}>
-        <CapabilityManager key={'capabilities-'+tenantId} tenantId={tenantId} role={selectedMembership.role} />
+        <CapabilityManager key={'capabilities-'+tenantId+'-'+role} tenantId={tenantId} role={selectedMembership.role} />
       </div>
         </>
       )}

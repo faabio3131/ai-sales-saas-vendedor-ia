@@ -16,7 +16,7 @@ describe('workspace navigation', () => {
   it('preserves the existing role restrictions', () => {
     expect(workspacePageLinks('OWNER').map(x => x.id)).toEqual(['inicio','atendimentos','crm','empresa','financeiro','conexoes','piloto']);
     expect(workspacePageLinks('ADMIN').map(x => x.id)).toEqual(['inicio','atendimentos','crm','empresa','financeiro']);
-    for (const role of ['MANAGER','ATTENDANT','OPERATOR','STAFF','CASHIER','DELIVERY','']) {
+    for (const role of ['MANAGER','ATTENDANT','OPERATOR','STAFF','CASHIER','VIEWER','DELIVERY','UNKNOWN','']) {
       expect(workspacePageLinks(role).map(x => x.id)).toEqual(['inicio','empresa']);
       expect(authorizedWorkspacePage('financeiro',role)).toBe('inicio');
       expect(authorizedWorkspacePage('crm',role)).toBe('inicio');

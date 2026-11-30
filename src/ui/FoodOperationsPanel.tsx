@@ -193,7 +193,7 @@ function ScopedFoodOperations({tenantId,unitId,role}:{tenantId:string;unitId:str
   if(!allowed)return;
   const c=new AbortController();scopeAbort.current=c;setError('');
   const read=(path:string)=>commercialRequest(tenantId,path,c.signal);
-  Promise.all([read('/api/commerce'+root+'/catalog'),admin?read('/api/commerce'+root+'/catalog/latest'):Promise.resolve(null),read('/api/orders'+root),read('/api/customers'),read('/api/conversations'),read('/api/fulfillment'+root+'/settings')]).then(([catalog,latest,orders,customers,conversations,settings])=>{
+  Promise.all([read('/api/commerce'+root+'/catalog'),admin?read('/api/commerce'+root+'/catalog/latest'):Promise.resolve(null),read('/api/orders'+root),read('/api/customers?view=food&unitId='+encodeURIComponent(unitId)),read('/api/conversations'),read('/api/fulfillment'+root+'/settings')]).then(([catalog,latest,orders,customers,conversations,settings])=>{
    if(c.signal.aborted)return;
    const scopedOrders=scopedList<Order>(orders,tenantId).map(x=>scope<Order>(x,tenantId,unitId));
    const people=scopedList<Customer>(customers,tenantId).filter(p=>p.status==='ACTIVE'&&p.id.startsWith('evo_')&&p.externalIdentities.some(x=>x.source==='evolution'&&x.value===unitId+':'+p.phone));

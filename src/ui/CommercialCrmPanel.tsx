@@ -1,3 +1,4 @@
+import {canAdministerCrm} from '../crm/access';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import type {Customer,CustomerStatus} from '../customers/model';
 import {FUNNEL_STAGES,type Lead,type Opportunity,type FunnelStage} from '../leads/model';
@@ -40,7 +41,7 @@ export function CommercialCrmPanel(props:{tenantId:string;role:string}){
  return <ScopedCrmPanel key={JSON.stringify([props.tenantId,props.role])} {...props}/>;
 }
 function ScopedCrmPanel({tenantId,role}:{tenantId:string;role:string}){
- const allowed=role==='OWNER'||role==='ADMIN';
+ const allowed=canAdministerCrm(role);
  const [data,setData]=useState<Data>(empty);
  const [loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[ready,setReady]=useState(false);
  const [error,setError]=useState(''),[notice,setNotice]=useState(''),[reload,setReload]=useState(0);
