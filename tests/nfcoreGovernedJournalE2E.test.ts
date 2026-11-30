@@ -137,6 +137,10 @@ describe.skipIf(!path)('actual commercial Firestore journal to real NFCore runti
    const catalog=await ok('catalog-proposal',{kind:'product',externalId:'ui-catalog-'+randomUUID(),
     expectedVersion:0,expiresAt:expiry,data:{product_id:'p1',profile_version:1}});
    expect(catalog.state).toBe('draft');
+   const audits=await db.collection('nfcoreGovernedCatalogReceipts').where('tenantId','==',scope.tenantId).get();
+   const audit=audits.docs.map(d=>d.data()).find(d=>d.externalId===catalog.external_id);
+   expect(audit).toMatchObject({actorId:member,kind:'product',pin:catalog.pin,version:1,automaticIssuanceAuthorized:false});
+   expect(audit).not.toHaveProperty('data');
    expect((await call('catalog-proposal',{kind:'product',externalId:catalog.external_id,expectedVersion:1,expiresAt:expiry,
     data:{product_id:'p1',profile_version:1},action:'approve'})).status).toBe(400);
    const product=await humanDecision(catalog,'approve',expiry);
@@ -149,7 +153,7 @@ describe.skipIf(!path)('actual commercial Firestore journal to real NFCore runti
    const policy=await ok('query',{kind:'policy',externalId:'nfce'});expect(policy.policy_sha256).toBe(f.policy_sha256);
    const review={sourceSnapshotId:captured.snapshot.id,sourceFingerprint:captured.snapshot.sourceFingerprint,documentKind:'nfce',
     stateCode:'MG',municipalityIbgeCode:'3106200',policySha256:policy.policy_sha256,recipientRef:governedRef(f.recipient),
-    lineMappings:[{sourceItemId:'item-fixture',ref:ref(product),discountMinor:0,freightMinor:0}],expectedVersion:0,expiresAt:expiry};
+    lineMappings:[{sourceItemId:'item-fixture',ref:ref(product),discountMinor:0,freightMinor:0}],expectedVersion:0,issuedAt:date,expiresAt:expiry};
    expect((await call('review-proposal',{selector,review:{...review,sourceFingerprint:'c'.repeat(64)}})).status).toBe(409);
    expect((await call('review-proposal',{selector,review:{...review,lineMappings:[{...review.lineMappings[0],discountMinor:1}]}})).status).toBe(409);
    const draft=await ok('review-proposal',{selector,review});expect(draft.state).toBe('draft');

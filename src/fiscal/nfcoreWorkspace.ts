@@ -70,13 +70,14 @@ export function catalogProposal(body:unknown):GovernedProposal{
 }
 export function buildReviewProposal(current:FiscalReviewSource,input:unknown):GovernedProposal{
  const row=exact(input,['sourceSnapshotId','sourceFingerprint','documentKind','stateCode','municipalityIbgeCode',
-  'policySha256','recipientRef','lineMappings','expectedVersion','expiresAt']);
+  'policySha256','recipientRef','lineMappings','expectedVersion','expiresAt','issuedAt']);
  const s=current.snapshot,k=kind(row.documentKind);
  if(row.sourceSnapshotId!==s.id||row.sourceFingerprint!==s.sourceFingerprint||!s.eligibleKinds.includes(k)||
   !cents(s.amountMinor)||s.amountMinor===0||s.automaticIssuanceAuthorized!==false||s.externalFiscalDocumentId!==null||
   !hex(row.policySha256)||typeof row.stateCode!=='string'||!/^[A-Z]{2}$/.test(row.stateCode)||
   typeof row.municipalityIbgeCode!=='string'||!/^\d{7}$/.test(row.municipalityIbgeCode)||
-  !Array.isArray(row.lineMappings)||!iso(s.occurredAt)||Date.parse(s.occurredAt)>Date.now())
+  !Array.isArray(row.lineMappings)||!iso(s.occurredAt)||Date.parse(s.occurredAt)>Date.now()||
+  !iso(row.issuedAt)||Date.parse(row.issuedAt)>Date.now())
   return fiscalError('NFCORE_SALE_REVIEW_BINDING_INVALID','CONFLICT');
  const recipient=row.recipientRef===null?null:governedRef(row.recipientRef);
  if(!recipient&&k!=='nfce')return fiscalError('NFCORE_RECIPIENT_REQUIRED');
@@ -107,10 +108,10 @@ export function buildReviewProposal(current:FiscalReviewSource,input:unknown):Go
  }
  return {contract_version:GOVERNANCE_CONTRACT,kind:'review',external_id:s.id,
   expected_version:number(row.expectedVersion),action:'propose',evidence:null,expires_at:expiry(row.expiresAt),
-  data:{source,document_kind:k,issued_at:s.occurredAt,jurisdiction:{state_code:row.stateCode,municipality_ibge_code:row.municipalityIbgeCode},
+  data:{source,document_kind:k,issued_at:row.issuedAt,jurisdiction:{state_code:row.stateCode,municipality_ibge_code:row.municipalityIbgeCode},
    policy_sha256:row.policySha256,recipient_ref:recipient,lines,payments,change_amount:'0.00'}};
 }
-export type WorkspaceJournal=Pick<FirestoreNFCoreJournal,'captureReviewSource'|'saveReviewLink'|'approvedReviewLink'>;
+export type WorkspaceJournal=Pick<FirestoreNFCoreJournal,'captureReviewSource'|'saveReviewLink'|'approvedReviewLink'|'saveCatalogReceipt'>;
 export type WorkspaceBridge=Pick<NFCoreBridge,'governedRecord'|'governedPolicy'|'proposeGovernedRecord'|'assertGovernedSales'>;
 export class FiscalWorkspaceService{
  constructor(readonly scope:BridgeScope,private readonly journal:WorkspaceJournal,private readonly bridge:WorkspaceBridge,
@@ -125,7 +126,9 @@ export class FiscalWorkspaceService{
   const proposal=catalogProposal(body);
   // Idempotency is bound to the authenticated actor, scope and explicit key.
   const token='ui-catalog-'+fiscalSourceDigest([this.scope,actor,commandKey(key)]);
-  return this.bridge.proposeGovernedRecord(this.scope,proposal,token);
+  const receipt=await this.bridge.proposeGovernedRecord(this.scope,proposal,token);
+  await this.journal.saveCatalogReceipt(this.scope,actor,token,receipt);
+  return receipt;
  }
  async source(body:unknown){return this.journal.captureReviewSource(selector(this.scope,body));}
  async proposeReview(body:unknown,actor:string){

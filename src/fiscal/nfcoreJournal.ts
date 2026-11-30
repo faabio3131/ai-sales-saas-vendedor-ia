@@ -144,6 +144,22 @@ export class FirestoreNFCoreJournal implements FiscalSourceJournal{
    return {snapshot,facts:detail.facts??null,serviceId:detail.serviceId??null};
   });
  }
+ /** Durable metadata only: no recipient, product facts, secret or request body. */
+ async saveCatalogReceipt(scope:BridgeScope,actorId:string,command:string,receipt:GovernedRecord):Promise<void>{
+  assertBridgeScope(scope);
+  if(!validId(actorId)||!validId(command)||receipt.kind==='review'||receipt.state!=='draft'||!validId(receipt.external_id))
+   return fiscalError('NFCORE_WORKSPACE_AUDIT_INVALID','CONFLICT');
+  const id=fiscalSourceDigest(['nfcore-governed-catalog-receipt-v1',scope,command]);
+  const evidence={id,...scope,actorId,kind:receipt.kind,externalId:receipt.external_id,
+   version:receipt.version,pin:receipt.pin,recordedAt:receipt.recorded_at,expiresAt:receipt.expires_at,
+   automaticIssuanceAuthorized:false};
+  await this.db.runTransaction(async tx=>{
+   const ref=this.db.collection('nfcoreGovernedCatalogReceipts').doc(id);
+   const old=(await tx.get(ref)).data();
+   if(old&&fiscalSourceDigest(old)!==fiscalSourceDigest(evidence))return fiscalError('NFCORE_WORKSPACE_AUDIT_CONFLICT','CONFLICT');
+   if(!old)tx.create(ref,evidence);
+  });
+ }
  async saveReviewLink(s:FiscalSourceSelector,expected:FiscalSourceSnapshot,link:FiscalReviewLink):Promise<void>{
   await this.db.runTransaction(async tx=>{
    const current=await this.read(tx,s);requireSame(current,expected);

@@ -12,7 +12,7 @@ const scope={tenantId:snapshot.tenantId,unitId:snapshot.unitId};
 const expiresAt=()=>new Date(Date.now()+3600000).toISOString();
 const review=()=>({sourceSnapshotId:source.snapshot.id,sourceFingerprint:source.snapshot.sourceFingerprint,
  documentKind:'nfce',stateCode:'MG',municipalityIbgeCode:'3106200',policySha256:'b'.repeat(64),recipientRef:null,
- lineMappings:[{sourceItemId:'item-fixture',ref,discountMinor:0,freightMinor:0}],expectedVersion:0,expiresAt:expiresAt()});
+ lineMappings:[{sourceItemId:'item-fixture',ref,discountMinor:0,freightMinor:0}],expectedVersion:0,issuedAt:new Date(Date.now()-1000).toISOString(),expiresAt:expiresAt()});
 describe('governed fiscal consumer workspace',()=>{
  it('requires administrative membership and exact opted-in scope',()=>{
   const ctx={tenantId:scope.tenantId,userId:'admin',role:'OWNER',requestId:'fixture'};
@@ -39,7 +39,8 @@ describe('governed fiscal consumer workspace',()=>{
  it('derives every amount from actual commercial facts and refuses changed or unverified origins',()=>{
   const v=review(),p=buildReviewProposal(source,v);
   expect(p.data).toMatchObject({document_kind:'nfce',recipient_ref:null,lines:[{ref,quantity:'2',unit_price:'5.00',discount:'0.00',freight:'0.00',other:'0.00'}],payments:[{method:'pix',amount:'10.00'}]});
-  expect(p.action).toBe('propose');
+  expect(p.action).toBe('propose');expect(p.data.issued_at).toBe(v.issuedAt);
+  expect(()=>buildReviewProposal(source,{...v,issuedAt:new Date(Date.now()+3600000).toISOString()})).toThrow();
   expect(()=>buildReviewProposal(source,{...v,sourceFingerprint:'0'.repeat(64)})).toThrow();
   expect(()=>buildReviewProposal(source,{...v,lineMappings:[{...v.lineMappings[0],discountMinor:1}]})).toThrow();
   expect(()=>buildReviewProposal(source,{...v,documentKind:'nfe'})).toThrow();

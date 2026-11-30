@@ -61,7 +61,7 @@ async function run(){
  click('Enviar proposta ao NFCore');await wait(()=>document.body.textContent?.includes('Proposta registrada.'),'proposal not acknowledged');
  click('Revisão e preparação');change('ID do registro de origem','pay-fixture');click('Conferir origem');
  await wait(()=>document.body.textContent?.includes('Origem comercial conferida.'),'source not loaded');
- change('UF do emissor','MG');change('Município IBGE do emissor','3106200');check('Consumidor não identificado');change('ID do vínculo fiscal','sku');
+ change('UF do emissor','MG');change('Data e hora fiscal para revisão',new Date(Date.now()-60000).toISOString().slice(0,16));change('Município IBGE do emissor','3106200');check('Consumidor não identificado');change('ID do vínculo fiscal','sku');
  change('Validade da revisão',new Date(Date.now()+3600000).toISOString().slice(0,16));
  click('Conferir política e referências');await wait(()=>document.body.textContent?.includes('Referências aprovadas e política vigente consultadas.'),'refs not loaded');
  check('Confirmo a proposta');click('Enviar revisão ao NFCore');await wait(()=>document.body.textContent?.includes('Revisão registrada como proposta.'),'review not proposed');

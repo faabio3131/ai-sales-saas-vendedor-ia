@@ -110,11 +110,12 @@ type Resolved={policy:GovernedPolicy;recipient:GovernedRef|null;lines:GovernedRe
 function FiscalReview({scope}:{scope:FiscalScope}){
  const [domain,setDomain]=useState<FiscalSourceDomain>('FOOD_ORDER'),[recordId,setRecordId]=useState(''),[source,setSource]=useState<FiscalReviewSource|null>(null);
  const [kind,setKind]=useState<Kind>('nfce'),[uf,setUf]=useState(''),[city,setCity]=useState(''),[recipientId,setRecipientId]=useState('');
+ const [issuedAt,setIssuedAt]=useState('');
  const [anonymous,setAnonymous]=useState(false),[mappings,setMappings]=useState<Mapping[]>([]),[resolved,setResolved]=useState<Resolved|null>(null);
  const [version,setVersion]=useState('0'),[expiry,setExpiry]=useState(''),[record,setRecord]=useState<GovernedRecord|null>(null);
  const [prepared,setPrepared]=useState<PreparationView|null>(null),[confirmed,setConfirmed]=useState(false),[confirmPrepare,setConfirmPrepare]=useState(false);
  const task=useTask(),selection={domain,recordId};
- function reset(){setSource(null);setResolved(null);setRecord(null);setPrepared(null);setMappings([]);setVersion('0');setConfirmed(false);setConfirmPrepare(false);}
+ function reset(){setSource(null);setResolved(null);setRecord(null);setPrepared(null);setMappings([]);setVersion('0');setIssuedAt('');setConfirmed(false);setConfirmPrepare(false);}
  function invalidate(){setResolved(null);setConfirmed(false);}
  const eligible=!!source&&source.snapshot.amountMinor!==null&&source.snapshot.amountMinor>0&&
   (kind==='nfse'?source.snapshot.state==='SERVICE_CONTRACT_REQUIRED'&&!!source.serviceId:
@@ -153,7 +154,7 @@ function FiscalReview({scope}:{scope:FiscalScope}){
    const review={sourceSnapshotId:source.snapshot.id,sourceFingerprint:source.snapshot.sourceFingerprint,documentKind:kind,
     stateCode:uf.toUpperCase(),municipalityIbgeCode:city,policySha256:resolved.policy.policy_sha256,recipientRef:resolved.recipient,
     lineMappings:mappings.map((m,i)=>({sourceItemId:m.sourceItemId,ref:resolved.lines[i],...(isService?{}:{discountMinor:Number(m.discount),freightMinor:Number(m.freight)})})),
-    expectedVersion:Number(version),expiresAt:new Date(expiry).toISOString()};
+    expectedVersion:Number(version),issuedAt:new Date(issuedAt).toISOString(),expiresAt:new Date(expiry).toISOString()};
    setRecord(null);setPrepared(null);
    const r=recordView(await fiscalCommand(scope,'review-proposal',{selector:selection,review},signal),'review',source.snapshot.id);
    if(signal.aborted)return;setRecord(r);setVersion(String(r.version));setConfirmed(false);setConfirmPrepare(false);
@@ -191,6 +192,7 @@ function FiscalReview({scope}:{scope:FiscalScope}){
      <label>Documento<select className={field} value={kind} onChange={e=>{setKind(e.target.value as Kind);setAnonymous(false);invalidate();}}>
       {source.snapshot.eligibleKinds.map(k=><option key={k} value={k}>{kinds[k]}</option>)}</select></label>
      <label>UF do emissor<input className={field} required pattern="[A-Za-z]{2}" maxLength={2} value={uf} onChange={e=>{setUf(e.target.value);invalidate();}}/></label>
+     <label>Data e hora fiscal para revisão<input className={field} type="datetime-local" required value={issuedAt} onChange={e=>{setIssuedAt(e.target.value);invalidate();}}/><span className="text-xs text-slate-400">Informe explicitamente o momento fiscal; o pagamento não define a data de emissão.</span></label>
      <label>Município IBGE do emissor<input className={field} required pattern="[0-9]{7}" maxLength={7} value={city} onChange={e=>{setCity(e.target.value);invalidate();}}/></label>
      {kind==='nfce'&&<label className="flex items-center gap-2"><input type="checkbox" checked={anonymous} onChange={e=>{setAnonymous(e.target.checked);invalidate();}}/> Consumidor não identificado (sujeito à política)</label>}
      {!(anonymous&&kind==='nfce')&&<label>ID do destinatário aprovado<input className={field} required value={recipientId} onChange={e=>{setRecipientId(e.target.value);invalidate();}}/></label>}
@@ -220,6 +222,7 @@ function FiscalReview({scope}:{scope:FiscalScope}){
     {record&&<RecordView record={record}/>}
     {record?.state==='approved'&&Date.parse(record.expires_at)>Date.now()&&!isService&&<>
      <label className="flex items-center gap-2"><input type="checkbox" checked={confirmPrepare} disabled={task.pending} onChange={e=>setConfirmPrepare(e.target.checked)}/> Solicito apenas a preparação em homologação</label>
+     <p className="text-xs text-slate-300">A preparação usa o tipo de documento vinculado à proposta aprovada; o seletor acima é apenas para novas propostas.</p>
      <button type="button" className={primary} disabled={!confirmPrepare||task.pending} onClick={()=>void task.run(prepare)}>Preparar documento fiscal</button>
     </>}
     {isService&&<p className="text-sm text-amber-300">NFS-e: somente classificação. Não há preparação nem emissão habilitada neste contrato.</p>}
