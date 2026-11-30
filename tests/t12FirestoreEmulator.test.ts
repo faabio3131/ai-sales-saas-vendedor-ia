@@ -1,5 +1,6 @@
 import {NFCoreBridge} from '../src/fiscal/nfcoreBridge';
-import {FirestoreNFCoreJournal,NFCoreReadinessService,type FiscalSourceSelector} from '../src/fiscal/nfcoreJournal';
+import {FirestoreNFCoreJournal,NFCoreReadinessService,NFCoreSalePreparationService,type FiscalSourceSelector} from '../src/fiscal/nfcoreJournal';
+import {SALES_PREPARATION_CONTRACT,type ReviewedSaleFacts} from '../src/fiscal/nfcoreSaleContract';
 import {FirestoreSyntheticAttemptJournal,NFCoreSyntheticAttemptService} from '../src/fiscal/nfcoreSyntheticAttempt';
 import {fiscalFood,nfcoreFixture,capabilityReply,preparedReply,fiscalJurisdiction} from './nfcoreBridgeSupport';
 import {describe,it,expect,vi} from 'vitest';
@@ -570,6 +571,64 @@ describe.skipIf(!enabled)('T13.5 NFCore isolated fiscal journal and HTTP transpo
    expect(fixture.calls.filter(c=>c.path==='/v1/issuances')).toHaveLength(1);
    expect(fixture.calls.find(c=>c.path==='/v1/issuances')?.headers['idempotency-key']).toBe(result.issueKey);
    expect((await db.collection('orderPayments').doc(payment.id).get()).data()).toEqual(payment);
+  }finally{await fixture.close();}
+ },60000);
+});
+
+describe.skipIf(!enabled)('T13.5 source-bound NFCore preparation journal',()=>{
+ it('reserves before HTTP, retries only identical uncertain preparation and stores the non-issued reference',async()=>{
+  const db=getFirestore(ensureFirebaseAdminApp()),scope={tenantId:'nfcore_'+randomUUID().replaceAll('-',''),unitId:'main'};
+  const {order,payment}=fiscalFood(scope.tenantId,scope.unitId,'order-'+randomUUID());
+  await db.collection('orders').doc(order.id).create(order);
+  await db.collection('orderPayments').doc(payment.id).create(payment);
+  const selector:FiscalSourceSelector={...scope,domain:'FOOD_ORDER',recordId:payment.id};
+  const journal=new FirestoreNFCoreJournal(db),source=await journal.capture(selector);
+  const review:ReviewedSaleFacts={sourceSnapshotId:source.id,sourceFingerprint:source.sourceFingerprint,documentKind:'nfce',stateCode:'SP',municipalityIbgeCode:'3509205',policySha256:'c'.repeat(64),issuedAt:'2026-11-30T12:00:00.000Z',recipient:null,
+   lineMappings:order.lines.map(l=>({sourceItemId:l.catalogItemId,fiscalProductId:'fiscal-product',discountMinor:0,freightMinor:0}))};
+  let first=true;
+  const fixture=await nfcoreFixture(async c=>{
+   const pending=await db.collection('nfcoreSalePreparations').where('tenantId','==',scope.tenantId).get();
+   expect(pending.size).toBe(1);expect(pending.docs[0].get('phase')).toBe('SENDING');
+   if(first){first=false;return {status:200,disconnect:true};}
+   return {status:200,body:{contract_version:SALES_PREPARATION_CONTRACT,source:c.body.source,document_kind:c.body.document_kind,document_id:'native-sale-'+'d'.repeat(40),status:'ready_to_transmit',replay:true,environment:'homologation',transmitted:false}};
+  });
+  try{
+   const bridge=new NFCoreBridge({origin:fixture.origin,scope,credentialId:'fixture-sales',secret:'s'.repeat(40),salesPreparationEnabled:true});
+   const service=new NFCoreSalePreparationService(journal,bridge);
+   await expect(service.prepare(selector,review)).rejects.toMatchObject({code:'NFCORE_REMOTE_UNCONFIRMED'});
+   const uncertain=(await db.collection('nfcoreSalePreparations').where('tenantId','==',scope.tenantId).get()).docs[0];
+   expect(uncertain.get('phase')).toBe('UNCONFIRMED');expect(uncertain.get('receipt')).toBeNull();
+   await expect(service.prepare(selector,{...review,policySha256:'e'.repeat(64)})).rejects.toMatchObject({code:'NFCORE_SALE_PREPARATION_CONFLICT'});
+   const result=await service.prepare(selector,review);
+   expect(result).toMatchObject({phase:'PREPARED',automaticIssuanceAuthorized:false,externalFiscalDocumentId:null,receipt:{preparedDocumentId:'native-sale-'+'d'.repeat(40),transmitted:false}});
+   expect(await service.prepare(selector,review)).toEqual(result);
+   expect(fixture.calls).toHaveLength(2);
+   expect(fixture.calls[0].headers['idempotency-key']).toBe(fixture.calls[1].headers['idempotency-key']);
+   expect(fixture.calls[0].body).toEqual(fixture.calls[1].body);
+   expect((await uncertain.ref.get()).data()).toEqual(result);
+   expect((await db.collection('orderPayments').doc(payment.id).get()).data()).toEqual(payment);
+  }finally{await fixture.close();}
+ },60000);
+ it('persists an exact remote acknowledgement as review-required if source changed during HTTP',async()=>{
+  const db=getFirestore(ensureFirebaseAdminApp()),scope={tenantId:'nfcore_'+randomUUID().replaceAll('-',''),unitId:'main'};
+  const {order,payment}=fiscalFood(scope.tenantId,scope.unitId,'order-'+randomUUID());
+  await db.collection('orders').doc(order.id).create(order);
+  const payRef=db.collection('orderPayments').doc(payment.id);await payRef.create(payment);
+  const selector:FiscalSourceSelector={...scope,domain:'FOOD_ORDER',recordId:payment.id};
+  const journal=new FirestoreNFCoreJournal(db),source=await journal.capture(selector);
+  const review:ReviewedSaleFacts={sourceSnapshotId:source.id,sourceFingerprint:source.sourceFingerprint,documentKind:'nfce',stateCode:'SP',municipalityIbgeCode:'3509205',policySha256:'c'.repeat(64),issuedAt:'2026-11-30T12:00:00.000Z',recipient:null,
+   lineMappings:order.lines.map(l=>({sourceItemId:l.catalogItemId,fiscalProductId:'fiscal-product',discountMinor:0,freightMinor:0}))};
+  const fixture=await nfcoreFixture(async c=>{
+   await payRef.update({status:'REFUNDED',version:payment.version+1});
+   return {status:200,body:{contract_version:SALES_PREPARATION_CONTRACT,source:c.body.source,document_kind:c.body.document_kind,document_id:'native-sale-'+'f'.repeat(40),status:'ready_to_transmit',replay:false,environment:'homologation',transmitted:false}};
+  });
+  try{
+   const service=new NFCoreSalePreparationService(journal,new NFCoreBridge({origin:fixture.origin,scope,credentialId:'fixture-sales',secret:'s'.repeat(40),salesPreparationEnabled:true}));
+   const result=await service.prepare(selector,review);
+   expect(result).toMatchObject({phase:'SOURCE_CHANGED_REVIEW',automaticIssuanceAuthorized:false,externalFiscalDocumentId:null,receipt:{preparedDocumentId:'native-sale-'+'f'.repeat(40)}});
+   expect((await db.collection('nfcoreSalePreparations').doc(result.id).get()).data()).toEqual(result);
+   await expect(service.prepare(selector,review)).rejects.toMatchObject({code:'NFCORE_SOURCE_INVALID'});
+   expect(fixture.calls).toHaveLength(1);
   }finally{await fixture.close();}
  },60000);
 });
