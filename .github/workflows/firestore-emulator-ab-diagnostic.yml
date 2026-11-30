@@ -1,30 +1,72 @@
-name: Firestore emulator controlled A-B diagnostic
+name: Firestore transaction transport diagnostic
 on:
   push:
     branches: ['diag/t13-firestore-emulator-ab-20261130']
+    paths-ignore: ['docs/**']
 permissions:
   contents: read
 jobs:
-  emulator-comparison:
+  fault-contract:
     if: github.repository == 'faabio3131/ai-sales-saas-vendedor-ia'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
+    env:
+      NODE_ENV: test
+      FIRESTORE_EMULATOR_HOST: 127.0.0.1:8089
+      FIREBASE_PROJECT_ID: demo-atendevende-t10
+    steps:
+      - name: Checkout exact diagnostic source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Node runtime
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Verify unchanged baseline inputs
+        run: |
+          set -euo pipefail
+          mkdir -p diag-evidence
+          git rev-parse HEAD | tee diag-evidence/diagnostic-head.txt
+          git merge-base --is-ancestor 6d2566a1a0ebac9d2a44e0044ced90524402ef01 HEAD
+          printf '%s\n' '6d2566a1a0ebac9d2a44e0044ced90524402ef01' > diag-evidence/baseline-head.txt
+          git diff --exit-code 6d2566a1a0ebac9d2a44e0044ced90524402ef01 HEAD -- src tests package.json package-lock.json scripts/t13FirestoreSdkContention.mjs scripts/t13FirestoreEmulatorHarness.sh scripts/t13FirestoreEmulatorIntegrity.mjs .github/workflows/blk010-validation.yml deploy
+      - name: Install exact locked SDK
+        run: npm ci --no-audit --no-fund
+      - name: Deterministic fault contract through the real SDK and transport
+        run: |
+          set -euo pipefail
+          mkdir -p diag-evidence
+          git rev-parse HEAD | tee diag-evidence/diagnostic-head.txt
+          node --version | tee diag-evidence/node.txt
+          timeout 300s node scripts/diagnostics/firestoreTransportFaultProbe.cjs 2>&1 | tee diag-evidence/fault-contract.log
+      - name: Preserve injected-fault evidence separately
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: firestore-transport-fault-contract
+          path: diag-evidence/
+          retention-days: 30
+          if-no-files-found: error
+  transport-comparison:
+    if: github.repository == 'faabio3131/ai-sales-saas-vendedor-ia'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       max-parallel: 3
       matrix:
-        include:
-          - {emulator: '1.19.8', block: 1, full: false}
-          - {emulator: '1.21.0', block: 1, full: true}
-          - {emulator: '1.21.0', block: 2, full: true}
-          - {emulator: '1.21.0', block: 3, full: true}
-          - {emulator: '1.22.0', block: 1, full: false}
+        transport: [default, candidate]
+        block: [1, 2, 3]
     env:
       NODE_ENV: test
       T10_FIRESTORE_EMULATOR: 'true'
       FIRESTORE_EMULATOR_HOST: 127.0.0.1:8089
       FIREBASE_PROJECT_ID: demo-atendevende-t10
-      DIAG_EMULATOR_VERSION: ${{ matrix.emulator }}
+      DIAG_EMULATOR_VERSION: '1.19.8'
+      DIAG_TRANSPORT_MODE: ${{ matrix.transport }}
       DIAG_BLOCK: ${{ matrix.block }}
     steps:
       - name: Checkout exact diagnostic source
@@ -32,7 +74,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 4
+          fetch-depth: 0
       - name: Node runtime
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -59,35 +101,30 @@ jobs:
           node --version | tee diag-evidence/node.txt
           node -p "require('./package-lock.json').packages['node_modules/@google-cloud/firestore'].version" | tee diag-evidence/sdk.txt
           test "$(cat diag-evidence/sdk.txt)" = 9.4.1
-          case "$DIAG_EMULATOR_VERSION" in
-            1.19.8) expected=9d43599ed6151199e8d604dc87fac51218e49e5f3a48519b1ae560bbe5e3382d ;;
-            1.21.0) expected=c3d3680a89d946a90a027365ea14c26c6472a162bcf37f099bbb1ebd66d25e8e ;;
-            1.22.0) expected=9b6498b7f62714d67f48f59b3818883cd682dbcd46b9f59511de81c97bb5166c ;;
-            *) exit 1 ;;
-          esac
+          expected=9d43599ed6151199e8d604dc87fac51218e49e5f3a48519b1ae560bbe5e3382d
           curl --fail --location --retry 3 --output /tmp/firestore-emulator.jar "https://storage.googleapis.com/firebase-preview-drop/emulator/cloud-firestore-emulator-v${DIAG_EMULATOR_VERSION}.jar"
           sha256sum /tmp/firestore-emulator.jar | tee diag-evidence/emulator-sha256.txt
           printf '%s  %s\n' "$expected" /tmp/firestore-emulator.jar | sha256sum -c -
-          if [[ "$DIAG_EMULATOR_VERSION" == 1.21.0 ]]; then test "$(stat -c %s /tmp/firestore-emulator.jar)" = 138093843; fi
-          if [[ "$DIAG_EMULATOR_VERSION" == 1.22.0 ]]; then test "$(stat -c %s /tmp/firestore-emulator.jar)" = 136707194; fi
+          node scripts/t13FirestoreEmulatorIntegrity.mjs /tmp/firestore-emulator.jar
           bash -n scripts/diagnostics/firestoreEmulatorABHarness.sh
+          node --check scripts/diagnostics/firestoreTransactionalReadTransport.cjs
       - name: Fixed experiment - T11 and all four unchanged SDK cells
-        if: matrix.full
         run: |
           set -euo pipefail
+          printf '%s\n' 'DIAG_EXPERIMENT natural-emulator-no-fault-injection'
           test "$(readlink -f "$(command -v java)")" = "$(readlink -f "$JAVA_HOME_21_X64/bin/java")"
           status=0
           run_case() {
             local label="$1"
             shift
-            if bash scripts/diagnostics/firestoreEmulatorABHarness.sh "$label" "$@" 2>&1 | tee "diag-evidence/$label.log"; then
+            if bash scripts/diagnostics/firestoreEmulatorABHarness.sh "$label" env NODE_OPTIONS="--require=$PWD/scripts/diagnostics/firestoreTransactionalReadTransport.cjs" "$@" 2>&1 | tee "diag-evidence/$label.log"; then
               printf '%s\tPASS\n' "$label" | tee -a diag-evidence/cases.tsv
             else
               printf '%s\tFAIL\n' "$label" | tee -a diag-evidence/cases.tsv
               status=1
             fi
           }
-          run_case t11 npm test -- tests/t11FirestoreEmulator.test.ts
+          run_case t11 timeout 300s npm test -- tests/t11FirestoreEmulator.test.ts
           for scope in shared disjoint; do
             for reads in parallel batched; do
               run_case "sdk-$scope-$reads" env DIAG_SCOPE="$scope" DIAG_READS="$reads" timeout 300s node scripts/t13FirestoreSdkContention.mjs
@@ -96,17 +133,21 @@ jobs:
           grep -h 'SDK_PROBE {' diag-evidence/sdk-*.log > diag-evidence/probes.jsonl || true
           test "$(wc -l < diag-evidence/probes.jsonl)" = 24
           test "$(wc -l < diag-evidence/cases.tsv)" = 5
+          for log in diag-evidence/sdk-*.log; do
+            grep -q '"event":"rpc_start"' "$log"
+            grep -q '"event":"observer_summary"' "$log"
+          done
           test "$status" = 0
       - name: Transaction isolation regression probe
         if: always() && steps.artifact_identity.outcome == 'success'
         run: |
           set -euo pipefail
-          bash scripts/diagnostics/firestoreEmulatorABHarness.sh serializability timeout 180s node scripts/diagnostics/firestoreSerializabilityProbe.mjs 2>&1 | tee diag-evidence/serializability.log
+          bash scripts/diagnostics/firestoreEmulatorABHarness.sh serializability env NODE_OPTIONS="--require=$PWD/scripts/diagnostics/firestoreTransactionalReadTransport.cjs" timeout 180s node scripts/diagnostics/firestoreSerializabilityProbe.mjs 2>&1 | tee diag-evidence/serializability.log
       - name: Preserve complete synthetic evidence even on failure
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: firestore-ab-${{ matrix.emulator }}-block-${{ matrix.block }}
+          name: firestore-transport-${{ matrix.transport }}-block-${{ matrix.block }}
           path: diag-evidence/
           retention-days: 30
           if-no-files-found: error
