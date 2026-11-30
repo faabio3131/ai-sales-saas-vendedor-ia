@@ -16,6 +16,8 @@ export function scopedList<T extends ScopedRecord>(data:unknown,tenant:string):T
  return rows;
 }
 export function commercialError(code:unknown):string {
+ if(code==='CRM_CHANNEL_IDENTITY_IMMUTABLE')return 'A identidade autenticada do canal não pode ser alterada pelo CRM.';
+ if(code==='CRM_CONCURRENT_STATE_CHANGED')return 'O registro foi alterado em outra operação. Atualize os dados antes de editar novamente.';
  if(code==='CRM_SCOPE_INVALID'||code==='CRM_RESPONSE_INVALID')return 'A resposta não pôde ser validada para esta empresa. Nenhum dado será exibido.';
  if(code==='TENANT_ACCESS_DENIED'||code==='TENANT_CONTEXT_REQUIRED'||code==='AUTHENTICATED_PRINCIPAL_REQUIRED'||code==='CRM_AUTH_DENIED')return 'Acesso não autorizado. Entre novamente ou selecione uma empresa permitida.';
  return 'Não foi possível confirmar a operação. Consulte os registros antes de repetir.';
@@ -27,7 +29,7 @@ export async function commercialRequest(tenant:string,path:string,signal:AbortSi
   ...(body===undefined?{}:{body:JSON.stringify(body)})});
  if(response.status===401||response.status===403)throw Error('CRM_AUTH_DENIED');
  const payload=await response.json() as {ok?:boolean;data?:unknown;error?:{code?:string}};
- if(!response.ok||payload?.ok!==true)throw Error('CRM_REQUEST_FAILED');
+ if(!response.ok||payload?.ok!==true){if(response.status===409&&(payload?.error?.code==='CRM_CONCURRENT_STATE_CHANGED'||payload?.error?.code==='CRM_CHANNEL_IDENTITY_IMMUTABLE'))throw Error(payload.error.code);throw Error('CRM_REQUEST_FAILED');}
  return payload.data;
 }
 /** Only map recognized codes; no error body, token or customer data is rendered. */

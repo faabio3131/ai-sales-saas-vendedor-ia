@@ -95,6 +95,36 @@ describe('BLK-080: Leads / Opportunities', () => {
     expect(opportunity).toMatchObject({ tenantId:'tenant-a', customerId:'c-a', leadId:lead.id, stage:'QUALIFICADO', currency:'BRL', estimatedValueMinor:99000, nextAction:'Preparar proposta' });
   });
 
+  it('rejects mass assignment of tenant, id, customer, stage and ownership from JSON candidates',async()=>{
+    const {service,leads}=fixture();
+    for(const candidate of [{tenantId:'tenant-b'},{id:'foreign'},{customerId:'c-b'},{stage:'FECHADO'},{conversationId:'foreign'}]){
+      await expect(service.createLead(ctx('tenant-a'),{customerId:'c-a',candidate} as never)).rejects.toMatchObject({code:'CRM_INPUT_INVALID'});
+    }
+    expect(leads.items).toHaveLength(0);
+    const row=await service.createLead(ctx('tenant-a'),{customerId:'c-a'});
+    await expect(service.updateLead(ctx('tenant-a'),row.id,{tenantId:'tenant-b'} as never)).rejects.toMatchObject({code:'CRM_INPUT_INVALID'});
+  });
+  it('preserves omitted lead fields and rejects stale updates',async()=>{
+    const {service}=fixture(),row=await service.createLead(ctx('tenant-a'),{customerId:'c-a',candidate:{interest:'Plano',budgetMinor:9900,confidence:0.9}});
+    const updated=await service.updateLead(ctx('tenant-a'),row.id,{stage:'QUALIFICADO',expectedUpdatedAt:row.updatedAt});
+    expect(updated).toMatchObject({interest:'Plano',budgetMinor:9900,confidence:0.9,stage:'QUALIFICADO'});
+    expect(updated.updatedAt>row.updatedAt).toBe(true);
+    await expect(service.updateLead(ctx('tenant-a'),row.id,{stage:'PERDIDO',expectedUpdatedAt:row.updatedAt})).rejects.toMatchObject({code:'CRM_CONCURRENT_STATE_CHANGED'});
+    for(const value of [true,null,'5',Number.MAX_SAFE_INTEGER+1])expect(()=>validateLeadCandidate({budgetMinor:value})).toThrow();
+    expect(()=>validateLeadCandidate({confidence:'0.8'})).toThrow();
+  });
+  it('rejects opportunity identity injection, unsafe monetary values and invalid types',async()=>{
+    const {service}=fixture(),lead=await service.createLead(ctx('tenant-a'),{customerId:'c-a'}),opp=await service.createOpportunity(ctx('tenant-a'),{leadId:lead.id,title:'Proposta',estimatedValueMinor:100});
+    for(const injection of [{id:'foreign'},{tenantId:'tenant-b'},{customerId:'c-b'},{leadId:'foreign'},{currency:'USD'},{createdAt:now}]){
+      await expect(service.updateOpportunity(ctx('tenant-a'),opp.id,injection as never)).rejects.toMatchObject({code:'CRM_INPUT_INVALID'});
+    }
+    await expect(service.updateOpportunity(ctx('tenant-a'),opp.id,{estimatedValueMinor:Number.MAX_SAFE_INTEGER+1})).rejects.toMatchObject({code:'OPPORTUNITY_VALUE_INVALID'});
+    await expect(service.updateOpportunity(ctx('tenant-a'),opp.id,{nextActionAt:123} as never)).rejects.toMatchObject({code:'OPPORTUNITY_NEXT_ACTION_AT_INVALID'});
+    await expect(service.updateOpportunity(ctx('tenant-a'),opp.id,{title:{}} as never)).rejects.toMatchObject({code:'CRM_INPUT_INVALID'});
+    const changed=await service.updateOpportunity(ctx('tenant-a'),opp.id,{stage:'PROPOSTA',expectedUpdatedAt:opp.updatedAt});
+    expect(changed).toMatchObject({title:'Proposta',estimatedValueMinor:100,tenantId:'tenant-a',customerId:'c-a',leadId:lead.id,currency:'BRL',stage:'PROPOSTA'});
+    await expect(service.updateOpportunity(ctx('tenant-a'),opp.id,{stage:'FECHADO',expectedUpdatedAt:opp.updatedAt})).rejects.toMatchObject({code:'CRM_CONCURRENT_STATE_CHANGED'});
+  });
   it('validates pipeline stages and opportunity values', async () => {
     const { service } = fixture();
     const lead = await service.createLead(ctx('tenant-a'), { customerId:'c-a' });

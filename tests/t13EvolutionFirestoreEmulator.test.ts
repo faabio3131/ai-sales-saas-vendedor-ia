@@ -30,6 +30,10 @@ import {fixturePaymentProvider} from './helpers/corePaymentProvider';
 import {FirestoreRecoveryActionRepository} from '../src/recovery/firestoreRepository';
 import {buildRecoveryAction} from '../src/recovery/service';
 import type {RecoveryCandidate} from '../src/recovery/model';
+import {CustomerService} from '../src/customers/service';
+import {FirestoreCustomerRepository,FirestoreCustomerMemoryRepository} from '../src/customers/firestoreRepository';
+import {LeadService} from '../src/leads/service';
+import {FirestoreLeadRepository,FirestoreOpportunityRepository} from '../src/leads/firestoreRepository';
 
 const enabled=process.env.T10_FIRESTORE_EMULATOR==='true';
 if(enabled&&(process.env.FIRESTORE_EMULATOR_HOST!=='127.0.0.1:8089'||
@@ -43,6 +47,36 @@ async function settleConcurrent<T>(phase:string,operations:Promise<T>[]):Promise
  return settled.map(r=>(r as PromiseFulfilledResult<T>).value);
 }
 describe.skipIf(!enabled)('Evolution real Firestore atomic inbound, CRM and outbound reservation',()=>{
+ it('persists CRM optional fields, rejects stale snapshots and deduplicates concurrent commercial writes',async()=>{
+  const database=getFirestore(ensureFirebaseAdminApp()),tenantId='crm_'+randomUUID().replace(/-/g,''),ctx={tenantId,requestId:'fixture',userId:'owner',role:'OWNER'};
+  const customers=new FirestoreCustomerRepository(),leads=new FirestoreLeadRepository(),opps=new FirestoreOpportunityRepository();
+  const customerService=new CustomerService(customers,new FirestoreCustomerMemoryRepository());
+  const leadService=new LeadService(leads,opps,customers,new FirestoreConversationRepository());
+  const base=await customerService.create(ctx,{name:'Fixture'});
+  expect((await database.collection('customers').doc(base.id).get()).data()).not.toHaveProperty('phone');
+  const identities=[{source:'fixture',value:'shared'}];
+  const contenders=await Promise.allSettled([customerService.create(ctx,{name:'One',externalIdentities:identities}),customerService.create(ctx,{name:'Two',externalIdentities:identities})]);
+  expect(contenders.filter(x=>x.status==='fulfilled')).toHaveLength(1);
+  const rejected=contenders.find(x=>x.status==='rejected');if(!rejected||rejected.status!=='rejected')throw Error('missing duplicate identity rejection');
+  expect(rejected.reason).toMatchObject({code:'CUSTOMER_IDENTITY_ALREADY_EXISTS'});
+  expect((await customers.listByTenant(tenantId)).length).toBe(2);
+  const versions=await settleConcurrent('crm-active-lead',[leadService.createLead(ctx,{customerId:base.id}),leadService.createLead(ctx,{customerId:base.id})]);
+  expect(versions[0].id).toBe(versions[1].id);expect(await leads.listByTenant(tenantId)).toHaveLength(1);
+  const original=versions[0],fresh=await leadService.updateLead(ctx,original.id,{stage:'QUALIFICADO',interest:'Fixture interest',expectedUpdatedAt:original.updatedAt});
+  await expect(leads.update({...original,stage:'PERDIDO'},original)).rejects.toMatchObject({code:'CRM_CONCURRENT_STATE_CHANGED'});
+  expect((await leads.findById(tenantId,original.id))?.stage).toBe('QUALIFICADO');
+  const opportunity=await leadService.createOpportunity(ctx,{leadId:fresh.id});
+  expect((await database.collection('opportunities').doc(opportunity.id).get()).data()).not.toHaveProperty('estimatedValueMinor');
+  const moved=await leadService.updateOpportunity(ctx,opportunity.id,{stage:'PROPOSTA',expectedUpdatedAt:opportunity.updatedAt});
+  await expect(opps.update({...opportunity,stage:'PERDIDO'},opportunity)).rejects.toMatchObject({code:'CRM_CONCURRENT_STATE_CHANGED'});
+  expect((await opps.findById(tenantId,moved.id))?.stage).toBe('PROPOSTA');
+  const contact=await customerService.update(ctx,base.id,{email:'fixture@example.test',expectedUpdatedAt:base.updatedAt});
+  await expect(customers.update({...base,name:'stale'},base)).rejects.toMatchObject({code:'CRM_CONCURRENT_STATE_CHANGED'});
+  await customerService.update(ctx,base.id,{email:null,expectedUpdatedAt:contact.updatedAt});
+  expect((await database.collection('customers').doc(base.id).get()).data()).not.toHaveProperty('email');
+  expect(await customers.findById('foreign_'+tenantId,base.id)).toBeNull();
+  expect(await opps.findById('foreign_'+tenantId,moved.id)).toBeNull();
+ },90000);
  it('prepares a scoped recovery once across competing workers, verifies consent and never creates outbound work',async()=>{
   const db=getFirestore(ensureFirebaseAdminApp()),s={tenantId:'recover_'+randomUUID().replace(/-/g,''),unitId:'main'},key=channelDocId(s.tenantId,s.unitId);
   const env={NODE_ENV:'test',EVOLUTION_CORE_AUTONOMY_ENABLED:'true',EVOLUTION_PAIRING_ENABLED:'true',EVOLUTION_INBOUND_ENABLED:'true',EVOLUTION_ATTENDANCE_ENABLED:'true',ATENDEVENDE_PILOT_LIVE_ENABLED:'true',ATENDEVENDE_PILOT_GO_LIVE_APPROVED:'true'};

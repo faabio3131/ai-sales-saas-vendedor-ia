@@ -33,6 +33,8 @@ export function CommercialCrmPanel({tenantId,role}:{tenantId:string;role:string}
   if(!allowed)return;
   const ctrl=new AbortController();
   setLoading(true);setReady(false);setData(empty());setError('');
+  // Never reuse a draft or stage selection after a fresh server snapshot.
+  setEditId(null);setDraft(blank());setSelectedLead('');setSelectedOpportunity('');
   Promise.all([
    commercialRequest(tenantId,'/api/customers',ctrl.signal),
    commercialRequest(tenantId,'/api/leads',ctrl.signal),
@@ -56,6 +58,7 @@ export function CommercialCrmPanel({tenantId,role}:{tenantId:string;role:string}
   finally{if(active.current===ctrl){active.current=null;writing.current=false;if(!ctrl.signal.aborted)setBusy(false);}}
  }
  const locked=busy||loading||!ready;
+ const boundCustomer=editId!==null&&data.customers.some(c=>c.id===editId&&(c.id.startsWith('evo_')||c.externalIdentities.some(x=>x.source.toLowerCase()==='evolution')));
  const activeCustomers=data.customers.filter(c=>c.status==='ACTIVE');
  const customerName=(id:string)=>data.customers.find(c=>c.id===id)?.name??'Cliente não encontrado no cadastro';
  const filtered=data.customers.filter(c=>c.name.toLocaleLowerCase('pt-BR').includes(search.toLocaleLowerCase('pt-BR')));
@@ -65,7 +68,7 @@ export function CommercialCrmPanel({tenantId,role}:{tenantId:string;role:string}
  function saveCustomer(e:FormEvent){e.preventDefault();
   const body={name:draft.name.trim(),phone:draft.phone.trim()||null,email:draft.email.trim()||null,status:draft.status};
   if(!body.name||locked)return;
-  if(editId)void save<Customer>('/api/customers/'+encodeURIComponent(editId),'PATCH',body,editId,cancelEdit);
+  if(editId){const current=data.customers.find(c=>c.id===editId);if(!current)return;const patch=boundCustomer?{name:body.name,email:body.email,status:body.status}:body;void save<Customer>('/api/customers/'+encodeURIComponent(editId),'PATCH',{...patch,expectedUpdatedAt:current.updatedAt},editId,cancelEdit);}
   else void save<Customer>('/api/customers','POST',{name:body.name,...(body.phone?{phone:body.phone}:{}),...(body.email?{email:body.email}:{}),status:body.status},undefined,cancelEdit);
  }
  function createLead(e:FormEvent){e.preventDefault();if(!activeCustomers.some(c=>c.id===customerId))return;
@@ -82,11 +85,10 @@ export function CommercialCrmPanel({tenantId,role}:{tenantId:string;role:string}
   void save<Opportunity>('/api/leads/opportunities','POST',{leadId,...(title.trim()?{title:title.trim()}:{}),...(minor===undefined?{}:{estimatedValueMinor:minor})},undefined,()=>{setLeadId('');setTitle('');setValue('');});
  }
  function updateLead(e:FormEvent){e.preventDefault();const row=data.leads.find(l=>l.id===selectedLead);if(!row)return;
-  const {interest,purchaseIntent,urgency,budgetMinor,objection,sentiment,nextAction,confidence}=row;
-  void save<Lead>('/api/leads/'+encodeURIComponent(row.id),'PATCH',{stage:leadStage,interest,purchaseIntent,urgency,budgetMinor,objection,sentiment,nextAction,confidence},row.id,()=>setSelectedLead(''));
+  void save<Lead>('/api/leads/'+encodeURIComponent(row.id),'PATCH',{stage:leadStage,expectedUpdatedAt:row.updatedAt},row.id,()=>setSelectedLead(''));
  }
  function updateOpportunity(e:FormEvent){e.preventDefault();const row=data.opportunities.find(o=>o.id===selectedOpportunity);if(!row)return;
-  void save<Opportunity>('/api/leads/opportunities/'+encodeURIComponent(row.id),'PATCH',{stage:opportunityStage},row.id,()=>setSelectedOpportunity(''));
+  void save<Opportunity>('/api/leads/opportunities/'+encodeURIComponent(row.id),'PATCH',{stage:opportunityStage,expectedUpdatedAt:row.updatedAt},row.id,()=>setSelectedOpportunity(''));
  }
  if(!allowed)return null;
  return <section className="space-y-5" aria-label="Clientes e CRM">
@@ -99,9 +101,10 @@ export function CommercialCrmPanel({tenantId,role}:{tenantId:string;role:string}
   <section className={panel}><h3 className="text-lg font-semibold text-white">Cadastro de clientes ({data.customers.length})</h3>
    <form onSubmit={saveCustomer} className="space-y-3" aria-label={editId?'Editar cliente':'Novo cliente'}>
     <h4 className="font-semibold text-white">{editId?'Editar cliente selecionado':'Novo cliente'}</h4>
+    {boundCustomer&&<p className="text-sm text-slate-300">O telefone deste contato está vinculado à identidade autenticada do WhatsApp e não pode ser alterado pelo CRM.</p>}
     <div className="grid gap-3 sm:grid-cols-2">
      <label className="text-sm text-slate-300">Nome<input className={field} required maxLength={160} value={draft.name} disabled={locked} onChange={e=>setDraft(d=>({...d,name:e.target.value}))}/></label>
-     <label className="text-sm text-slate-300">Telefone<input className={field} type="tel" maxLength={30} value={draft.phone} disabled={locked} onChange={e=>setDraft(d=>({...d,phone:e.target.value}))}/></label>
+     <label className="text-sm text-slate-300">Telefone<input className={field} type="tel" maxLength={30} value={draft.phone} disabled={locked||boundCustomer} onChange={e=>setDraft(d=>({...d,phone:e.target.value}))}/></label>
      <label className="text-sm text-slate-300">E-mail<input className={field} type="email" maxLength={254} value={draft.email} disabled={locked} onChange={e=>setDraft(d=>({...d,email:e.target.value}))}/></label>
      <label className="text-sm text-slate-300">Situação<select className={field} value={draft.status} disabled={locked} onChange={e=>setDraft(d=>({...d,status:e.target.value as CustomerStatus}))}><option value="ACTIVE">Ativo</option><option value="INACTIVE">Inativo</option></select></label>
     </div><div className="flex flex-wrap gap-2"><button className={primary} disabled={locked||!draft.name.trim()}>{editId?'Salvar alterações':'Cadastrar cliente'}</button>{editId&&<button type="button" className={button} disabled={busy} onClick={cancelEdit}>Cancelar edição</button>}</div>

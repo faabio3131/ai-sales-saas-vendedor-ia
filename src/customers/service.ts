@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import { ApplicationError } from '../infrastructure/errors';
+import {crmInput,crmId,definedFields,assertCrmRevision,nextCrmRevision,assertEvolutionIdentityPreserved} from '../infrastructure/crmWrites';
 import { TenantContext } from '../types/contracts';
 import { CustomerMemoryRepository, CustomerRepository } from './contracts';
 import {
@@ -24,7 +25,7 @@ function requireTenant(context: TenantContext): string {
 }
 
 function requireName(name: string): string {
-  const value = name?.trim();
+  const value = typeof name==='string'?name.trim():'';
   if (!value || value.length > 160) {
     throw new ApplicationError({
       category: 'VALIDATION',
@@ -36,6 +37,7 @@ function requireName(name: string): string {
 }
 
 function normalizeEmail(value?: string | null): string | undefined {
+  if(value!==undefined&&value!==null&&typeof value!=='string')throw new ApplicationError({category:'VALIDATION',code:'CUSTOMER_EMAIL_INVALID',message:'Invalid customer contact.'});
   if (value === undefined || value === null || value.trim() === '') return undefined;
   const email = value.trim().toLowerCase();
   if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
@@ -45,6 +47,7 @@ function normalizeEmail(value?: string | null): string | undefined {
 }
 
 function normalizePhone(value?: string | null): string | undefined {
+  if(value!==undefined&&value!==null&&typeof value!=='string')throw new ApplicationError({category:'VALIDATION',code:'CUSTOMER_PHONE_INVALID',message:'Invalid customer contact.'});
   if (value === undefined || value === null || value.trim() === '') return undefined;
   const phone = value.trim().replace(/[\s()-]/g, '');
   if (!/^\+?[0-9]{8,15}$/.test(phone)) {
@@ -54,14 +57,14 @@ function normalizePhone(value?: string | null): string | undefined {
 }
 
 function normalizeIdentities(input: ExternalIdentity[] | undefined): ExternalIdentity[] {
-  if (!input) return [];
+  if (input===undefined) return [];
   if (!Array.isArray(input) || input.length > 20) {
     throw new ApplicationError({ category: 'VALIDATION', code: 'CUSTOMER_IDENTITIES_INVALID', message: 'Customer identities are invalid.' });
   }
   const seen = new Set<string>();
   return input.map((identity) => {
-    const source = identity?.source?.trim().toLowerCase();
-    const value = identity?.value?.trim();
+    const source = typeof identity?.source==='string'?identity.source.trim().toLowerCase():'';
+    const value = typeof identity?.value==='string'?identity.value.trim():'';
     if (!source || !value || source.length > 60 || value.length > 300) {
       throw new ApplicationError({ category: 'VALIDATION', code: 'CUSTOMER_IDENTITIES_INVALID', message: 'Customer identities are invalid.' });
     }
@@ -102,13 +105,14 @@ export class CustomerService {
   }
 
   async get(context: TenantContext, id: string): Promise<Customer> {
-    const customer = await this.customers.findById(requireTenant(context), id.trim());
+    const customer = await this.customers.findById(requireTenant(context), crmId(id));
     if (!customer) throw new ApplicationError({ category: 'NOT_FOUND', code: 'CUSTOMER_NOT_FOUND', message: 'Customer not found.' });
     return customer;
   }
 
   async create(context: TenantContext, input: CreateCustomerInput): Promise<Customer> {
     const tenantId = requireTenant(context);
+    crmInput(input,['name','phone','email','externalIdentities','status']);
     const identities = normalizeIdentities(input.externalIdentities);
     for (const identity of identities) {
       if (await this.customers.findByExternalIdentity(tenantId, identity)) {
@@ -124,12 +128,15 @@ export class CustomerService {
       phone: normalizePhone(input.phone), email: normalizeEmail(input.email),
       externalIdentities: identities, status: input.status ?? 'ACTIVE', createdAt: now, updatedAt: now,
     };
-    return this.customers.create(customer);
+    assertEvolutionIdentityPreserved(undefined,customer);
+    return this.customers.create(definedFields(customer));
   }
 
-  async update(context: TenantContext, id: string, input: UpdateCustomerInput): Promise<Customer> {
+  async update(context: TenantContext, id: string, input: UpdateCustomerInput & {expectedUpdatedAt?:string}): Promise<Customer> {
     const tenantId = requireTenant(context);
+    crmInput(input,['name','phone','email','externalIdentities','status','expectedUpdatedAt']);
     const current = await this.get(context, id);
+    assertCrmRevision(current,input.expectedUpdatedAt);
     const identities = input.externalIdentities === undefined ? current.externalIdentities : normalizeIdentities(input.externalIdentities);
     for (const identity of identities) {
       const existing = await this.customers.findByExternalIdentity(tenantId, identity);
@@ -140,15 +147,17 @@ export class CustomerService {
     if (input.status !== undefined && input.status !== 'ACTIVE' && input.status !== 'INACTIVE') {
       throw new ApplicationError({ category: 'VALIDATION', code: 'CUSTOMER_STATUS_INVALID', message: 'Customer status is invalid.' });
     }
-    return this.customers.update({
+    const next=definedFields({
       ...current,
       name: input.name === undefined ? current.name : requireName(input.name),
       phone: input.phone === undefined ? current.phone : normalizePhone(input.phone),
       email: input.email === undefined ? current.email : normalizeEmail(input.email),
       externalIdentities: identities,
       status: input.status ?? current.status,
-      updatedAt: new Date().toISOString(),
+      updatedAt: nextCrmRevision(current),
     });
+    assertEvolutionIdentityPreserved(current,next);
+    return this.customers.update(next,current);
   }
 
   async getMemory(context: TenantContext, customerId: string): Promise<CustomerMemory> {

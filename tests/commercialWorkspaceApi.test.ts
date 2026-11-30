@@ -25,6 +25,13 @@ describe('commercial workspace existing API contracts',()=>{
   await expect(commercialRequest('a','/api/customers',new AbortController().signal,'POST',{name:'synthetic'})).rejects.toThrow('CRM_AUTH_DENIED');
   expect(commercialError('sensitive backend value')).not.toContain('sensitive backend value');
  });
+ it('reports a stale CRM update without exposing backend error details',async()=>{
+  vi.stubGlobal('fetch',vi.fn().mockResolvedValue({ok:false,status:409,json:async()=>({ok:false,error:{code:'CRM_CONCURRENT_STATE_CHANGED',message:'secret fixture'}})}));
+  await expect(commercialRequest('a','/api/customers/c',new AbortController().signal,'PATCH',{name:'Test'})).rejects.toThrow('CRM_CONCURRENT_STATE_CHANGED');
+  expect(commercialError('CRM_CONCURRENT_STATE_CHANGED')).toContain('Atualize');
+  expect(commercialError('CRM_CONCURRENT_STATE_CHANGED')).not.toContain('secret fixture');
+  expect(commercialError('CRM_CHANNEL_IDENTITY_IMMUTABLE')).toContain('identidade autenticada');
+ });
  it('explains the actual finance capability boundary without pretending to calculate totals',()=>{
   expect(financeFailureMessage('CAPABILITY_EXECUTION_NOT_AUTHORIZED')).toContain('nenhum total foi calculado');
   expect(financeFailureMessage('FINANCE_SCOPE_VIOLATION')).toContain('bloqueados');
