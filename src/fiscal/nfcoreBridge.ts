@@ -97,6 +97,7 @@ export class NFCoreBridge {
   this.timeoutMs=timeout;this.synthetic=loopback&&o.syntheticMutationTest===true;
  }
  assertScope(s:BridgeScope){assertBridgeScope(s);if(s.tenantId!==this.scope.tenantId||s.unitId!==this.scope.unitId)fiscalError('NFCORE_SCOPE_DENIED','FORBIDDEN');}
+ assertSyntheticMutation(s:BridgeScope){this.assertScope(s);if(!this.synthetic||process.env.NODE_ENV!=='test')fiscalError('NFCORE_MUTATION_DISABLED','FORBIDDEN');}
  private async post(path:'/v1/capabilities/query'|'/v1/queries'|'/v1/issuances'|'/v1/reconciliations',payload:object,status:number,key?:string){
   if((path==='/v1/issuances'||path==='/v1/reconciliations')&&!this.synthetic)fiscalError('NFCORE_MUTATION_DISABLED','FORBIDDEN');
   const correlationId=randomUUID();
@@ -134,8 +135,7 @@ export class NFCoreBridge {
   * No real host can execute these methods until NFCore exposes source-bound
   * preparation and the governed authorization contract is reconciled. */
  async prepared(scope:BridgeScope,j:FiscalJurisdiction,documentId:string,key:string,mode:'issue'|'reconcile'):Promise<PreparedReceipt>{
-  this.assertScope(scope);
-  if(!this.synthetic)fiscalError('NFCORE_MUTATION_DISABLED','FORBIDDEN');
+  this.assertSyntheticMutation(scope);
   if(!text(documentId,128)||!text(key,256)||j.documentKind==='nfse'||!['issue','reconcile'].includes(mode))fiscalError('NFCORE_PREPARED_REFERENCE_INVALID');
   requireFiscalAction(await this.capabilities(scope,j),j.documentKind,mode);
   const r=await this.post(mode==='issue'?'/v1/issuances':'/v1/reconciliations',{document_id:documentId},mode==='issue'?202:200,key);

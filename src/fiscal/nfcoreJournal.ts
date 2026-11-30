@@ -3,10 +3,12 @@ import type {Firestore,Transaction} from 'firebase-admin/firestore';
 import type {OrderPayment} from '../orderPayments/model';
 import type {Order} from '../orders/model';
 import type {Payment} from '../payments/model';
+import type {Quote,QuoteItem} from '../quotes/model';
+import {isCommercialBinding,sameCommercialBinding} from '../finance/commercialUnit';
 import type {RetailOrder} from '../retail/model';
 import type {Booking} from '../scheduling/model';
 import type {SalesFiscalHandoff} from './model';
-import type {MultisectorFiscalIntent} from './multisectorIntents';
+import {retailFiscalIntent,bookingFiscalIntent,type MultisectorFiscalIntent} from './multisectorIntents';
 import {NFCoreBridge,assertBridgeScope,assertFiscalJurisdiction,fiscalError,type BridgeScope,type CapabilityReceipt,type FiscalJurisdiction} from './nfcoreBridge';
 import {foodSource,quoteSource,multisectorSource,fiscalSourceDigest,type FiscalSourceDomain,type FiscalSourceSnapshot} from './nfcoreSource';
 
@@ -44,6 +46,19 @@ export class FirestoreNFCoreJournal implements FiscalSourceJournal{
    if(!scoped(h,s,s.recordId)||!h||!validId(h.paymentId))return fiscalError('NFCORE_SOURCE_SCOPE_DENIED','FORBIDDEN');
    const p=(await tx.get(this.db.collection('payments').doc(h.paymentId))).data() as Payment|undefined;
    if(!scoped(p,s,h.paymentId)||!p)return fiscalError('NFCORE_SOURCE_SCOPE_DENIED','FORBIDDEN');
+   if(!validId(h.quoteId))return fiscalError('NFCORE_SOURCE_SCOPE_DENIED','FORBIDDEN');
+   const quoteRef=this.db.collection('quotes').doc(h.quoteId);
+   const q=(await tx.get(quoteRef)).data() as Quote|undefined;
+   if(!scoped(q,s,h.quoteId)||!q||q.status!=='ACCEPTED'||q.customerId!==h.customerId||q.totalMinor!==h.amountMinor||
+    q.currency!=='BRL'||!Number.isSafeInteger(q.version)||q.version!==p.quoteVersion||!isCommercialBinding(p.unitBinding)||
+    !sameCommercialBinding(q.unitBinding,p.unitBinding))return fiscalError('NFCORE_SOURCE_CHANGED','CONFLICT');
+   const rows=await tx.get(this.db.collection('quoteItems').where('tenantId','==',s.tenantId).where('quoteId','==',h.quoteId).limit(501));
+   const items=rows.docs.map(doc=>doc.data() as QuoteItem);
+   if(items.length<1||items.length>500||items.length!==h.items.length||items.some((item,i)=>!scoped(item,s,rows.docs[i].id)||item.quoteId!==h.quoteId))
+    return fiscalError('NFCORE_SOURCE_CHANGED','CONFLICT');
+   const normalize=(items:SalesFiscalHandoff['items'])=>items.map(item=>fiscalSourceDigest(item)).sort();
+   const currentItems=items.map(item=>({itemType:item.itemType,productId:item.productId,serviceId:item.serviceId,description:item.descriptionSnapshot,quantity:item.quantity,unitPriceMinor:item.unitPriceMinor,totalMinor:item.totalMinor}));
+   if(fiscalSourceDigest(normalize(currentItems))!==fiscalSourceDigest(normalize(h.items)))return fiscalError('NFCORE_SOURCE_CHANGED','CONFLICT');
    return quoteSource(h,p);
   }
   if(s.domain==='FOOD_ORDER'){
@@ -60,15 +75,26 @@ export class FirestoreNFCoreJournal implements FiscalSourceJournal{
    const o=(await tx.get(this.db.collection('retailUnits').doc(unitKey).collection('orders').doc(i.sourceId))).data() as RetailOrder|undefined;
    if(!scoped(o,s,i.sourceId)||!o||o.customerId!==i.customerId||o.version!==i.sourceVersion||o.status!=='COMPLETED'||
     o.currency!=='BRL'||o.totalMinor!==i.grossAmountMinor||(o.completedAt??o.updatedAt)!==i.sourceEventAt||
-    (i.settlementEvidence==='PSP_VERIFIED'&&o.payment.state!=='VERIFIED')||
+    (i.settlementEvidence==='PSP_VERIFIED'&&(o.payment.state!=='VERIFIED'||!o.payment.providerPaymentId||!o.payment.provider||o.payment.provider==='OFFLINE'||
+      !/^[a-f0-9]{64}$/.test(o.payment.merchantBindingHash??'')||!o.payment.verifiedAt||!Number.isFinite(Date.parse(o.payment.verifiedAt))))||
     (i.settlementEvidence==='OPERATOR_RECORDED'&&o.payment.state!=='MANUAL_RECORDED'))
     return fiscalError('NFCORE_SOURCE_CHANGED','CONFLICT');
+   const derived=retailFiscalIntent(o);
+   if(derived.id!==i.id||derived.classificationState!==i.classificationState||derived.paymentCoverage!==i.paymentCoverage||derived.settlementEvidence!==i.settlementEvidence)
+    return fiscalError('NFCORE_SOURCE_CHANGED','CONFLICT');
+   // The original intent fingerprint predates canonical object ordering. Bind
+   // both that immutable record and a canonical hash of the current evidence.
+   const result=multisectorSource(i);
+   return {...result,sourceFingerprint:fiscalSourceDigest([i.sourceFingerprint,o.lines,o.catalogVersion,o.totalMinor,o.payment,o.acceptanceRef??null,o.completedAt??o.updatedAt])};
   }else{
    const b=(await tx.get(this.db.collection('schedulingUnits').doc(unitKey).collection('bookings').doc(i.sourceId))).data() as Booking|undefined;
    if(!scoped(b,s,i.sourceId)||!b||b.customerId!==i.customerId||b.version!==i.sourceVersion||b.status!=='COMPLETED'||b.updatedAt!==i.sourceEventAt||
     (b.pack?.priceMinor??null)!==i.grossAmountMinor)return fiscalError('NFCORE_SOURCE_CHANGED','CONFLICT');
+   const derived=bookingFiscalIntent(b);
+   if(derived.id!==i.id||derived.classificationState!==i.classificationState||derived.settlementEvidence!==i.settlementEvidence)
+    return fiscalError('NFCORE_SOURCE_CHANGED','CONFLICT');
+   return {...multisectorSource(i),sourceFingerprint:fiscalSourceDigest([i.sourceFingerprint,b.serviceId,b.pack??null,b.deposit,b.updatedAt])};
   }
-  return multisectorSource(i);
  }
  async capture(s:FiscalSourceSelector):Promise<FiscalSourceSnapshot>{
   return this.db.runTransaction(async tx=>{

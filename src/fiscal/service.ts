@@ -95,8 +95,8 @@ export class SalesFiscalHandoffService implements PaymentConfirmationObserver {
       paymentConfirmedAt: payment.confirmedAt,
       items: items.map((item) => ({
         itemType: item.itemType,
-        productId: item.productId,
-        serviceId: item.serviceId,
+        ...(item.productId!==undefined?{productId:item.productId}:{}),
+        ...(item.serviceId!==undefined?{serviceId:item.serviceId}:{}),
         description: item.descriptionSnapshot,
         quantity: item.quantity,
         unitPriceMinor: item.unitPriceMinor,

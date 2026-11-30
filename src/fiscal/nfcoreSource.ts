@@ -42,7 +42,7 @@ export function quoteSource(h:SalesFiscalHandoff,p?:Payment):FiscalSourceSnapsho
  fiscalError('NFCORE_SOURCE_INVALID','CONFLICT');
  const verified=!!p&&p.verificationSource==='PSP_GET'&&iso(p.verifiedAt)&&!!p.providerPaymentId&&p.provider!=='OFFLINE'&&/^[a-f0-9]{64}$/.test(p.merchantBindingHash??'');
  const eligible=verified&&h.state==='PENDING_FISCAL_CLASSIFICATION'&&h.items.every(i=>i.itemType==='PRODUCT'&&ref(i.productId));
- return snapshot({tenantId:h.tenantId,unitId:h.unitId},'QUOTE_SALE',h.id,hash([h.paymentId,h.quoteId,h.customerId,h.amountMinor,h.paymentConfirmedAt,h.items,h.state,p?.version??null,p?.verificationSource??null,p?.merchantBindingHash??null]),h.amountMinor,h.paymentConfirmedAt,verified?'PSP_VERIFIED':'UNVERIFIED',eligible?'CLASSIFICATION_REQUIRED':'SOURCE_REVIEW');
+ return snapshot({tenantId:h.tenantId,unitId:h.unitId},'QUOTE_SALE',h.id,hash([h.paymentId,h.quoteId,h.customerId,h.amountMinor,h.paymentConfirmedAt,h.items,h.state,p?.version??null,p?.quoteVersion??null,p?.verificationSource??null,p?.verifiedAt??null,p?.method??null,p?.provider??null,p?.providerPaymentId??null,p?.merchantBindingHash??null]),h.amountMinor,h.paymentConfirmedAt,verified?'PSP_VERIFIED':'UNVERIFIED',eligible?'CLASSIFICATION_REQUIRED':'SOURCE_REVIEW');
 }
 export function multisectorSource(i:MultisectorFiscalIntent):FiscalSourceSnapshot{
  if(i.currency!=='BRL'||i.automaticIssuanceAuthorized!==false||i.externalFiscalDocumentId!==null||i.fiscalScopeBindingRequired!==true||i.nfcoreCapabilityCheckRequired!==true||
