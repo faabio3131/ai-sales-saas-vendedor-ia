@@ -1,0 +1,61 @@
+name: NFCore governed cross-system qualification
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  real-loopback:
+    if: github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'feat/nfcore-governed-consumer-e2e-20261130' || github.event.pull_request.head.ref == 'fix/t13-7-functional-closure-20261129')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      NODE_ENV: test
+    steps:
+      - name: Checkout exact consumer candidate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Checkout exact NFCore candidate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: faabio3131/nf-core-v001
+          ref: dcef6466d4f9679c3657ac5f035cad67852b100d
+          path: .nfcore-e2e
+          persist-credentials: false
+      - name: Verify source pins and exact contracts
+        run: |
+          set -euo pipefail
+          test "$(git -C .nfcore-e2e rev-parse HEAD)" = dcef6466d4f9679c3657ac5f035cad67852b100d
+          cmp .nfcore-e2e/contracts/v1/extensions/sales-governance.schema.json tests/fixtures/nfcore-v1/sales-governance.schema.json
+          cmp .nfcore-e2e/contracts/v1/extensions/sales-governance.openapi.json tests/fixtures/nfcore-v1/sales-governance.openapi.json
+      - name: Node runtime
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Python runtime
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+      - name: Install existing pinned consumer dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Install NFCore test dependencies
+        run: python -m pip install -e './.nfcore-e2e[dev,telemetry]'
+      - name: Actual consumer transport to real NFCore
+        run: python scripts/run_nfcore_governed_e2e.py --nfcore .nfcore-e2e
+      - name: Select canonical emulator runtime
+        run: |
+          set -euo pipefail
+          test -x "$JAVA_HOME_21_X64/bin/java"
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          curl --fail --location --retry 3 --output /tmp/firestore-emulator.jar https://storage.googleapis.com/firebase-preview-drop/emulator/cloud-firestore-emulator-v1.19.8.jar
+          node scripts/t13FirestoreEmulatorIntegrity.mjs /tmp/firestore-emulator.jar
+      - name: Persisted Firestore commercial origin to actual NFCore
+        env:
+          T10_FIRESTORE_EMULATOR: 'true'
+          FIRESTORE_EMULATOR_HOST: 127.0.0.1:8089
+          FIREBASE_PROJECT_ID: demo-atendevende-t10
+        run: |
+          bash scripts/t13FirestoreEmulatorHarness.sh nfcore-governed python scripts/run_nfcore_governed_e2e.py --nfcore .nfcore-e2e --journal

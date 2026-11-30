@@ -1,6 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {ApplicationError} from '../infrastructure/errors';
 import {buildSalesPreparation,type SaleCommercialFacts,type SalesPreparationRequest,type SalesPreparationReceipt} from './nfcoreSaleContract';
+import {buildGovernedPreparation,sameGovernedRef,type GovernedPreparationCommand,type GovernedPreparationReceipt} from './nfcoreGovernanceContract';
 import type {Firestore,Transaction} from 'firebase-admin/firestore';
 import type {OrderPayment} from '../orderPayments/model';
 import type {Order} from '../orders/model';
@@ -29,8 +30,8 @@ export interface FiscalSalePreparationRecord extends BridgeScope{
  attemptToken:string;leaseUntil:number;revision:number;receipt:SalesPreparationReceipt|null;
  automaticIssuanceAuthorized:false;externalFiscalDocumentId:null;createdAt:string;updatedAt:string;
 }
-export interface FiscalSalePreparationReservation{
- attempt:FiscalSalePreparationRecord;request:SalesPreparationRequest;dispatch:boolean;
+export interface FiscalSalePreparationReservation<T=SalesPreparationRequest>{
+ attempt:FiscalSalePreparationRecord;request:T;dispatch:boolean;
 }
 const validId=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,256}$/.test(v);
 const scoped=(v:{tenantId:string;unitId?:string;id:string}|undefined,s:BridgeScope,id:string)=>!!v&&v.id===id&&v.tenantId===s.tenantId&&v.unitId===s.unitId;
@@ -126,13 +127,19 @@ export class FirestoreNFCoreJournal implements FiscalSourceJournal{
  /** Reserve the immutable reviewed payload before HTTP. An ambiguous preparation
   * may retry only the same request and key; this never retries issuance. */
  async reserveSale(s:FiscalSourceSelector,review:unknown):Promise<FiscalSalePreparationReservation>{
+  return this.reserveSaleCommand(s,review,buildSalesPreparation);
+ }
+ async reserveGovernedSale(s:FiscalSourceSelector,review:unknown):Promise<FiscalSalePreparationReservation<GovernedPreparationCommand>>{
+  return this.reserveSaleCommand(s,review,buildGovernedPreparation);
+ }
+ private async reserveSaleCommand<T>(s:FiscalSourceSelector,review:unknown,build:(source:FiscalSourceSnapshot,facts:SaleCommercialFacts,review:unknown)=>T):Promise<FiscalSalePreparationReservation<T>>{
   validateSourceSelector(s);
   if(s.domain==='SERVICE_BOOKING')return fiscalError('NFCORE_SERVICE_PREPARATION_UNSUPPORTED','FORBIDDEN');
   return this.db.runTransaction(async tx=>{
    const facts:{facts?:SaleCommercialFacts}={};
    const current=await this.read(tx,s,facts);
    if(!facts.facts)return fiscalError('NFCORE_SALE_PREPARATION_SOURCE_DENIED','FORBIDDEN');
-   const request=buildSalesPreparation(current,facts.facts,review);
+   const request=build(current,facts.facts,review);
    const sourceRef=this.db.collection('nfcoreSourceSnapshots').doc(current.id);
    const saved=(await tx.get(sourceRef)).data() as FiscalSourceSnapshot|undefined;
    if(saved)requireSame(saved,current);
@@ -164,8 +171,15 @@ export class FirestoreNFCoreJournal implements FiscalSourceJournal{
   });
  }
  async acknowledgeSale(a:FiscalSalePreparationRecord,request:SalesPreparationRequest,receipt:SalesPreparationReceipt):Promise<FiscalSalePreparationRecord>{
-  if(fiscalSourceDigest(request)!==a.requestDigest||fiscalSourceDigest(receipt.source)!==fiscalSourceDigest(request.source)||
-   receipt.documentKind!==request.document_kind||receipt.transmitted!==false||receipt.environment!=='homologation')
+  return this.acknowledgeSaleCommand(a,request,request.source,request.document_kind,receipt);
+ }
+ async acknowledgeGovernedSale(a:FiscalSalePreparationRecord,command:GovernedPreparationCommand,receipt:GovernedPreparationReceipt):Promise<FiscalSalePreparationRecord>{
+  if(!receipt.review||!sameGovernedRef(receipt.review,command.request.review))return fiscalError('NFCORE_GOVERNED_RECEIPT_INVALID','PROVIDER');
+  return this.acknowledgeSaleCommand(a,command,command.request.source,command.documentKind,receipt);
+ }
+ private async acknowledgeSaleCommand(a:FiscalSalePreparationRecord,command:SalesPreparationRequest|GovernedPreparationCommand,source:SalesPreparationRequest['source'],documentKind:SalesPreparationRequest['document_kind'],receipt:SalesPreparationReceipt):Promise<FiscalSalePreparationRecord>{
+  if(fiscalSourceDigest(command)!==a.requestDigest||fiscalSourceDigest(receipt.source)!==fiscalSourceDigest(source)||
+   receipt.documentKind!==documentKind||receipt.transmitted!==false||receipt.environment!=='homologation')
     return fiscalError('NFCORE_SALE_RECEIPT_INVALID','PROVIDER');
   return this.db.runTransaction(async tx=>{
    const ref=this.db.collection('nfcoreSalePreparations').doc(a.id),old=(await tx.get(ref)).data() as FiscalSalePreparationRecord|undefined;
@@ -230,5 +244,21 @@ export class NFCoreSalePreparationService{
    await this.journal.saleUnconfirmed(reservation.attempt);
    throw e;
   }
+ }
+}
+
+/** Governed preparation consumes only a current NFCore review pin and a freshly
+ * re-read commercial source. Reuses the same reservation namespace to prevent
+ * double preparation through a legacy/governed mode switch. */
+export class NFCoreGovernedSalePreparationService{
+ constructor(private readonly journal:FirestoreNFCoreJournal,private readonly bridge:NFCoreBridge){}
+ async prepare(selector:FiscalSourceSelector,selection:unknown):Promise<FiscalSalePreparationRecord>{
+  this.bridge.assertGovernedSales(selector);
+  const reservation=await this.journal.reserveGovernedSale(selector,selection);
+  if(!reservation.dispatch)return reservation.attempt;
+  try{
+   const receipt=await this.bridge.prepareGovernedSale(selector,reservation.request,reservation.attempt.idempotencyKey);
+   return await this.journal.acknowledgeGovernedSale(reservation.attempt,reservation.request,receipt);
+  }catch(e){await this.journal.saleUnconfirmed(reservation.attempt);throw e;}
  }
 }
