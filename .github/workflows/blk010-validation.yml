@@ -32,17 +32,37 @@ jobs:
           NODE
       - name: Install dependencies (immutable lock)
         run: npm ci --no-audit --no-fund
+      - name: T13 verify installed Firestore transaction transport patch
+        run: |
+          set -euo pipefail
+          node scripts/t13FirestoreTransportPatch.mjs --verify | tee t13-firestore-transport-patch.txt
+      - name: T13 Firestore transaction transport regression
+        env:
+          NODE_ENV: test
+          FIRESTORE_EMULATOR_HOST: 127.0.0.1:8089
+          FIREBASE_PROJECT_ID: demo-atendevende-t10
+          METADATA_SERVER_DETECTION: none
+        run: |
+          set -euo pipefail
+          env -u NODE_OPTIONS -u DIAG_TRANSPORT_MODE timeout 180s node scripts/t13FirestoreTransportRegression.cjs 2>&1 | tee t13-firestore-transport-regression.log
       - name: T13 auditable dependencies and SBOM
         run: |
           set -euo pipefail
           npm audit --audit-level=high
           npm sbom --sbom-format=cyclonedx > t13-sbom.cdx.json
+          node scripts/t13FirestoreTransportSbom.mjs t13-sbom.cdx.json
           node -e "const b=require('./t13-sbom.cdx.json');if(!b.components?.length)process.exit(1)"
       - name: T13 upload software bill of materials
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: t13-sbom-cyclonedx
-          path: t13-sbom.cdx.json
+          path: |
+            t13-sbom.cdx.json
+            t13-firestore-transport-patch.txt
+            t13-firestore-transport-regression.log
+            patches/firestore-9.4.1-transaction-read.json
+            patches/firestore-9.4.1-transaction-read.patch
           retention-days: 30
       - name: Build
         run: npm run build
@@ -520,6 +540,7 @@ jobs:
       - name: Production Docker smoke test
         run: |
           docker build -t vendedor-ia-ci .
+          docker run --rm --entrypoint node vendedor-ia-ci scripts/t13FirestoreTransportPatch.mjs --verify
           docker run --rm -d --name vendedor-ia-ci \
             -e PORT=8080 \
             -e NODE_ENV=production \

@@ -5,10 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs && esbuild scripts/paymentReconciliationWorker.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist/payment-reconciler.cjs && esbuild scripts/purgeExpiredBusinessMemories.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist/purge-business-memories.cjs && esbuild scripts/orderPaymentWorkers.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist/order-payment-workers.cjs && esbuild scripts/fulfillmentWorker.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist/fulfillment-worker.cjs && esbuild scripts/schedulingWorker.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist/scheduling-worker.cjs && esbuild scripts/evolutionAttendanceWorker.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist/evolution-attendance-worker.cjs && esbuild scripts/t13GeminiConnectivitySmoke.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist/t13-gemini-smoke.cjs && esbuild scripts/evolutionProvisioningWorker.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist/evolution-provisioning-worker.cjs && esbuild scripts/nfcoreReadiness.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist/nfcore-readiness.cjs && esbuild scripts/nfcorePrepareSale.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist/nfcore-prepare-sale.cjs",
+    "build": "node scripts/t13FirestoreTransportPatch.mjs --verify && vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs && esbuild scripts/paymentReconciliationWorker.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist/payment-reconciler.cjs && esbuild scripts/purgeExpiredBusinessMemories.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist/purge-business-memories.cjs && esbuild scripts/orderPaymentWorkers.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist/order-payment-workers.cjs && esbuild scripts/fulfillmentWorker.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist/fulfillment-worker.cjs && esbuild scripts/schedulingWorker.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist/scheduling-worker.cjs && esbuild scripts/evolutionAttendanceWorker.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist/evolution-attendance-worker.cjs && esbuild scripts/t13GeminiConnectivitySmoke.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist/t13-gemini-smoke.cjs && esbuild scripts/evolutionProvisioningWorker.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist/evolution-provisioning-worker.cjs && esbuild scripts/nfcoreReadiness.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist/nfcore-readiness.cjs && esbuild scripts/nfcorePrepareSale.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist/nfcore-prepare-sale.cjs",
     "start": "node dist/server.cjs",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "node scripts/t13FirestoreTransportPatch.mjs --verify && vitest run",
     "reconcile:payments": "node dist/payment-reconciler.cjs",
     "purge:business-memory": "node dist/purge-business-memories.cjs",
     "reconcile:order-payments": "node dist/order-payment-workers.cjs",
@@ -18,7 +18,8 @@
     "run:evolution-attendance-cycle": "node dist/evolution-attendance-worker.cjs",
     "run:evolution-provisioning-cycle": "node dist/evolution-provisioning-worker.cjs",
     "run:nfcore-readiness": "node dist/nfcore-readiness.cjs",
-    "run:nfcore-prepare-sale": "node dist/nfcore-prepare-sale.cjs"
+    "run:nfcore-prepare-sale": "node dist/nfcore-prepare-sale.cjs",
+    "postinstall": "node scripts/t13FirestoreTransportPatch.mjs --apply"
   },
   "dependencies": {
     "clsx": "^2.1.1",
