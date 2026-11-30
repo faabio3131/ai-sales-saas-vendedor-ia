@@ -15,6 +15,7 @@ import {memoryCommand,recordPointer,shouldRecordMemoryDecision,type MemoryDecisi
 import {validSessionEpoch} from './evolutionAttendance';
 import {evolutionMemoryKey} from './evolutionMemoryEvidence';
 import {FirestoreEvolutionContextReader} from './evolutionContext';
+import type {EvolutionCoreDraftAuthority} from '../governance/evolutionCoreDraft';
 
 const database=()=>getFirestore(ensureFirebaseAdminApp());
 const bad=()=>channelError('EVOLUTION_ATTENDANCE_STORE_CONFLICT','CONFLICT');
@@ -118,7 +119,7 @@ function superseded(c:FirebaseFirestore.DocumentSnapshot,j:AttendanceJob){
  return typeof at==='string'&&(at>j.occurredAt||at===j.occurredAt&&id!==j.messageId);
 }
 export class FirestoreEvolutionAttendanceStore implements AttendanceStore{
- constructor(private readonly db:Firestore=database()){}
+ constructor(private readonly db:Firestore=database(),private readonly coreDraft?:EvolutionCoreDraftAuthority){}
  async pending(limit:number,now:number){
   const rows=await this.db.collection('evolutionInboundInbox').where('state','==','RECEIVED')
    .where('nextAttemptAt','<=',now).orderBy('nextAttemptAt','asc').limit(limit).get();
@@ -186,14 +187,16 @@ export class FirestoreEvolutionAttendanceStore implements AttendanceStore{
     !['BASIC','STANDARD','PRO','PREMIUM'].includes(plan.planCode)||
     !getPlanDefinition(plan.planCode).features.includes('AI_CHAT'))return 'SUPPRESSED';
    if(b.get('leaseUntil')>now||b.get('outboundLeaseId'))return 'DEFERRED';
+   const registered=this.coreDraft?await this.coreDraft.stage(this.db,tx,j,reply,authorization,Date.now()):null;
+   const finalReply=registered??reply;
    // Separate outbound fencing from lifecycle: inbound can proceed during a send.
    // Do not acquire another send until even an expired reservation is settled.
    tx.update(r.binding,{outboundLeaseId:j.claimId,outboundLeaseUntil:now+60000,updatedAt:timestamp});
    tx.create(r.outbox,{tenantId:j.tenantId,unitId:j.unitId,jobId:j.id,claimId:j.claimId,
     conversationId:j.conversationId,customerId:j.customerId,recipient:j.sender,
-    payloadHash:attendanceHash(j.id,j.sender,reply.text),text:reply.text,source:reply.source,
-    profileVersion:reply.profileVersion,...(reply.catalogVersion===undefined?{}:{catalogVersion:reply.catalogVersion}),...(reply.memoryVersion===undefined?{}:{memoryVersion:reply.memoryVersion}),...(reply.fulfillmentVersion===undefined?{}:{fulfillmentVersion:reply.fulfillmentVersion}),status:'RESERVED',createdAt:timestamp,...(j.sessionEpoch===undefined?{}:{sessionEpoch:j.sessionEpoch})});
-   tx.update(r.inbox,{state:'RESERVED',leaseUntil:now+60000});return 'RESERVED';
+    payloadHash:attendanceHash(j.id,j.sender,finalReply.text),text:finalReply.text,source:finalReply.source,
+    profileVersion:reply.profileVersion,...(reply.catalogVersion===undefined?{}:{catalogVersion:reply.catalogVersion}),...(reply.memoryVersion===undefined?{}:{memoryVersion:reply.memoryVersion}),...(reply.fulfillmentVersion===undefined?{}:{fulfillmentVersion:reply.fulfillmentVersion}),status:'RESERVED',createdAt:timestamp,...(finalReply.coreDraft?{coreDraft:finalReply.coreDraft}:{}),...(j.sessionEpoch===undefined?{}:{sessionEpoch:j.sessionEpoch})});
+   tx.update(r.inbox,{state:'RESERVED',leaseUntil:now+60000});return registered?{status:'RESERVED',text:registered.text}:'RESERVED';
   });
  }
  async defer(input:AttendanceJob,now:number){

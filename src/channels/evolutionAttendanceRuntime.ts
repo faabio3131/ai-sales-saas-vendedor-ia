@@ -15,10 +15,11 @@ import {channelDocId,channelError,evolutionReconciliationPending,FirestoreWhatsA
 import {EvolutionV2Client,GoogleEvolutionVault} from './evolutionClient';
 import {FirestoreEvolutionAttendanceStore} from './evolutionAttendanceStore';
 import {FirestoreEvolutionContextReader} from './evolutionContext';
+import type {EvolutionCoreDraftAuthority} from '../governance/evolutionCoreDraft';
 import {EvolutionAttendanceWorker,attendanceHash,assertAttendanceJob,recentAttendance,sameAttendanceSession,type AttendanceJob} from './evolutionAttendance';
 
 /** Worker only. No HTTP endpoint can initiate a send or bypass the commercial gate. */
-export function createEvolutionAttendanceRuntime(env:NodeJS.ProcessEnv=process.env){
+export function createEvolutionAttendanceRuntime(env:NodeJS.ProcessEnv=process.env,coreDraft?:EvolutionCoreDraftAuthority){
  const profiles=new FirestoreBusinessProfileRepository(),catalogs=new FirestoreUnitCatalogRepository(),fulfillments=new FirestoreFulfillmentSettingsRepository();
  const caps=new CapabilityRegistryService(new FirestoreCapabilityRepository(),profiles);
  const plans=new FeatureEntitlementService(new FirestoreSubscriptionRepository());
@@ -47,7 +48,7 @@ export function createEvolutionAttendanceRuntime(env:NodeJS.ProcessEnv=process.e
   await client.verifyWebhook(c,env.PUBLIC_APP_URL+'/api/channels/webhooks/evolution/'+j.tenantId+'/'+j.unitId);
   return c;
  };
- return new EvolutionAttendanceWorker(new FirestoreEvolutionAttendanceStore(db),{
+ return new EvolutionAttendanceWorker(new FirestoreEvolutionAttendanceStore(db,coreDraft),{
   enabled,
   ai:createRuntimeAIRouter(env),
   async authorize(j){
@@ -86,6 +87,10 @@ export function createEvolutionAttendanceRuntime(env:NodeJS.ProcessEnv=process.e
     const [settings,profile]=await Promise.all([fulfillments.get(j.tenantId,j.unitId),profiles.effective(j.tenantId,j.unitId,new Date().toISOString())]);
     if(!profile||profile.version!==out.get('profileVersion')||!foodFulfillmentInScope(profile,settings)||settings.version!==out.get('fulfillmentVersion'))
      throw channelError('EVOLUTION_ATTENDANCE_FULFILLMENT_STALE');
+   }
+   if(out.get('coreDraft')!==undefined){
+    if(!coreDraft)throw channelError('EVOLUTION_CORE_AUTHORITY_REQUIRED');
+    await coreDraft.verifySend(db,j,out.get('coreDraft'),text,Date.now());
    }
    if(out.get('memoryVersion')!==undefined){
     const profile=await profiles.effective(j.tenantId,j.unitId,new Date().toISOString());

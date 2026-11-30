@@ -4,6 +4,13 @@ import {requireBusinessAdmin,requireBusinessScope} from '../business/service';
 import {deny,hashRequest,receiptId,strict,validatePolicy,validateToolRequest,ID} from './validation';
 import type {AutonomyPolicy,GovernanceRepository,GovernedToolPorts,HumanApproval,
  ToolReceipt,ToolRequest} from './model';
+/** T07 service execution never borrows human roles or grants. Policy and
+ * amount are rechecked by the private adapter inside the write transaction. */
+export function machineDraftAllowed(policy:AutonomyPolicy|undefined,s:{tenantId:string;unitId:string},amount:number):boolean{
+ return !!policy&&policy.tenantId===s.tenantId&&policy.unitId===s.unitId&&Number.isSafeInteger(policy.version)&&policy.version>0&&
+  policy.mode==='AUTONOMOUS_GOVERNED'&&Array.isArray(policy.allowedTools)&&policy.allowedTools.includes('ORDER_DRAFT')&&
+  Number.isSafeInteger(policy.maxOrderMinor)&&policy.maxOrderMinor>0&&policy.maxOrderMinor<=100_000_000&&Number.isSafeInteger(amount)&&amount>0&&amount<=policy.maxOrderMinor;
+}
 export class GovernedAutonomyService{
  constructor(private readonly store:GovernanceRepository,private readonly ports:GovernedToolPorts,
   private readonly clock:()=>Date=()=>new Date()){}
@@ -72,7 +79,7 @@ export class GovernedAutonomyService{
   // confirmed order or payment never creates a second operation.
   const previous=await this.store.getReceipt(s.tenantId,s.unitId,command.idempotencyKey);
   if(previous){
-   if(previous.requestHash!==hashRequest(s,command)||previous.actorId!==ctx.userId||
+   if(previous.actorKind==='SERVICE'||previous.requestHash!==hashRequest(s,command)||previous.actorId!==ctx.userId||
      previous.tool!==command.tool)deny('AUTONOMY_IDEMPOTENCY_CONFLICT','CONFLICT');
    if(previous.status!=='COMPLETED')deny('AUTONOMY_REPLAY_REQUIRES_HUMAN_REVIEW','CONFLICT');
    return previous;

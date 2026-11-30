@@ -1,6 +1,6 @@
 # Proposta de adendo ADR-008 — autoridade interna do Core no worker Evolution
 
-Estado: PROPOSTA / aguardando aprovação específica do Diretor. Não altera a ADR-008, endpoints, stack, autoridade de pessoas nem autoriza operação real. T13.7, antes da T14.
+Estado: APROVADA pelo Diretor em 29/11/2026 (`pode implantar`), incorporada como adendo da ADR-008. Implementação incremental T13.7, antes da T14; não autoriza operação real, mudança de stack, autoridade humana ou endpoint público.
 
 ## Necessidade
 

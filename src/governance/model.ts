@@ -26,6 +26,7 @@ export interface ToolReceipt {
   requestHash:string;idempotencyKey:string;policyVersion:number;
   status:GovernedStatus;createdAt:string;updatedAt:string;
   result?:Record<string,unknown>;failureCode?:string;approvalId?:string;
+  actorKind?:'SERVICE';servicePrincipal?:string;sourceEventId?:string;sessionEpoch?:string;
 }
 export interface HumanApproval {
   id:string;tenantId:string;unitId:string;tool:GovernedTool;requestHash:string;

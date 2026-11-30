@@ -21,7 +21,7 @@ export interface AttendanceJob extends AttendanceScope,AttendanceEvent {
  /** Legacy jobs omit the epoch; they may not cross into a newly verified session. */
  sessionEpoch?:string;
 }
-export interface AttendanceReply {text:string;source:'APPROVED_FACT'|'APPROVED_CATALOG'|'GREETING'|'HANDOFF';profileVersion:number;catalogVersion?:number;memoryVersion?:number;fulfillmentVersion?:number;}
+export interface AttendanceReply {text:string;source:'APPROVED_FACT'|'APPROVED_CATALOG'|'GREETING'|'HANDOFF';profileVersion:number;catalogVersion?:number;memoryVersion?:number;fulfillmentVersion?:number;coreDraft?:{orderId:string;receiptId:string;orderVersion:number;policyVersion:number};}
 export interface AttendanceContext extends AttendanceScope {customerId:string;sessionEpoch:string;previousTurns:string[];memory?:{version:number;summary:string;interests:string[];preferences:string[]};}
 export interface AttendanceAuthorization {profile:BusinessProfileRevision;capabilityVersion:number;foodCatalog?:UnitCatalogRevision;context?:AttendanceContext;foodFulfillment?:UnitFulfillmentSettings;}
 export const attendanceHash=(...pieces:string[])=>createHash('sha256').update(JSON.stringify(pieces)).digest('hex');
@@ -105,7 +105,7 @@ export async function attendanceReply(j:AttendanceJob,profile:BusinessProfileRev
  }catch{/* Fall back without disclosing private provider errors. */}
  return result(fallback,'HANDOFF');
 }
-export type AttendanceReservation='RESERVED'|'DEFERRED'|'SUPPRESSED'|'STALE';
+export type AttendanceReservation='RESERVED'|'DEFERRED'|'SUPPRESSED'|'STALE'|{status:'RESERVED';text:string};
 export interface AttendanceStore {
  pending(limit:number,now:number):Promise<AttendanceJob[]>;
  claim(j:AttendanceJob,claimId:string,now:number):Promise<AttendanceJob|null>;
@@ -154,7 +154,7 @@ export class EvolutionAttendanceWorker {
     if(decision==='DEFERRED'){await this.store.defer(job,this.now());continue;}
     if(decision==='SUPPRESSED'){await this.store.finish(job,'SUPPRESSED',this.now());continue;}
     reserved=true;
-    const externalId=await this.ports.send(job,reply.text);
+    const externalId=await this.ports.send(job,typeof decision==='object'?decision.text:reply.text);
     await this.store.finish(job,'SENT',this.now(),externalId);counters.sent++;
    }catch{
     // Never retry an uncertain provider send. Reservation is durable even if settlement fails.
