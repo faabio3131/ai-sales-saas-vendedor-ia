@@ -45,7 +45,7 @@ export function reconstructQuoteFacts(s:Scope,h:QuoteFactHistory):LedgerFact[]{
  if(!['CREATED','PENDING','FAILED','CANCELLED','EXPIRED'].includes(rows[0].status))fail('HORIZONTAL_QUOTE_HISTORY_INVALID');
  for(let i=0;i<rows.length;i++){
   const row=rows[i],prev=rows[i-1];
-  if(!immutable(row)||row.version!==i+1||!iso(row.updatedAt)||row.updatedAt<row.createdAt||prev&&row.updatedAt<prev.updatedAt||
+  if(!immutable(row)||row.version!==i+1||row.currency!=='BRL'||!iso(row.updatedAt)||row.updatedAt<row.createdAt||prev&&row.updatedAt<prev.updatedAt||
     !['CREATED','PENDING','FAILED','CANCELLED','EXPIRED','CONFIRMED','REFUNDED'].includes(row.status)||
     prev?.status==='REFUNDED'&&row.status!=='REFUNDED'||prev?.status==='CONFIRMED'&&!['CONFIRMED','REFUNDED'].includes(row.status))
    fail('HORIZONTAL_QUOTE_HISTORY_INVALID');
@@ -125,6 +125,14 @@ export function projectHorizontal(input:{scope:Scope;window:FinancialWindow;prof
    owners.set(f.providerIdentity,k);
   }
   const chain=chains.get(k)??[];chain.push(f);chains.set(k,chain);
+ }
+ for(const source of local){
+  const chain=chains.get(source.sourceKey)??[];
+  if(!enabled.includes(source.owner.domain))continue;
+  // A recorded settled state must have its corresponding canonical fact.
+  if(['CONFIRMED','VERIFIED','MANUAL_RECORDED','REFUNDED'].includes(source.status)&&!chain.some(f=>f.kind==='PSP_RECEIPT'||f.kind==='MANUAL_RECEIPT')||
+   source.status==='REFUNDED'&&!chain.some(f=>f.kind==='PSP_REFUND')||
+   source.status==='MANUAL_RECORDED'&&!chain.some(f=>f.kind==='MANUAL_RECEIPT'))blocked.add(source.owner.domain);
  }
  for(const rows of chains.values()){
   rows.sort((a,b)=>a.sourceVersion-b.sourceVersion);
