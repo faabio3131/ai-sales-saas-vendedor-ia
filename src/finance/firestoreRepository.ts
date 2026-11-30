@@ -80,18 +80,20 @@ export function assertFinanceSourceCompleteness(tenantId:string,unitId:string,or
   orders.some(o=>o.paymentState!=='NOT_REQUESTED'&&!paidOrders.has(o.id)))
   failed('FINANCE_PAYMENT_OUTBOX_INCOMPLETE');
 }
-export class FirestoreFinanceSourceRepository implements FinanceSourceRepository{
- async read(tenantId:string,unitId:string):Promise<FinanceSources>{
-  const database=db();
-  // A single consistent read timestamp prevents a T04 transition between
-  // independent order and event scans from producing inconsistent cash totals.
-  return database.runTransaction(async tx=>{
+export async function readCanonicalFoodSources(database:Firestore,tx:Transaction,tenantId:string,unitId:string){
    const [orders,events,payments]=await Promise.all([
     collect<Order>(database,tx,'orders',tenantId,unitId),
     collect<OutboxRecord>(database,tx,'orderPaymentOutbox',tenantId,unitId),
     collect<OrderPayment>(database,tx,'orderPayments',tenantId,unitId),
    ]);
    assertFinanceSourceCompleteness(tenantId,unitId,orders,events,payments);
+   return {orders,events,payments};
+}
+export class FirestoreFinanceSourceRepository implements FinanceSourceRepository{
+ async read(tenantId:string,unitId:string):Promise<FinanceSources>{
+  const database=db();
+  return database.runTransaction(async tx=>{
+   const {orders,events}=await readCanonicalFoodSources(database,tx,tenantId,unitId);
    return {orders,events};
   },{readOnly:true});
  }

@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
-import {getFirestore,type Transaction,type QueryDocumentSnapshot} from 'firebase-admin/firestore';
+import {getFirestore,type Firestore,type Transaction,type QueryDocumentSnapshot} from 'firebase-admin/firestore';
 import {ensureFirebaseAdminApp} from '../infrastructure/firebaseAdmin';
 import {ApplicationError} from '../infrastructure/errors';
 import {requireFinanceAdmin} from './service';
@@ -13,7 +13,7 @@ import type {OrderPayment} from '../orderPayments/model';
 
 type Scope={tenantId:string;unitId:string};
 type Versioned=Scope&{id:string;customerId:string;version:number;createdAt:string;updatedAt:string};
-type History<T>={current:T;versions:T[]};
+export type History<T>={current:T;versions:T[]};
 type Domain='RETAIL'|'BOOKING_DEPOSIT';
 type EvidenceKind='PSP_SETTLEMENT_RECORDED'|'PSP_REFUND_RECORDED'|'MANUAL_RECEIPT_RECORDED';
 export interface SectorEvidence extends Scope{
@@ -169,11 +169,9 @@ export function reconstructSectorEvidence(s:Scope,retail:History<RetailOrder>[],
   review:result.review,legacyAttribution:'NOT_AVAILABLE' as const,externalCoverage:'NOT_VERIFIED' as const};
 }
 const MAX_ENTITIES=1000,MAX_VERSIONS=20000;
-/** Bounded read-only engineering inspection; not a route or scheduled worker. */
-export async function readSectorEvidence(ctx:TenantContext,unitId:string){
- requireFinanceAdmin(ctx);
- const s=requireBusinessScope(ctx,unitId),db=getFirestore(ensureFirebaseAdminApp()),key=hash(s.tenantId,s.unitId);
- return db.runTransaction(async tx=>{
+/** Shared snapshot reader. Call only after checking administrative authority. */
+export async function readSectorHistories(db:Firestore,tx:Transaction,s:Scope){
+ const key=hash(s.tenantId,s.unitId);
   const profile=await tx.get(db.collection('businessProfiles').doc(key));
   if(!profile.exists||profile.get('tenantId')!==s.tenantId||profile.get('unitId')!==s.unitId)fail('FINANCE_BUSINESS_PROFILE_REQUIRED');
   const rr=db.collection('retailUnits').doc(key),br=db.collection('schedulingUnits').doc(key);
@@ -200,6 +198,14 @@ export async function readSectorEvidence(ctx:TenantContext,unitId:string){
   }
   const retail=await load<RetailOrder>(tx,r.docs),bookings=await load<Booking>(tx,b.docs);
   const payments=food.docs.map(d=>{const p=d.data() as OrderPayment;if(p.id!==d.id)fail('FINANCE_SCOPE_VIOLATION');return p;});
+  return {retail,bookings,payments};
+}
+/** Bounded read-only engineering inspection; not a route or scheduled worker. */
+export async function readSectorEvidence(ctx:TenantContext,unitId:string){
+ requireFinanceAdmin(ctx);
+ const s=requireBusinessScope(ctx,unitId),db=getFirestore(ensureFirebaseAdminApp());
+ return db.runTransaction(async tx=>{
+  const {retail,bookings,payments}=await readSectorHistories(db,tx,s);
   return reconstructSectorEvidence(s,retail,bookings,payments);
  },{readOnly:true});
 }

@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import {getFirestore,type QueryDocumentSnapshot} from 'firebase-admin/firestore';
+import {getFirestore,type Firestore,type Transaction,type QueryDocumentSnapshot} from 'firebase-admin/firestore';
 import {ensureFirebaseAdminApp} from '../infrastructure/firebaseAdmin';
 import {ApplicationError} from '../infrastructure/errors';
 import {readMembershipStringField} from '../tenancy/firebaseMembershipRepository';
@@ -77,11 +77,10 @@ function docIdentity(doc:QueryDocumentSnapshot,tenantId:string){
  const r=doc.data();
  if(r.tenantId!==tenantId||r.id!==doc.id)fail('FINANCE_INVENTORY_SCOPE_OR_DUPLICATE');
 }
-export async function readTenantFinanceReconciliation(ctx:TenantContext){
+export async function readReconciliationInTransaction(db:Firestore,tx:Transaction,ctx:TenantContext){
  requireFinanceAdmin(ctx);
  if(!/^[A-Za-z0-9_-]{1,96}$/.test(ctx.tenantId)||ctx.userId!.includes('/'))return fail('FINANCE_ADMIN_ACCESS_DENIED','FORBIDDEN');
- const t=ctx.tenantId,db=getFirestore(ensureFirebaseAdminApp());
- return db.runTransaction(async tx=>{
+ const t=ctx.tenantId;
   const membership=(await tx.get(db.collection('users').doc(ctx.userId!))).data();
   if(!membership||readMembershipStringField(membership,'tenantId')!==t||
    readMembershipStringField(membership,'status')!=='ACTIVE'||readMembershipStringField(membership,'role')!==ctx.role||
@@ -158,5 +157,9 @@ export async function readTenantFinanceReconciliation(ctx:TenantContext){
    return {id:d.id,provider:row.provider,owner};
   });
   return reconcileInventory(t,sourceRows,claims,issues);
- },{readOnly:true});
+}
+export async function readTenantFinanceReconciliation(ctx:TenantContext){
+ requireFinanceAdmin(ctx);
+ const db=getFirestore(ensureFirebaseAdminApp());
+ return db.runTransaction(tx=>readReconciliationInTransaction(db,tx,ctx),{readOnly:true});
 }
