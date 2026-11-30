@@ -12,6 +12,8 @@
 
 Google AI Studio / Antigravity não integra mais o fluxo oficial de desenvolvimento deste projeto.
 
+**Decisão vigente de 29/11/2026:** auditoria intermediária pelo Gemini encerrada. Construção interna sequencial com revisão técnica do executor e CI integral. Certificação total pelo Claude Code somente após conclusão de toda a V1.0, conforme `docs/00_AUTHORITY_AND_EXECUTION_RULES.md`. Gates de promoção e produção permanecem separados e obrigatórios.
+
 A acumulação dos papéis de arquitetura e execução pelo ChatGPT não altera a autoridade do Diretor. Nenhuma mudança de arquitetura, escopo, stack, modelo comercial ou avanço de bloco pode ser promovida autonomamente.
 
 ## Ordem obrigatória de leitura antes de modificar o projeto

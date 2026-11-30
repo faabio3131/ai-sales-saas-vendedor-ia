@@ -8,6 +8,7 @@ Estabelecer o fluxo oficial de desenvolvimento do AI Sales SaaS — Vendedor IA 
 - ChatGPT: Arquiteto, Engenheiro Sênior e Executor técnico autorizado.
 - GitHub: fonte canônica operacional de código, histórico e documentação executável.
 - Ferramentas auxiliares: apoio técnico sem autoridade sobre produto ou arquitetura.
+- Claude Code: revisor/certificador técnico da V1.0 integral, em sessão separada somente ao final da construção, sem autoridade para promoção ou go-live.
 
 ## 3. Ambiente oficial V1
 - Web App/PWA Mobile First;
@@ -38,7 +39,7 @@ Nunca implementar “o aplicativo inteiro” em uma única operação. Trabalhar
 
 Quando build/test não puder ser executado por limitação real do ambiente, registrar explicitamente a limitação. Nunca declarar PASS sem execução.
 
-O próximo bloco somente inicia após autorização do Diretor.
+O próximo bloco somente inicia após autorização do Diretor e gate interno aplicável. REVIEW e VALIDATE neste ciclo são revisão técnica interna e validação por evidências; não exigem auditoria externa por tarefa. A certificação total pelo Claude Code ocorre somente ao final da V1.0, conforme a decisão normativa de 29/11/2026 em `docs/00_AUTHORITY_AND_EXECUTION_RULES.md`. Não preparar pacotes para auditoria Gemini.
 
 ## 8. GitHub
 Fluxo oficial:

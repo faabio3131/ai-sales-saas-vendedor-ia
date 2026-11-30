@@ -1,5 +1,7 @@
 # T13.7 — política de release assinável com auditoria Gemini e autorização do diretor
 
+**REGISTRO HISTÓRICO E CONTRATO EXECUTÁVEL LEGADO — decisão do Diretor de 29/11/2026.** Encerradas novas auditorias Gemini e a exigência de parecer externo intermediário para construção. A certificação total da V1.0 será feita pelo Claude Code após toda a construção interna. O texto abaixo preserva a proveniência histórica e os formatos ainda reconhecidos pelos verificadores; não constitui instrução para produzir novos pareceres Gemini. Nenhuma aprovação histórica é estendida a novos SHAs. Antes da selagem final, exigir revisão GitHub independente elegível baseada no parecer real ou implementar/testar rota explícita Claude Code sem enfraquecer os gates. Não preencher campos Gemini com parecer Claude Code. A política de construção vigente está em `docs/00_AUTHORITY_AND_EXECUTION_RULES.md`.
+
 **Escopo:** permite apenas o selamento/publicação de imagem OCI assinada, sem deploy e sem go-live.
 É uma alternativa controlada à revisão GitHub APPROVED de outro usuário para o repositório privado operado exclusivamente pelo diretor.
 

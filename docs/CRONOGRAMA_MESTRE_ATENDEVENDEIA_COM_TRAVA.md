@@ -62,6 +62,14 @@ Uma tarefa `T(n+1)` permanece **`🔒 BLOQUEADA`** até que `T(n)` tenha simulta
 
 **Trava lógica, não meramente visual:** o estado `[x] ENTREGUE` é inválido sem os campos de data, PR, SHA, CI verde e relatório de cobertura. Qualquer executor deve verificar o gate anterior antes de abrir implementação da tarefa seguinte. Este arquivo **não implementa por si só** uma proteção automática de branch/CI; a automação dessa política deverá ser proposta, implementada e certificada separadamente antes de ser declarada efetiva.
 
+### 1.1.1 Aditivo normativo do Diretor — 29/11/2026
+
+A certificação por tarefa nos cinco requisitos acima é **interna de engenharia**, não auditoria independente. A revisão externa/T2 por etapa pelo Gemini está encerrada e não é trava para a construção das próximas tarefas. Preservar todos os cinco requisitos, DoD, testes obrigatórios, revisão interna, CI do SHA exato, autorização e CI pós-merge aplicáveis. Não liberar tarefa com lacuna interna só porque a auditoria foi adiada.
+
+O marco único **CERTIFICAÇÃO TOTAL DA V1.0 — CLAUDE CODE** ocorrerá depois de concluir toda a construção interna, incluindo as integrações previstas. Revisão do repositório integral em sessão separada, parecer rastreável pelo SHA final, correção dos achados, nova CI e revalidação se a candidata mudar, deliberação do Diretor. Estado: PENDENTE. Não exige envio de pacotes ao Gemini/Drive.
+
+A liberação para construir a T14 e demais tarefas autorizadas depende da conclusão técnica interna das predecessoras, sem auditoria independente intermediária. Promoção, selo, deploy e operação real são distintos da construção e permanecem bloqueados até seus gates próprios. A referência canônica é `docs/00_AUTHORITY_AND_EXECUTION_RULES.md`, decisão de 29/11/2026. Esta regra prevalece sobre as menções históricas de auditoria e bloqueios T14 por ausência de parecer externo; não modifica os fatos históricos nem autoriza merge ou avanço de escopo automaticamente.
+
 ### 1.2 Desacoplamento de Dependências Externas
 - **Trilha 1 (`T01` a `T07` — Construção Interna 100%):** Zero bloqueio por órgão externo, credencial real de PSP, conta WhatsApp ou cadastro da Pizzaria Americana. Validação feita por contratos oficiais, adapters sandbox/mock determinístico, testes de isolamento e smoke runtime.
 - **Trilha 2 (`T08.1` a `T08.5` — Engenharia alimentar e piloto real):** T07 e engenharia T08.1 certificadas. **T08.2 concluída em engenharia interna e T08.3 liberada para construção após confirmação do merge e da CI da main**, sem aguardar aceite da proprietária, chaves bancárias ou Meta. T08.3 e T08.4 são liberadas para construção/certificação interna após a conclusão técnica da etapa anterior; **ativação real, homologação dos 10 fluxos reais e T08.5 permanecem `NO_GO`** até autorização e dependências externas. Nunca confundir CI/mocks com credenciais ou aceite reais.

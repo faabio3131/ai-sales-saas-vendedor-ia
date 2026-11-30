@@ -14,9 +14,17 @@ A auditoria visual de 29/11/2026 expôs uma diferença entre motores certificado
 | Multissetorial | Componentes existentes, exposição parcial | Menu por unidade, segmento, plano e RBAC; testar seis templates; piloto alimentar não deve aparecer indiscriminadamente |
 | Fiscal | Contrato/intenção interna; adaptador reconhecido como lacuna | Integração interna testada com NFCore, sem emissão real não autorizada |
 | UX | Removido status fixo enganoso de IA e falso estado vazio quando dashboard ausente | Status real, tradução, legibilidade, desktop/mobile e navegação por jornada |
-| Certificação | Pendente | Testes cumulativos, jornadas autenticadas e auditoria independente; merge/deploy somente nos gates oficiais |
+| Certificação | Gate técnico das cinco etapas do Core aprovado na CI #770; fechamento interno integral da T13.7 ainda em reconciliação | Testes cumulativos, jornadas internas e revisão técnica interna; auditoria independente total pelo Claude Code ao final da V1.0; merge de engenharia, selo e deploy somente nos respectivos gates oficiais |
 
 Esta é uma candidata em construção, não declaração de conclusão. Nenhum dado real, telefone, segredo ou alteração de infraestrutura deve ser inserido na PR. Dependências externas permanecem separadas dos critérios internos. A mudança de arquitetura de provisionamento/IAM e das definições financeiras requer ADR e aprovação do Diretor, conforme docs/00_AUTHORITY_AND_EXECUTION_RULES.md. Não enfraquecer controles nem inventar totais.
+
+## Decisão de governança vigente — 29/11/2026
+
+A revisão intermediária pelo Gemini está encerrada por ordem do Diretor. O gate T2 independente deixa de bloquear a construção interna; a certificação total pelo Claude Code fica reservada para o final de toda a V1.0. A revisão técnica interna, a CI e os demais requisitos do DoD permanecem obrigatórios; não inferir autorização de merge/deploy/T14 nem declarar a V1.0 concluída pela CI.
+
+Checkpoint do código funcional: HEAD `0ae9cd1fa0b471021adcc7434e070110208c1c31`, [CI #770](https://github.com/faabio3131/ai-sales-saas-vendedor-ia/actions/runs/46338970876) SUCCESS 47/47, 946 testes principais (56 condicionais), autoridade 315/315, Evolution emulador 16/16, branches global 57,67%, runtime 87,26%, corrida de recuperação aprovada. 111 avisos de contenção e zero rejeições terminais; #41 aberta. Quatro artefatos disponíveis, sem extração integral nesta revisão. Evidência pertence ao SHA citado, não certifica automaticamente o commit documental seguinte. Os cinco incrementos do Core estão implementados e aprovados; a matriz de demais lacunas internas da V1.0 deve ser reconciliada antes do fechamento total. Nenhum selo, merge ou homologação real foi realizado neste checkpoint.
+
+Ver decisão normativa em `docs/00_AUTHORITY_AND_EXECUTION_RULES.md`. Referências históricas abaixo à revisão T2/Gemini antes do avanço não são novas exigências.
 
 ## Ordem de execução
 
