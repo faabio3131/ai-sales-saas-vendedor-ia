@@ -10,6 +10,12 @@ shift
 [[ -z "${GOOGLE_APPLICATION_CREDENTIALS:-}" ]]
 case "${DIAG_EMULATOR_VERSION:-}" in
   1.19.8) node scripts/t13FirestoreEmulatorIntegrity.mjs /tmp/firestore-emulator.jar ;;
+  1.21.0)
+    test -f /tmp/firestore-emulator.jar
+    test ! -L /tmp/firestore-emulator.jar
+    test "$(stat -c %s /tmp/firestore-emulator.jar)" = 138093843
+    printf '%s  %s\n' 'c3d3680a89d946a90a027365ea14c26c6472a162bcf37f099bbb1ebd66d25e8e' /tmp/firestore-emulator.jar | sha256sum -c -
+    ;;
   1.22.0)
     test -f /tmp/firestore-emulator.jar
     test ! -L /tmp/firestore-emulator.jar
