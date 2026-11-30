@@ -1,4 +1,6 @@
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
+import {ApplicationError} from '../infrastructure/errors';
+import {buildSalesPreparation,type SaleCommercialFacts,type SalesPreparationRequest,type SalesPreparationReceipt} from './nfcoreSaleContract';
 import type {Firestore,Transaction} from 'firebase-admin/firestore';
 import type {OrderPayment} from '../orderPayments/model';
 import type {Order} from '../orders/model';
@@ -21,6 +23,15 @@ export interface FiscalSourceJournal {
  capture(selector:FiscalSourceSelector):Promise<FiscalSourceSnapshot>;
  observe(selector:FiscalSourceSelector,expected:FiscalSourceSnapshot,jurisdiction:FiscalJurisdiction,receipt:CapabilityReceipt):Promise<FiscalCapabilityObservation>;
 }
+export interface FiscalSalePreparationRecord extends BridgeScope{
+ id:string;sourceSnapshotId:string;sourceFingerprint:string;requestDigest:string;idempotencyKey:string;
+ selector:FiscalSourceSelector;phase:'SENDING'|'UNCONFIRMED'|'PREPARED'|'REVIEW_REQUIRED'|'SOURCE_CHANGED_REVIEW';
+ attemptToken:string;leaseUntil:number;revision:number;receipt:SalesPreparationReceipt|null;
+ automaticIssuanceAuthorized:false;externalFiscalDocumentId:null;createdAt:string;updatedAt:string;
+}
+export interface FiscalSalePreparationReservation{
+ attempt:FiscalSalePreparationRecord;request:SalesPreparationRequest;dispatch:boolean;
+}
 const validId=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,256}$/.test(v);
 const scoped=(v:{tenantId:string;unitId?:string;id:string}|undefined,s:BridgeScope,id:string)=>!!v&&v.id===id&&v.tenantId===s.tenantId&&v.unitId===s.unitId;
 export function validateSourceSelector(s:FiscalSourceSelector):void{
@@ -39,7 +50,7 @@ function requireSame(a:FiscalSourceSnapshot,b:FiscalSourceSnapshot):void{
  * status or provider credentials. The active rules deny direct client access. */
 export class FirestoreNFCoreJournal implements FiscalSourceJournal{
  constructor(private readonly db:Firestore){}
- private async read(tx:Transaction,s:FiscalSourceSelector):Promise<FiscalSourceSnapshot>{
+ private async read(tx:Transaction,s:FiscalSourceSelector,sale?:{facts?:SaleCommercialFacts}):Promise<FiscalSourceSnapshot>{
   validateSourceSelector(s);
   if(s.domain==='QUOTE_SALE'){
    const h=(await tx.get(this.db.collection('salesFiscalHandoffs').doc(s.recordId))).data() as SalesFiscalHandoff|undefined;
@@ -59,14 +70,21 @@ export class FirestoreNFCoreJournal implements FiscalSourceJournal{
    const normalize=(items:SalesFiscalHandoff['items'])=>items.map(item=>fiscalSourceDigest(item)).sort();
    const currentItems=items.map(item=>({itemType:item.itemType,productId:item.productId,serviceId:item.serviceId,description:item.descriptionSnapshot,quantity:item.quantity,unitPriceMinor:item.unitPriceMinor,totalMinor:item.totalMinor}));
    if(fiscalSourceDigest(normalize(currentItems))!==fiscalSourceDigest(normalize(h.items)))return fiscalError('NFCORE_SOURCE_CHANGED','CONFLICT');
-   return quoteSource(h,p);
+   const snapshot=quoteSource(h,p);
+   if(sale){
+    if(h.items.some(item=>item.itemType!=='PRODUCT'||!validId(item.productId)))return fiscalError('NFCORE_SALE_PREPARATION_SOURCE_DENIED','FORBIDDEN');
+    sale.facts={method:p.method,lines:h.items.map(item=>({sourceItemId:item.productId!,quantity:item.quantity,unitPriceMinor:item.unitPriceMinor,totalMinor:item.totalMinor})),discountMinor:q.discountMinor,freightMinor:0};
+   }
+   return snapshot;
   }
   if(s.domain==='FOOD_ORDER'){
    const p=(await tx.get(this.db.collection('orderPayments').doc(s.recordId))).data() as OrderPayment|undefined;
    if(!scoped(p,s,s.recordId)||!p||!validId(p.orderId))return fiscalError('NFCORE_SOURCE_SCOPE_DENIED','FORBIDDEN');
    const o=(await tx.get(this.db.collection('orders').doc(p.orderId))).data() as Order|undefined;
    if(!scoped(o,s,p.orderId)||!o)return fiscalError('NFCORE_SOURCE_SCOPE_DENIED','FORBIDDEN');
-   return foodSource(o,p);
+   const snapshot=foodSource(o,p);
+   if(sale)sale.facts={method:p.method,lines:o.lines.map(item=>({sourceItemId:item.catalogItemId,quantity:item.quantity,unitPriceMinor:item.unitPriceMinor,totalMinor:item.totalMinor})),discountMinor:o.discountMinor,freightMinor:o.deliveryFeeMinor};
+   return snapshot;
   }
   const i=(await tx.get(this.db.collection('multisectorFiscalIntents').doc(s.recordId))).data() as MultisectorFiscalIntent|undefined;
   if(!scoped(i,s,s.recordId)||!i||i.sourceDomain!==s.domain||!validId(i.sourceId))return fiscalError('NFCORE_SOURCE_SCOPE_DENIED','FORBIDDEN');
@@ -85,6 +103,7 @@ export class FirestoreNFCoreJournal implements FiscalSourceJournal{
    // The original intent fingerprint predates canonical object ordering. Bind
    // both that immutable record and a canonical hash of the current evidence.
    const result=multisectorSource(i);
+   if(sale)sale.facts={method:o.payment.method,lines:o.lines.map(item=>({sourceItemId:item.itemId,quantity:item.quantity,unitPriceMinor:item.unitPriceMinor,totalMinor:item.totalMinor})),discountMinor:0,freightMinor:0};
    return {...result,sourceFingerprint:fiscalSourceDigest([i.sourceFingerprint,o.lines,o.catalogVersion,o.totalMinor,o.payment,o.acceptanceRef??null,o.completedAt??o.updatedAt])};
   }else{
    const b=(await tx.get(this.db.collection('schedulingUnits').doc(unitKey).collection('bookings').doc(i.sourceId))).data() as Booking|undefined;
@@ -102,6 +121,69 @@ export class FirestoreNFCoreJournal implements FiscalSourceJournal{
    const old=(await tx.get(ref)).data() as FiscalSourceSnapshot|undefined;
    if(old)requireSame(old,current);else tx.create(ref,current);
    return current;
+  });
+ }
+ /** Reserve the immutable reviewed payload before HTTP. An ambiguous preparation
+  * may retry only the same request and key; this never retries issuance. */
+ async reserveSale(s:FiscalSourceSelector,review:unknown):Promise<FiscalSalePreparationReservation>{
+  validateSourceSelector(s);
+  if(s.domain==='SERVICE_BOOKING')return fiscalError('NFCORE_SERVICE_PREPARATION_UNSUPPORTED','FORBIDDEN');
+  return this.db.runTransaction(async tx=>{
+   const facts:{facts?:SaleCommercialFacts}={};
+   const current=await this.read(tx,s,facts);
+   if(!facts.facts)return fiscalError('NFCORE_SALE_PREPARATION_SOURCE_DENIED','FORBIDDEN');
+   const request=buildSalesPreparation(current,facts.facts,review);
+   const sourceRef=this.db.collection('nfcoreSourceSnapshots').doc(current.id);
+   const saved=(await tx.get(sourceRef)).data() as FiscalSourceSnapshot|undefined;
+   if(saved)requireSame(saved,current);
+   const id=fiscalSourceDigest(['nfcore-sales-preparation-v1',current.id]);
+   const ref=this.db.collection('nfcoreSalePreparations').doc(id);
+   const old=(await tx.get(ref)).data() as FiscalSalePreparationRecord|undefined;
+   const requestDigest=fiscalSourceDigest(request),idempotencyKey='nfcore-prepare-'+id,now=Date.now(),stamp=new Date(now).toISOString();
+   if(old){
+    if(old.id!==id||old.tenantId!==s.tenantId||old.unitId!==s.unitId||old.sourceSnapshotId!==current.id||
+     old.sourceFingerprint!==current.sourceFingerprint||old.requestDigest!==requestDigest||old.idempotencyKey!==idempotencyKey||
+     fiscalSourceDigest(old.selector)!==fiscalSourceDigest(s)||old.automaticIssuanceAuthorized!==false||old.externalFiscalDocumentId!==null)
+      return fiscalError('NFCORE_SALE_PREPARATION_CONFLICT','CONFLICT');
+    if(old.receipt!==null||old.phase==='SENDING'&&old.leaseUntil>now)return {attempt:old,request,dispatch:false};
+    if(!['SENDING','UNCONFIRMED'].includes(old.phase))return fiscalError('NFCORE_SALE_PREPARATION_CONFLICT','CONFLICT');
+   }
+   const attempt:FiscalSalePreparationRecord={id,tenantId:s.tenantId,unitId:s.unitId,sourceSnapshotId:current.id,sourceFingerprint:current.sourceFingerprint,requestDigest,idempotencyKey,
+    selector:{tenantId:s.tenantId,unitId:s.unitId,domain:s.domain,recordId:s.recordId},phase:'SENDING',attemptToken:randomUUID(),leaseUntil:now+60000,
+    revision:(old?.revision??0)+1,receipt:null,automaticIssuanceAuthorized:false,externalFiscalDocumentId:null,createdAt:old?.createdAt??stamp,updatedAt:stamp};
+   if(!saved)tx.create(sourceRef,current);
+   if(old)tx.set(ref,attempt);else tx.create(ref,attempt);
+   return {attempt,request,dispatch:true};
+  });
+ }
+ async saleUnconfirmed(a:FiscalSalePreparationRecord):Promise<void>{
+  await this.db.runTransaction(async tx=>{
+   const ref=this.db.collection('nfcoreSalePreparations').doc(a.id),old=(await tx.get(ref)).data() as FiscalSalePreparationRecord|undefined;
+   if(!old||old.tenantId!==a.tenantId||old.unitId!==a.unitId||old.requestDigest!==a.requestDigest||old.attemptToken!==a.attemptToken||old.revision!==a.revision||old.phase!=='SENDING')return;
+   tx.set(ref,{...old,phase:'UNCONFIRMED',leaseUntil:0,revision:old.revision+1,updatedAt:new Date().toISOString()});
+  });
+ }
+ async acknowledgeSale(a:FiscalSalePreparationRecord,request:SalesPreparationRequest,receipt:SalesPreparationReceipt):Promise<FiscalSalePreparationRecord>{
+  if(fiscalSourceDigest(request)!==a.requestDigest||fiscalSourceDigest(receipt.source)!==fiscalSourceDigest(request.source)||
+   receipt.documentKind!==request.document_kind||receipt.transmitted!==false||receipt.environment!=='homologation')
+    return fiscalError('NFCORE_SALE_RECEIPT_INVALID','PROVIDER');
+  return this.db.runTransaction(async tx=>{
+   const ref=this.db.collection('nfcoreSalePreparations').doc(a.id),old=(await tx.get(ref)).data() as FiscalSalePreparationRecord|undefined;
+   if(!old||old.tenantId!==a.tenantId||old.unitId!==a.unitId||old.requestDigest!==a.requestDigest||old.attemptToken!==a.attemptToken||old.revision!==a.revision||old.phase!=='SENDING')
+    return fiscalError('NFCORE_SALE_PREPARATION_STALE','CONFLICT');
+   let same=false;
+   try{
+    const current=await this.read(tx,a.selector);
+    const saved=(await tx.get(this.db.collection('nfcoreSourceSnapshots').doc(a.sourceSnapshotId))).data() as FiscalSourceSnapshot|undefined;
+    same=!!saved&&current.id===a.sourceSnapshotId&&current.sourceFingerprint===a.sourceFingerprint&&fiscalSourceDigest(saved)===fiscalSourceDigest(current);
+   }catch(e){
+    // Persist an actual remote ACK even when the commercial source was refunded
+    // or removed during the network round trip. Do not swallow storage failures.
+    if(!(e instanceof ApplicationError)||!e.code.startsWith('NFCORE_SOURCE_'))throw e;
+   }
+   const next:FiscalSalePreparationRecord={...old,receipt,phase:!same?'SOURCE_CHANGED_REVIEW':receipt.status==='ready_to_transmit'?'PREPARED':'REVIEW_REQUIRED',
+    leaseUntil:0,revision:old.revision+1,updatedAt:new Date().toISOString()};
+   tx.set(ref,next);return next;
   });
  }
  async observe(s:FiscalSourceSelector,expected:FiscalSourceSnapshot,j:FiscalJurisdiction,receipt:CapabilityReceipt):Promise<FiscalCapabilityObservation>{
@@ -131,5 +213,22 @@ export class NFCoreReadinessService{
   // Re-read all current source evidence after the network round trip.
   // Even positive readiness is only an observation, never an issuance grant.
   return this.journal.observe(selector,snapshot,jurisdiction,receipt);
+ }
+}
+
+/** Explicit operator-reviewed preparation only. No automated fiscal dispatch. */
+export class NFCoreSalePreparationService{
+ constructor(private readonly journal:FirestoreNFCoreJournal,private readonly bridge:NFCoreBridge){}
+ async prepare(selector:FiscalSourceSelector,review:unknown):Promise<FiscalSalePreparationRecord>{
+  this.bridge.assertSalesPreparation(selector);
+  const reservation=await this.journal.reserveSale(selector,review);
+  if(!reservation.dispatch)return reservation.attempt;
+  try{
+   const receipt=await this.bridge.prepareSale(selector,reservation.request,reservation.attempt.idempotencyKey);
+   return await this.journal.acknowledgeSale(reservation.attempt,reservation.request,receipt);
+  }catch(e){
+   await this.journal.saleUnconfirmed(reservation.attempt);
+   throw e;
+  }
  }
 }
