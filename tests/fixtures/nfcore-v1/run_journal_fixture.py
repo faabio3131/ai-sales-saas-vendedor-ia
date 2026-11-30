@@ -22,6 +22,7 @@ from test_sales_source_preparation import _headers, sales_setup
 from kordena_fiscal.persistence.sqlite import SqliteFiscalDatabase
 from kordena_fiscal.runtime.sales_governance import CONTRACT
 from kordena_fiscal.security.human_identity import PortalRole
+from kordena_fiscal.web.human_auth import SESSION_COOKIE, CSRF_COOKIE, CSRF_HEADER
 
 
 def main():
@@ -81,6 +82,14 @@ def main():
                 },
                 "recipient": recipient, "product": product, "service": service,
                 "policy_sha256": policies["nfce"],
+                "issued_at": body["issued_at"],
+                # Private harness-only synthetic human authority. Never pass
+                # these headers to the commercial runtime or any browser.
+                "reviewer_test": {
+                    "Cookie": f"{SESSION_COOKIE}={reviewer.cookies[SESSION_COOKIE]}; "
+                              f"{CSRF_COOKIE}={reviewer.cookies[CSRF_COOKIE]}",
+                    CSRF_HEADER: reviewer.cookies[CSRF_COOKIE],
+                },
             }
             fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             try:

@@ -144,6 +144,7 @@ export class FiscalWorkspaceService{
   }
   // Bound remote request fan-out for the administrative interface.
   if(refs.size>100)return fiscalError('NFCORE_WORKSPACE_REFERENCE_LIMIT');
+  for(const ref of refs.values())approved(await this.bridge.governedRecord(this.scope,k==='nfse'?'service':'product',ref.external_id),ref);
   // NFCore validates all refs, policy and expiry in one authoritative transaction.
   // No consumer-side approval; the remote draft is bound to a local source/link.
   const digest=fiscalSourceDigest(proposal),token='ui-review-'+fiscalSourceDigest([this.scope,actor,digest]);

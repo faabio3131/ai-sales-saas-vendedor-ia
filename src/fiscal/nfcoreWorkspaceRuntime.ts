@@ -1,4 +1,5 @@
 import {openSync,closeSync,fstatSync,readFileSync,constants} from 'node:fs';
+import {isAbsolute} from 'node:path';
 import {getFirestore} from 'firebase-admin/firestore';
 import {ensureFirebaseAdminApp} from '../infrastructure/firebaseAdmin';
 import {requireBusinessAdmin,requireBusinessScope} from '../business/service';
@@ -11,7 +12,7 @@ function configured(env:NodeJS.ProcessEnv,name:string):string{
  const value=env[name];if(!value||value.trim()!==value)return fiscalError('NFCORE_CONFIGURATION_REQUIRED');return value;
 }
 function loadSecret(path:string):string{
- if(process.platform==='win32'||!constants.O_NOFOLLOW||!constants.O_NONBLOCK)return fiscalError('NFCORE_PRIVATE_FILE_INVALID','FORBIDDEN');
+ if(!isAbsolute(path)||process.platform==='win32'||!constants.O_NOFOLLOW||!constants.O_NONBLOCK)return fiscalError('NFCORE_PRIVATE_FILE_INVALID','FORBIDDEN');
  let fd:number;
  try{fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);}catch{return fiscalError('NFCORE_PRIVATE_FILE_INVALID','FORBIDDEN');}
  try{
