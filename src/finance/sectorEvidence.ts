@@ -1,3 +1,4 @@
+import {HORIZONTAL_READ_LIMITS,HorizontalReadBudget,readBoundedPages,mapReadBatches} from './horizontalReadBudget';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {getFirestore,type Firestore,type Transaction,type QueryDocumentSnapshot} from 'firebase-admin/firestore';
@@ -168,33 +169,32 @@ export function reconstructSectorEvidence(s:Scope,retail:History<RetailOrder>[],
   facts:result.facts.sort((a,b)=>a.occurredAt.localeCompare(b.occurredAt)||a.id.localeCompare(b.id)),
   review:result.review,legacyAttribution:'NOT_AVAILABLE' as const,externalCoverage:'NOT_VERIFIED' as const};
 }
-const MAX_ENTITIES=1000,MAX_VERSIONS=20000;
+const MAX_ENTITIES=HORIZONTAL_READ_LIMITS.sectorRows,MAX_VERSIONS=HORIZONTAL_READ_LIMITS.versions;
 /** Shared snapshot reader. Call only after checking administrative authority. */
-export async function readSectorHistories(db:Firestore,tx:Transaction,s:Scope){
+export async function readSectorHistories(db:Firestore,tx:Transaction,s:Scope,budget=new HorizontalReadBudget()){
  const key=hash(s.tenantId,s.unitId);
-  const profile=await tx.get(db.collection('businessProfiles').doc(key));
+  budget.beforeRead();const profile=await tx.get(db.collection('businessProfiles').doc(key));budget.afterRead(1);
   if(!profile.exists||profile.get('tenantId')!==s.tenantId||profile.get('unitId')!==s.unitId)fail('FINANCE_BUSINESS_PROFILE_REQUIRED');
   const rr=db.collection('retailUnits').doc(key),br=db.collection('schedulingUnits').doc(key);
-  const [rp,bp,r,b,food]=await Promise.all([
-   tx.get(rr),tx.get(br),tx.get(rr.collection('orders').limit(MAX_ENTITIES+1)),
-   tx.get(br.collection('bookings').limit(MAX_ENTITIES+1)),
-   tx.get(db.collection('orderPayments').where('tenantId','==',s.tenantId).where('unitId','==',s.unitId).limit(MAX_ENTITIES+1))
-  ]);
-  if([r,b,food].some(rows=>rows.size>MAX_ENTITIES))fail('FINANCE_SOURCE_LIMIT_EXCEEDED');
+  budget.beforeRead();const rp=await tx.get(rr);budget.afterRead(1);
+  budget.beforeRead();const bp=await tx.get(br);budget.afterRead(1);
+  const r=await readBoundedPages(tx,rr.collection('orders'),MAX_ENTITIES,budget);
+  const b=await readBoundedPages(tx,br.collection('bookings'),MAX_ENTITIES,budget);
+  const food=await readBoundedPages(tx,db.collection('orderPayments').where('tenantId','==',s.tenantId).where('unitId','==',s.unitId),HORIZONTAL_READ_LIMITS.sourceRows,budget);
   for(const [parent,rows] of [[rp,r],[bp,b]] as const)if(parent.exists&&(parent.get('tenantId')!==s.tenantId||parent.get('unitId')!==s.unitId)||!parent.exists&&!rows.empty)fail('FINANCE_SCOPE_VIOLATION');
   let remaining=MAX_VERSIONS;
   async function load<T extends Versioned>(trx:Transaction,docs:QueryDocumentSnapshot[]):Promise<History<T>[]>{
-   const histories:History<T>[]=[];
-   for(const doc of docs){
+   const prepared=docs.map(doc=>{
     const current=doc.data() as T;
     if(!inScope(current,s)||current.id!==doc.id||!Number.isSafeInteger(current.version)||current.version<1)fail('FINANCE_HISTORY_VERSION_MISMATCH');
     if(current.version>remaining)fail('FINANCE_SOURCE_LIMIT_EXCEEDED');
-    const chain=await trx.get(doc.ref.collection('versions').limit(current.version+1));
+    remaining-=current.version;return {doc,current};
+   });
+   return mapReadBatches(prepared,async({doc,current})=>{
+    const chain=await readBoundedPages(trx,doc.ref.collection('versions'),current.version,budget);
     if(chain.size!==current.version||chain.docs.some(v=>v.id!==String(v.get('version'))))fail('FINANCE_HISTORY_VERSION_MISMATCH');
-    remaining-=chain.size;
-    histories.push({current,versions:chain.docs.map(d=>d.data() as T)});
-   }
-   return histories;
+    return {current,versions:chain.docs.map(d=>d.data() as T)};
+   });
   }
   const retail=await load<RetailOrder>(tx,r.docs),bookings=await load<Booking>(tx,b.docs);
   const payments=food.docs.map(d=>{const p=d.data() as OrderPayment;if(p.id!==d.id)fail('FINANCE_SCOPE_VIOLATION');return p;});

@@ -15,7 +15,7 @@ export function HorizontalFinancialPanel({profile}:{profile:FinanceProfile}){
   const c=new AbortController();setPending(true);setReport(null);setAnswer(null);setSubmitted(null);setError('');
   readHorizontal(profile,c.signal,period).then(v=>parseHorizontalReport(v,profile,period))
    .then(v=>{if(!c.signal.aborted)setReport(v);})
-   .catch(()=>{if(!c.signal.aborted)setError('Ledger horizontal indisponível. Confira as permissões e a reconciliação das fontes.');})
+   .catch((e:unknown)=>{if(!c.signal.aborted)setError(e instanceof Error&&e.message==='HORIZONTAL_FINANCE_READ_DISABLED'?'Consulta horizontal suspensa. Os relatórios autorizados anteriores continuam disponíveis.':e instanceof Error&&e.message==='HORIZONTAL_FINANCE_CAPACITY'?'A reconstrução ultrapassou o limite seguro. Nenhum total parcial foi exibido.':'Ledger horizontal indisponível. Confira as permissões e a reconciliação das fontes.');})
    .finally(()=>{if(!c.signal.aborted)setPending(false);});
   return()=>c.abort();
  },[profile,open,period,reload]);
@@ -24,7 +24,11 @@ export function HorizontalFinancialPanel({profile}:{profile:FinanceProfile}){
   const c=new AbortController();setQueryPending(true);setAnswer(null);
   readHorizontal(profile,c.signal,period,submitted).then(v=>parseHorizontalAnswer(v,profile,submitted))
    .then(v=>{if(!c.signal.aborted)setAnswer(v);})
-   .catch(()=>{if(!c.signal.aborted)setError('Consulta indisponível. Use uma pergunta sobre recebimentos, registros manuais, estornos ou taxas.');})
+   .catch((e:unknown)=>{if(!c.signal.aborted){
+    if(e instanceof Error&&['HORIZONTAL_FINANCE_READ_DISABLED','HORIZONTAL_FINANCE_CAPACITY','FINANCE_AUTH_DENIED'].includes(e.message)){
+     setReport(null);setSubmitted(null);setError('Consulta horizontal indisponível. Nenhum valor anterior será reapresentado como resultado atual.');
+    }else setError('Consulta indisponível. Use uma pergunta sobre recebimentos, registros manuais, estornos ou taxas.');
+   }})
    .finally(()=>{if(!c.signal.aborted){setQueryPending(false);}});
   return()=>{c.abort();setQueryPending(false);};
  },[profile,open,period,submitted,report]);

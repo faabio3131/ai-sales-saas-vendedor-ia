@@ -204,7 +204,11 @@ export async function readHorizontal(scope:FinanceScope,signal:AbortSignal,perio
  const response=await fetch(url,{credentials:'same-origin',signal,headers:{'x-tenant-id':scope.tenantId,...(question===undefined?{}:{'content-type':'application/json'})},
   ...(question===undefined?{}:{method:'POST',body:JSON.stringify({question,period})})});
  if(response.status===401||response.status===403)throw Error('FINANCE_AUTH_DENIED');
- const body=await response.json() as {ok?:boolean;data?:unknown};
- if(!response.ok||body?.ok!==true)throw Error('FINANCE_RESPONSE_INVALID');
+ const body=await response.json() as {ok?:boolean;data?:unknown;error?:{code?:string}};
+ if(!response.ok||body?.ok!==true){
+  if(body.error?.code==='HORIZONTAL_FINANCE_READ_DISABLED')throw Error('HORIZONTAL_FINANCE_READ_DISABLED');
+  if(['FINANCE_SOURCE_LIMIT_EXCEEDED','FINANCE_RECONSTRUCTION_TIME_LIMIT','HORIZONTAL_HISTORY_LIMIT_OR_VERSION'].includes(body.error?.code??''))throw Error('HORIZONTAL_FINANCE_CAPACITY');
+  throw Error('FINANCE_RESPONSE_INVALID');
+ }
  return body.data;
 }

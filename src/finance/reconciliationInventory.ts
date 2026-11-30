@@ -12,7 +12,8 @@ import type {Quote} from '../quotes/model';
 import type {ScopedPaymentCreationIntent} from '../payments/creationIntent';
 
 const digest=(x:unknown)=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
-const MAX_ROWS=5000;
+import {HORIZONTAL_READ_LIMITS,HorizontalReadBudget,readBoundedPages} from './horizontalReadBudget';
+const MAX_ROWS=HORIZONTAL_READ_LIMITS.sourceRows;
 function fail(code:string,category:'CONFLICT'|'FORBIDDEN'='CONFLICT'):never{
  throw new ApplicationError({category,code,message:'Financial reconciliation requires a complete authorized source inventory.'});
 }
@@ -77,22 +78,21 @@ function docIdentity(doc:QueryDocumentSnapshot,tenantId:string){
  const r=doc.data();
  if(r.tenantId!==tenantId||r.id!==doc.id)fail('FINANCE_INVENTORY_SCOPE_OR_DUPLICATE');
 }
-export async function readReconciliationInTransaction(db:Firestore,tx:Transaction,ctx:TenantContext){
+export async function readReconciliationInTransaction(db:Firestore,tx:Transaction,ctx:TenantContext,budget=new HorizontalReadBudget()){
  requireFinanceAdmin(ctx);
  if(!/^[A-Za-z0-9_-]{1,96}$/.test(ctx.tenantId)||ctx.userId!.includes('/'))return fail('FINANCE_ADMIN_ACCESS_DENIED','FORBIDDEN');
  const t=ctx.tenantId;
-  const membership=(await tx.get(db.collection('users').doc(ctx.userId!))).data();
+  budget.beforeRead();
+  const membershipDoc=await tx.get(db.collection('users').doc(ctx.userId!));budget.afterRead(1);
+  const membership=membershipDoc.data();
   if(!membership||readMembershipStringField(membership,'tenantId')!==t||
    readMembershipStringField(membership,'status')!=='ACTIVE'||readMembershipStringField(membership,'role')!==ctx.role||
    !readMembershipStringField(membership,'authUserId'))return fail('FINANCE_ADMIN_ACCESS_DENIED','FORBIDDEN');
-  const read=(q:FirebaseFirestore.Query)=>tx.get(q.where('tenantId','==',t).limit(MAX_ROWS+1));
-  const [quotes,payments,food,orders,bookings,indices,intents,reservations]=await Promise.all([
-   read(db.collection('quotes')),read(db.collection('payments')),read(db.collection('orderPayments')),
-   read(db.collectionGroup('orders')),read(db.collectionGroup('bookings')),read(db.collection('financialProviderIdentities')),
-   read(db.collection('paymentCreationIntents')),read(db.collection('quotePaymentReservations'))
-  ]);
-  if([quotes,payments,food,orders,bookings,indices,intents,reservations].some(r=>r.size>MAX_ROWS))
-   return fail('FINANCE_INVENTORY_LIMIT_EXCEEDED');
+  const read=(q:FirebaseFirestore.Query)=>readBoundedPages(tx,q.where('tenantId','==',t),MAX_ROWS,budget);
+  const quotes=await read(db.collection('quotes')),payments=await read(db.collection('payments')),
+   food=await read(db.collection('orderPayments')),orders=await read(db.collectionGroup('orders')),
+   bookings=await read(db.collectionGroup('bookings')),indices=await read(db.collection('financialProviderIdentities')),
+   intents=await read(db.collection('paymentCreationIntents')),reservations=await read(db.collection('quotePaymentReservations'));
   const sourceRows:InventorySource[]=[],issues:ReconciliationIssue[]=[];
   const quoteMap=new Map<string,Quote>(),paymentMap=new Map<string,Payment>();
   const intentMap=new Map<string,ScopedPaymentCreationIntent>();

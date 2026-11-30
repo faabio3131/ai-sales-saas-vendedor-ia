@@ -1,3 +1,4 @@
+import {HorizontalReadBudget,readBoundedPages,HORIZONTAL_READ_LIMITS} from './horizontalReadBudget';
 import {createHash} from 'node:crypto';
 import {getFirestore,FieldPath,type QueryDocumentSnapshot,type Firestore,type Transaction} from 'firebase-admin/firestore';
 import {ensureFirebaseAdminApp} from '../infrastructure/firebaseAdmin';
@@ -80,7 +81,15 @@ export function assertFinanceSourceCompleteness(tenantId:string,unitId:string,or
   orders.some(o=>o.paymentState!=='NOT_REQUESTED'&&!paidOrders.has(o.id)))
   failed('FINANCE_PAYMENT_OUTBOX_INCOMPLETE');
 }
-export async function readCanonicalFoodSources(database:Firestore,tx:Transaction,tenantId:string,unitId:string){
+export async function readCanonicalFoodSources(database:Firestore,tx:Transaction,tenantId:string,unitId:string,budget?:HorizontalReadBudget){
+   if(budget){
+    async function paged<T extends {id:string;tenantId:string;unitId:string}>(collection:string){
+     const page=await readBoundedPages(tx,database.collection(collection).where('tenantId','==',tenantId).where('unitId','==',unitId),HORIZONTAL_READ_LIMITS.sourceRows,budget!);
+     return page.docs.map(d=>{const row=d.data() as T;if(row.id!==d.id||row.tenantId!==tenantId||row.unitId!==unitId)failed('FINANCE_SCOPE_VIOLATION');return row;});
+    }
+    const orders=await paged<Order>('orders'),events=await paged<OutboxRecord>('orderPaymentOutbox'),payments=await paged<OrderPayment>('orderPayments');
+    assertFinanceSourceCompleteness(tenantId,unitId,orders,events,payments);return {orders,events,payments};
+   }
    const [orders,events,payments]=await Promise.all([
     collect<Order>(database,tx,'orders',tenantId,unitId),
     collect<OutboxRecord>(database,tx,'orderPaymentOutbox',tenantId,unitId),

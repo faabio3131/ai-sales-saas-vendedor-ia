@@ -1,3 +1,4 @@
+import {HORIZONTAL_READ_LIMITS,HorizontalReadBudget,readBoundedPages,mapReadBatches} from './horizontalReadBudget';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {getFirestore,type Transaction,type QueryDocumentSnapshot} from 'firebase-admin/firestore';
@@ -25,7 +26,7 @@ type Scope={tenantId:string;unitId:string};
 const hash=(...v:string[])=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const iso=(v:unknown):v is string=>typeof v==='string'&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v;
 const scoped=(r:{tenantId:string;unitId?:string},s:Scope)=>r.tenantId===s.tenantId&&r.unitId===s.unitId;
-const MAX_RECORDS=5000,MAX_VERSIONS=20000;
+const MAX_RECORDS=HORIZONTAL_READ_LIMITS.sourceRows,MAX_VERSIONS=HORIZONTAL_READ_LIMITS.versions;
 function fail(code:string,category:'VALIDATION'|'CONFLICT'='CONFLICT'):never{
  throw new ApplicationError({category,code,message:'Horizontal financial report unavailable; verify source coverage and authorization.'});
 }
@@ -84,18 +85,19 @@ export class HorizontalFinanceService{
    if(assignment.enabledCapabilities.includes('FOOD_FINANCE')&&profile.capabilityRegistry.capabilities.includes('ORDERING')&&profile.capabilityRegistry.capabilities.includes('FOOD_SERVICE'))enabled.push('ORDER_PAYMENT');
    if(assignment.enabledCapabilities.includes('RETAIL_CHECKOUT'))enabled.push('RETAIL');
    if(assignment.enabledCapabilities.includes('SCHEDULING'))enabled.push('BOOKING_DEPOSIT');
-   const inventory=await readReconciliationInTransaction(db,tx,ctx);
+   const readBudget=new HorizontalReadBudget();
+   const inventory=await readReconciliationInTransaction(db,tx,ctx,readBudget);
    const review:HorizontalDomain[]=[],facts:LedgerFact[]=[];
    let foodReference:ReturnType<typeof reconstructFoodFacts>['reference']|undefined;
    // No partial read after a failed source read. Infrastructure and malformed
    // histories fail the entire request; well-formed unresolved states are
    // surfaced by the inventory/projection as REVIEW_REQUIRED.
    if(enabled.includes('ORDER_PAYMENT')){
-    const food=await readCanonicalFoodSources(db,tx,s.tenantId,s.unitId);
+    const food=await readCanonicalFoodSources(db,tx,s.tenantId,s.unitId,readBudget);
     const result=reconstructFoodFacts(s,food,window);facts.push(...result.facts);foodReference=result.reference;
    }
    if(enabled.includes('RETAIL')||enabled.includes('BOOKING_DEPOSIT')){
-    const {retail,bookings,payments}=await readSectorHistories(db,tx,s);
+    const {retail,bookings,payments}=await readSectorHistories(db,tx,s,readBudget);
     const result=reconstructSectorEvidence(s,enabled.includes('RETAIL')?retail:[],enabled.includes('BOOKING_DEPOSIT')?bookings:[],payments);
     for(const item of result.review)review.push(item.source);
     const dates=new Map<string,string>();
@@ -105,11 +107,8 @@ export class HorizontalFinanceService{
    }
    // Read the full unit quote history and fiscal transaction events; no
    // legacy unit inference and no amount from the current status alone.
-   const [paymentRows,allFiscal]=await Promise.all([
-    tx.get(db.collection('payments').where('tenantId','==',s.tenantId).where('unitId','==',s.unitId).limit(MAX_RECORDS+1)),
-    tx.get(db.collection('fiscalPaymentEvents').where('tenantId','==',s.tenantId).limit(MAX_RECORDS+1))
-   ]);
-   if(paymentRows.size>MAX_RECORDS||allFiscal.size>MAX_RECORDS)fail('FINANCE_SOURCE_LIMIT_EXCEEDED');
+   const paymentRows=await readBoundedPages(tx,db.collection('payments').where('tenantId','==',s.tenantId).where('unitId','==',s.unitId),MAX_RECORDS,readBudget);
+   const allFiscal=await readBoundedPages(tx,db.collection('fiscalPaymentEvents').where('tenantId','==',s.tenantId),MAX_RECORDS,readBudget);
    const fiscal=new Map<string,Record<string,unknown>[]>();
    for(const doc of allFiscal.docs){
     const row=doc.data();
@@ -120,23 +119,25 @@ export class HorizontalFinanceService{
    let budget=MAX_VERSIONS;
    async function chain<T extends {version?:number}>(t:Transaction,doc:QueryDocumentSnapshot,current:T){
     if(!Number.isSafeInteger(current.version)||current.version!<1||current.version!>budget)fail('HORIZONTAL_HISTORY_LIMIT_OR_VERSION');
-    const rows=await t.get(doc.ref.collection('versions').limit(current.version!+1));
+    budget-=current.version!;
+    const rows=await readBoundedPages(t,doc.ref.collection('versions'),current.version!,readBudget);
     if(rows.size!==current.version||rows.docs.some(d=>d.id!==String(d.get('version'))))fail('HORIZONTAL_HISTORY_VERSION_INVALID');
-    budget-=rows.size;return rows.docs.map(d=>d.data() as T).sort((a,b)=>a.version!-b.version!);
+    return rows.docs.map(d=>d.data() as T).sort((a,b)=>a.version!-b.version!);
    }
-   for(const doc of paymentRows.docs){
+   const reconstructed=await mapReadBatches(paymentRows.docs,async doc=>{
     const p=doc.data() as Payment;
     if(!scoped(p,s)||p.id!==doc.id||!p.quoteId||p.quoteId.includes('/'))fail('HORIZONTAL_SCOPE_MISMATCH');
-    const qdoc=await tx.get(db.collection('quotes').doc(p.quoteId)),q=qdoc.data() as Quote|undefined;
+    readBudget.beforeRead();const qdoc=await tx.get(db.collection('quotes').doc(p.quoteId)),q=qdoc.data() as Quote|undefined;readBudget.afterRead(1);
     if(!qdoc.exists||!q||q.id!==qdoc.id||!scoped(q,s))fail('HORIZONTAL_QUOTE_HISTORY_INVALID');
     const pv=await chain(tx,doc,p),qv=await chain(tx,qdoc as QueryDocumentSnapshot,q);
-    const items=await tx.get(db.collection('quoteItems').where('tenantId','==',s.tenantId).where('quoteId','==',q.id).limit(101));
+    const items=await readBoundedPages(tx,db.collection('quoteItems').where('tenantId','==',s.tenantId).where('quoteId','==',q.id),100,readBudget);
     const itemRows=items.docs.map(d=>{const i=d.data() as QuoteItem;if(i.id!==d.id)fail('HORIZONTAL_QUOTE_ITEMS_INVALID');return i;});
     assertQuoteChain(s,q,qv,itemRows);
-    facts.push(...reconstructQuoteFacts(s,{quote:q,payment:{current:p,versions:pv},fiscalEvents:fiscal.get(p.id)??[]}));
-    fiscal.delete(p.id);
-   }
+    return {id:p.id,facts:reconstructQuoteFacts(s,{quote:q,payment:{current:p,versions:pv},fiscalEvents:fiscal.get(p.id)??[]})};
+   });
+   for(const row of reconstructed){facts.push(...row.facts);fiscal.delete(row.id);}
    if(fiscal.size)review.push('QUOTE_PAYMENT');
+   readBudget.checkpoint();
    return projectHorizontal({scope:s,window,profileVersion:profile.version,vertical:binding.vertical,mode:binding.operationMode,
     enabled,inventory,facts,review,foodReference});
   },{readOnly:true});
