@@ -88,7 +88,11 @@ export function opportunityFields(d:OpportunityDraft,original?:Opportunity){
  const time=d.nextActionAt.trim();
  if(time!==(original?.nextActionAt??'')){
   // Require an explicit offset. Never interpret a local appointment as UTC.
-  if(time&&(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(time)||!Number.isFinite(Date.parse(time))))throw Error('CRM_DATE_INVALID');
+  if(time){
+   const match=/^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d)(?:\.\d{3})?)?(?:Z|[+-](?:0\d|1[0-4]):[0-5]\d)$/.exec(time);
+   const day=match?new Date(match[1]+'T00:00:00.000Z'):new Date(NaN);
+   if(!match||!Number.isFinite(day.valueOf())||day.toISOString().slice(0,10)!==match[1]||!Number.isFinite(Date.parse(time)))throw Error('CRM_DATE_INVALID');
+  }
   patch.nextActionAt=time?new Date(time).toISOString():null;
  }
  return patch;

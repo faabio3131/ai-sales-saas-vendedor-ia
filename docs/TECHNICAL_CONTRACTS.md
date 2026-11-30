@@ -152,3 +152,7 @@ Executor não altera assinatura canônica apenas para facilitar implementação.
 ## Extensão Financeiro Horizontal — ADR aprovada em 30/11/2026
 
 Novos compromissos comerciais devem persistir tenantId, unitId explícito validado por membership, perfil vigente, capability e entitlement, com vínculo imutável e versão monotônica. Novas cotações e respectivos itens são atômicos; pagamentos herdam o vínculo da cotação aceita, nunca do corpo isoladamente. Legados sem unidade comprovada permanecem não atribuídos. Recebimentos PSP, registros manuais, estornos e valores comerciais têm semânticas distintas. A projeção horizontal não substitui T05 até paridade e verificação. Operação integrada não implica dados externos verificados. Regras de acesso e gates de release existentes preservados.
+
+## T13.7 — edição de campos CRM
+
+PATCH de lead e oportunidade mantém `expectedUpdatedAt` para concorrência otimista no painel, omissão preserva campos; `null` explícito limpa orçamento de lead e campos opcionais administrativos de oportunidade (título, valor estimado, próxima ação, data e motivo de perda), sem alterar identidade, moeda ou vínculo. Valores são centavos inteiros seguros BRL. O painel exige data com fuso explícito e não altera confiança da classificação de IA. A política de papéis existente não foi ampliada; proposta `PROPOSTA_ADR_T13_7_CRM_RBAC.md` pendente de decisão. Nenhuma permissão nova por esta extensão.

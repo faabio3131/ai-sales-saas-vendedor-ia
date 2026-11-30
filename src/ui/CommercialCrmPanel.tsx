@@ -13,7 +13,11 @@ type Draft={name:string;phone:string;email:string;status:CustomerStatus};
 const blank=():Draft=>({name:'',phone:'',email:'',status:'ACTIVE'});
 type Data={customers:Customer[];leads:Lead[];opportunities:Opportunity[]};
 const empty=():Data=>({customers:[],leads:[],opportunities:[]});
-const money=(value:number)=>new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(value/100);
+const money=(value:number)=>{
+ const cents=BigInt(value),whole=cents/100n;
+ return new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).formatToParts(whole)
+  .map(p=>p.type==='fraction'?(cents%100n).toString().padStart(2,'0'):p.value).join('');
+};
 function stageLabel(stage:FunnelStage){return stageLabels[stage]??'Etapa não reconhecida';}
 
 function LeadFields({draft,change,disabled}:{draft:LeadDraft;change:(d:LeadDraft)=>void;disabled:boolean}){

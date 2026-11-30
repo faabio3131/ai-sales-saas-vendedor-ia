@@ -32,6 +32,6 @@ describe('CRM workspace canonical response and form boundaries',()=>{
  it('requires an explicit offset for opportunity dates and never invents values',()=>{
   expect(createFields(opportunityFields(blankOpportunity()))).toEqual({});
   expect(opportunityFields({...blankOpportunity(),nextActionAt:'2026-12-01T14:00-03:00'})).toEqual({nextActionAt:'2026-12-01T17:00:00.000Z'});
-  for(const date of ['2026-12-01T14:00','not a date'])expect(()=>opportunityFields({...blankOpportunity(),nextActionAt:date})).toThrow('CRM_DATE_INVALID');
+  for(const date of ['2026-12-01T14:00','not a date','2026-02-30T14:00-03:00','2026-12-01T24:00Z'])expect(()=>opportunityFields({...blankOpportunity(),nextActionAt:date})).toThrow('CRM_DATE_INVALID');
  });
 });

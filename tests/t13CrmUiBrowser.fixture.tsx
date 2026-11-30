@@ -55,30 +55,30 @@ export async function runCrmBrowserFixture(root:Root){
  }
  const click=(name:string,scope?:ParentNode)=>flushSync(()=>button(name,scope).click());
  const mount=(tenantId:string,role:string)=>flushSync(()=>root.render(<CommercialCrmPanel tenantId={tenantId} role={role}/>));
- const ready=()=>wait(()=>!!form('Novo cliente')&&!!panel()?.querySelector('button:not([disabled])'),'CRM not ready');
+ const ready=()=>wait(()=>!!form('Novo cliente')&&Array.from(panel()?.querySelectorAll<HTMLButtonElement>('button')??[]).some(b=>b.textContent?.trim()==='Atualizar registros'&&!b.disabled),'CRM not ready');
  try{
   mount('a','STAFF');assert(!panel()&&calls.length===0,'unauthorized UI mounted');
   mount('a','OWNER');await ready();
   click('Editar');assert(input('Telefone',form('Editar cliente')).disabled,'authenticated phone editable');
   change('Nome','Contato revisado',form('Editar cliente'));click('Salvar alterações',form('Editar cliente'));
-  await wait(()=>!!form('Novo cliente')&&panel()?.textContent?.includes('Contato revisado'),'customer edit not confirmed');
+  await wait(()=>!!form('Novo cliente')&&panel()?.textContent?.includes('Contato revisado'),'customer edit not confirmed');await ready();
   assert(!Object.hasOwn(calls.find(c=>c.method==='PATCH')!.body,'phone'),'authenticated phone resubmitted');
   change('Nome','Novo cliente',form('Novo cliente'));change('E-mail','crm@example.test',form('Novo cliente'));click('Cadastrar cliente',form('Novo cliente'));
-  await wait(()=>!!form('Novo cliente')&&panel()?.textContent?.includes('Cadastro de clientes (2)'),'customer create missing');
+  await wait(()=>!!form('Novo cliente')&&panel()?.textContent?.includes('Cadastro de clientes (2)'),'customer create missing');await ready();
   change('Cliente ativo','customer-new',form('Novo lead'));change('Interesse','Plano',form('Novo lead'));change('Orçamento (R$)','12,34',form('Novo lead'));click('Criar lead',form('Novo lead'));
-  await wait(()=>!!form('Editar lead'),'lead create missing');
+  await wait(()=>!!form('Editar lead'),'lead create missing');await ready();
   change('Lead','lead-new',form('Editar lead'));change('Etapa','QUALIFICADO',form('Editar lead'));click('Salvar alterações do lead',form('Editar lead'));
-  await wait(()=>!!form('Editar lead')&&panel()?.textContent?.includes('Qualificado'),'lead update missing');
+  await wait(()=>!!form('Editar lead')&&panel()?.textContent?.includes('Qualificado'),'lead update missing');await ready();
   const lp=calls.find(c=>c.method==='PATCH'&&c.path==='/api/leads/lead-new')!;
   assert(Object.keys(lp.body).sort().join(',')==='expectedUpdatedAt,stage','stage patch resubmitted commercial data');
   change('Lead de origem','lead-new',form('Nova oportunidade'));change('Título','Proposta teste',form('Nova oportunidade'));change('Valor estimado (R$)','50,10',form('Nova oportunidade'));change('Data da próxima ação (com fuso)','2026-12-01T14:00-03:00',form('Nova oportunidade'));click('Criar oportunidade',form('Nova oportunidade'));
-  await wait(()=>panel()?.textContent?.includes('Proposta teste')&&panel()?.textContent?.includes('Oportunidades (1)'),'opportunity not in funnel');
+  await wait(()=>panel()?.textContent?.includes('Proposta teste')&&panel()?.textContent?.includes('Oportunidades (1)'),'opportunity not in funnel');await ready();
   const opportunityButton=Array.from(panel()!.querySelectorAll<HTMLButtonElement>('button')).find(b=>b.textContent?.includes('Proposta teste'))!;
   flushSync(()=>opportunityButton.click());change('Nova etapa','PERDIDO',form('Editar oportunidade'));change('Motivo da perda','Sem orçamento',form('Editar oportunidade'));change('Valor estimado (R$)','',form('Editar oportunidade'));click('Salvar alterações da oportunidade',form('Editar oportunidade'));
-  await wait(()=>opportunities[0]?.stage==='PERDIDO'&&!!form('Novo cliente'),'opportunity update missing');
+  await wait(()=>opportunities[0]?.stage==='PERDIDO'&&!form('Editar oportunidade')&&!!form('Novo cliente'),'opportunity update missing');await ready();
   assert(opportunities[0].lostReason==='Sem orçamento'&&opportunities[0].estimatedValueMinor===undefined,'optional fields not saved/cleared');
   click('Editar');change('Nome','Conflito',form('Editar cliente'));conflict=true;click('Salvar alterações',form('Editar cliente'));
-  await wait(()=>panel()?.querySelector('[role=alert]')&&!form('Novo cliente'),'conflict did not invalidate snapshot');
+  await wait(()=>panel()?.querySelector('[role=alert]')&&!form('Novo cliente')&&Array.from(panel()?.querySelectorAll<HTMLButtonElement>('button')??[]).some(b=>b.textContent?.trim()==='Atualizar registros'&&!b.disabled),'conflict did not invalidate snapshot');
   assert(!panel()?.textContent?.includes('internal fixture secret'),'raw backend error leaked');
   click('Atualizar registros');await ready();
   badScope=true;click('Atualizar registros');await wait(()=>!!panel()?.querySelector('[role=alert]')&&!form('Novo cliente'),'foreign record rendered');
