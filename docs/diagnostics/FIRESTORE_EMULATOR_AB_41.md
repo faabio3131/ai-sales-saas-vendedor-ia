@@ -98,3 +98,45 @@ O workflow passa a chamar-se `Firestore transaction query diagnostic`, mantendo 
 - Preserve todos os resultados, inclusive falhas do controle. Uma rodada sem falhas não comprova ausência de intermitência. Não exigir zero código 3 bruto de RPC antigo quando a transação puder terminar corretamente.
 
 Smoke local da expansão: T11 original passou, exit 0, com RunQuery observado, Node 24.22.3 e Java 21.0.13.1. É evidência local; a comparação Node 22 e a CI da integração permanente ainda estão pendentes neste commit. PR #44 e seus gates permanecem inalterados nesta branch diagnóstica.
+
+## Resultado focado RunQuery e integração permanente
+
+O [run 46492540920](https://github.com/faabio3131/ai-sales-saas-vendedor-ia/actions/runs/46492540920), SHA `f6c00d86a88cc263f7e96147079fdb5e736adfd0`, terminou SUCCESS na primeira tentativa. T11 passou 3/3 suítes em cada braço. O controle registrou 155 invocações RunQuery; a candidata registrou 156, com 132 overrides transacionais. Não houve erro de leitura no trace de nenhum braço; o resultado comprova execução do caminho e ausência de regressão nessa amostra, sem demonstrar superioridade estatística ou recuperação natural de um aborto que não ocorreu. Contrato documental injetado: 24/24, subprocessos exit 0. Probe de isolamento existente: 72/72, com seus limites já descritos. Sete artefatos preservados. O reporter explícito apenas impediu que Vitest ocultasse logs de casos aprovados.
+
+A correção permanente foi implementada separadamente na [PR #44](https://github.com/faabio3131/ai-sales-saas-vendedor-ia/pull/44), commit [`0e32dff31104dfad7643d3b3d0325a3ef44a8ab7`](https://github.com/faabio3131/ai-sales-saas-vendedor-ia/commit/0e32dff31104dfad7643d3b3d0325a3ef44a8ab7). Esta branch diagnóstica não foi mesclada. A integração usa patch de fonte revisado e verificado durante a instalação, sem preload ou alteração de prototype em runtime. Fonte corrigida SHA256 `0ce865ead269b4199183a6eaa8a95343ad2286e92d9977e01d39743d8300eb56`; diff SHA256 `854ec23aae3f41bf21b1c1cb84e0fd183ddbc0ed692ffeaf0639e0b3b230a2bc`.
+
+### CI cumulativa do SHA exato
+
+[Project Validation #791 / run 46493495740](https://github.com/faabio3131/ai-sales-saas-vendedor-ia/actions/runs/46493495740), [job 142112048563](https://github.com/faabio3131/ai-sales-saas-vendedor-ia/actions/runs/46493495740/job/142112048563): SUCCESS, tentativa 1, 49/49 registros de etapas concluídos com sucesso, checkout exato `0e32dff31104dfad7643d3b3d0325a3ef44a8ab7`.
+
+| Evidência registrada | Resultado |
+| --- | --- |
+| Regressão contra SDK instalado, sem hooks | 25/25: 13 BatchGetDocuments e 12 RunQuery; status 0, suiteCompleted true |
+| Suíte principal | 1.037 aprovados, 81 condicionais ignorados nessa execução base; 106 arquivos aprovados, 8 ignorados |
+| T10 / T11 / T12 emulador | 5/5, 3/3, 28/28 |
+| Recovery / Evolution / Financeiro emulador | 3/3, 17/17, 6/6 |
+| Regras Firestore | 16/16 |
+| Sondas SDK originais | 24/24; shared/disjoint × parallel/batched, 6 por célula; zero rejeições, criações e readbacks esperados em todas |
+| Segurança, typecheck, build e navegador | Gates aprovados; scanner estático sem novas exceções |
+| Docker aplicação / staging isolado / serviço cognitivo | Todos os smokes aprovados; fonte do SDK verificada dentro da imagem |
+
+O build Docker também executou a suíte base: 1.036 aprovados e 82 condicionais ignorados nesse ambiente. Essas contagens não são somadas às da execução principal nem apresentadas como testes distintos. Os testes condicionais do emulador têm seus resultados identificados separadamente acima.
+
+Os logs naturais mantêm 108 linhas `WARNING: Operation failed: Transaction lock timeout.` (216 ocorrências do texto quando incluídas as linhas de exceção), sem ocorrência do texto invalid/closed. Os avisos não foram suprimidos; as 24 sondas terminaram sem rejeição e com estado verificado. Os contratos com falhas injetadas continuam separados e contêm códigos permanentes esperados; não alegar ausência global de código 3.
+
+Quatro artefatos da CI principal:
+
+| Artefato | ID | SHA256 do arquivo publicado |
+| --- | --- | --- |
+| t13-sbom-cyclonedx | 15412094350 | 96c0eed05fbe61274be529158fa17112da675777292499e7a8ec46077b303798 |
+| t13-source-coverage-json | 15413297075 | a27b570cf8687d859aa57eb0dcaaf0fba7fe32bc2250b76804dcb12f6ce88115 |
+| t13-evolution-emulator-coverage | 15413856068 | 12df2835c02dc2fc3517668102f1b94d513998b4d52e7273c37e1f37c804fd1d |
+| t13-candidate-evidence | 15413661782 | 4231a59cd01f1fa3ce24208f99c12068f60a34ffbc602a08a0e4b9dfc6ec9d5e |
+
+### Qualificação integrada NFCore
+
+[Run 46493495685](https://github.com/faabio3131/ai-sales-saas-vendedor-ia/actions/runs/46493495685), job `142112048200`, mesmo SHA consumidor: SUCCESS na tentativa 1, 17/17 registros de etapas. NFCore fixado em `dcef6466d4f9679c3657ac5f035cad67852b100d`. Dois testes de transporte e dois de journal/HTTP passaram (4/4 Vitest), além de `FISCAL_BROWSER_FIXTURE_PASS`, `CROSS_SYSTEM_TRANSPORT_PASS` e `CROSS_SYSTEM_JOURNAL_PASS`. Sem artefatos publicados nesse workflow; evidência nos logs. Runtime NFCore em loopback, dados sintéticos e emulador não representam emissão fiscal real.
+
+### Estado ao encerrar esta investigação
+
+Correção implementada e CI cumulativa aprovada no SHA indicado, com revisão interna e sem reduzir concorrência, alterar asserts canônicos, tornar código 3 genericamente repetível ou enfraquecer gates. A PR #44 permanece Draft/aberta; não houve merge ou deploy. #41 e T13.7 permanecem abertas. A falha separada de indisponibilidade persistente na primeira leitura lazy read-only continua documentada, sem alegação de correção integral do SDK. Runbook da integração: [FIRESTORE_TRANSACTION_TRANSPORT_41_RUNBOOK.md](https://github.com/faabio3131/ai-sales-saas-vendedor-ia/blob/0e32dff31104dfad7643d3b3d0325a3ef44a8ab7/docs/FIRESTORE_TRANSACTION_TRANSPORT_41_RUNBOOK.md).
