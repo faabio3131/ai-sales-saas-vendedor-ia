@@ -83,8 +83,14 @@ export class FirestoreCustomerMemoryRepository implements CustomerMemoryReposito
     return memory.tenantId === tenantId && memory.customerId === customerId ? memory : null;
   }
 
-  async upsert(memory: CustomerMemory): Promise<CustomerMemory> {
-    await db().collection('customerMemories').doc(`${memory.tenantId}_${memory.customerId}`).set(definedFields(memory), { merge: false });
-    return memory;
+  async upsert(memory: CustomerMemory,expected?:CustomerMemory|null): Promise<CustomerMemory> {
+    const database=db(),ref=database.collection('customerMemories').doc(`${memory.tenantId}_${memory.customerId}`);
+    return database.runTransaction(async tx=>{
+      const row=await tx.get(ref),current=row.exists?row.data() as CustomerMemory:undefined;
+      if(current&&(current.tenantId!==memory.tenantId||current.customerId!==memory.customerId))crmConflict();
+      if((expected===null&&current)||(expected!==undefined&&expected!==null&&(!current||!sameCrmSnapshot(current,expected))))crmConflict();
+      const next=definedFields(memory);
+      tx.set(ref,next,{merge:false});return next;
+    });
   }
 }

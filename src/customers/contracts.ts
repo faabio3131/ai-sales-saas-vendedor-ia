@@ -10,5 +10,5 @@ export interface CustomerRepository {
 
 export interface CustomerMemoryRepository {
   findByCustomer(tenantId: string, customerId: string): Promise<CustomerMemory | null>;
-  upsert(memory: CustomerMemory): Promise<CustomerMemory>;
+  upsert(memory: CustomerMemory, expected?: CustomerMemory|null): Promise<CustomerMemory>;
 }

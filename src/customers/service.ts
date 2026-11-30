@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto';
 import { ApplicationError } from '../infrastructure/errors';
-import {crmInput,crmId,definedFields,assertCrmRevision,nextCrmRevision,assertEvolutionIdentityPreserved} from '../infrastructure/crmWrites';
+import {crmInput,crmId,definedFields,assertCrmRevision,nextCrmRevision,assertEvolutionIdentityPreserved,crmConflict} from '../infrastructure/crmWrites';
 import { TenantContext } from '../types/contracts';
 import { CustomerMemoryRepository, CustomerRepository } from './contracts';
 import {
@@ -79,13 +79,14 @@ function normalizeIdentities(input: ExternalIdentity[] | undefined): ExternalIde
 
 function normalizeStringList(value: string[] | undefined, field: string): string[] | undefined {
   if (value === undefined) return undefined;
-  if (!Array.isArray(value) || value.length > 100) {
+  if (!Array.isArray(value) || value.length > 100 || value.some(item=>typeof item!=='string'||item.length>500)) {
     throw new ApplicationError({ category: 'VALIDATION', code: 'CUSTOMER_MEMORY_INVALID', message: `Customer memory ${field} is invalid.` });
   }
   return [...new Set(value.map((item) => item.trim()).filter(Boolean))].slice(0, 100);
 }
 
 function normalizeTimestamp(value?: string | null): string | undefined {
+  if(value!==undefined&&value!==null&&typeof value!=='string')throw new ApplicationError({category:'VALIDATION',code:'CUSTOMER_MEMORY_TIMESTAMP_INVALID',message:'Customer memory timestamp is invalid.'});
   if (value === undefined || value === null || value.trim() === '') return undefined;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) {
@@ -160,27 +161,29 @@ export class CustomerService {
     return this.customers.update(next,current);
   }
 
-  async getMemory(context: TenantContext, customerId: string): Promise<CustomerMemory> {
-    const tenantId = requireTenant(context);
-    await this.get(context, customerId);
-    const existing = await this.memories.findByCustomer(tenantId, customerId.trim());
-    return existing ?? {
-      id: randomUUID(), tenantId, customerId: customerId.trim(), summary: '', interests: [], productIds: [], serviceIds: [], objections: [], preferences: [], updatedAt: new Date().toISOString(),
-    };
+  async getMemoryState(context:TenantContext,customerId:string):Promise<{memory:CustomerMemory;revision:string|null}>{
+    const tenantId=requireTenant(context),id=crmId(customerId);
+    await this.get(context,id);
+    const existing=await this.memories.findByCustomer(tenantId,id);
+    if(existing)return {memory:existing,revision:existing.updatedAt};
+    return {revision:null,memory:{
+      id:randomUUID(),tenantId,customerId:id,summary:'',interests:[],productIds:[],serviceIds:[],objections:[],preferences:[],updatedAt:new Date().toISOString(),
+    }};
   }
-
-  async updateMemory(context: TenantContext, customerId: string, input: UpdateCustomerMemoryInput): Promise<CustomerMemory> {
-    const tenantId = requireTenant(context);
-    await this.get(context, customerId);
-    const current = await this.getMemory(context, customerId);
+  async getMemory(context: TenantContext, customerId: string): Promise<CustomerMemory> {
+    return (await this.getMemoryState(context,customerId)).memory;
+  }
+  async updateMemory(context: TenantContext, customerId: string, input: UpdateCustomerMemoryInput & {expectedUpdatedAt?:string|null}): Promise<CustomerMemory> {
+    crmInput(input,['summary','interests','productIds','serviceIds','objections','preferences','lastContactAt','lastFollowUpAt','expectedUpdatedAt']);
+    const {memory:current,revision}=await this.getMemoryState(context,customerId);
+    if(input.expectedUpdatedAt!==undefined&&input.expectedUpdatedAt!==revision)crmConflict();
+    if(input.summary!==undefined&&typeof input.summary!=='string')throw new ApplicationError({category:'VALIDATION',code:'CUSTOMER_MEMORY_SUMMARY_INVALID',message:'Customer memory summary is invalid.'});
     const summary = input.summary === undefined ? current.summary : input.summary.trim();
     if (summary.length > 4000) {
       throw new ApplicationError({ category: 'VALIDATION', code: 'CUSTOMER_MEMORY_SUMMARY_INVALID', message: 'Customer memory summary is invalid.' });
     }
     const memory: CustomerMemory = {
       ...current,
-      tenantId,
-      customerId: customerId.trim(),
       summary,
       interests: normalizeStringList(input.interests, 'interests') ?? current.interests,
       productIds: normalizeStringList(input.productIds, 'productIds') ?? current.productIds,
@@ -189,8 +192,8 @@ export class CustomerService {
       preferences: normalizeStringList(input.preferences, 'preferences') ?? current.preferences,
       lastContactAt: input.lastContactAt === undefined ? current.lastContactAt : normalizeTimestamp(input.lastContactAt),
       lastFollowUpAt: input.lastFollowUpAt === undefined ? current.lastFollowUpAt : normalizeTimestamp(input.lastFollowUpAt),
-      updatedAt: new Date().toISOString(),
+      updatedAt: nextCrmRevision(current),
     };
-    return this.memories.upsert(memory);
+    return this.memories.upsert(definedFields(memory),revision===null?null:current);
   }
 }
