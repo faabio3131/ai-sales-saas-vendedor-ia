@@ -7,6 +7,7 @@ import {ProductionBoard} from './ProductionBoard';
 import {FoodOperationsPanel} from './FoodOperationsPanel';
 import {CompanyProfilePanel} from './CompanyProfilePanel';
 import {SchedulingPanel} from './SchedulingPanel';
+import {GovernancePanel} from './GovernancePanel';
 import {MultisectorOnboardingPanel,RetailPanel,MultiSectorReportPanel} from './MultisectorPanel';
 import type {BookingPack} from '../scheduling/model';
 
@@ -245,6 +246,7 @@ export function CapabilityManager({tenantId,role}:{tenantId:string;role:string})
    </div>:null}
   </>}
  </section>
+ {!loading&&admin&&<GovernancePanel tenantId={tenantId} unitId={unitId} role={role}/>}
  {!loading&&admin&&!vertical&&<MultisectorOnboardingPanel key={tenantId+'-'+unitId} tenantId={tenantId} unitId={unitId} onSaved={()=>{setCreatedScope(tenantId+'-'+unitId);setReload(x=>x+1);}}/>}
  {!loading&&assignment?.state==='ENABLED_INTERNAL'&&assignment.vertical==='RETAIL'&&vertical==='RETAIL'&&assignment.enabledCapabilities.includes('RETAIL_CATALOG')&&<RetailPanel key={tenantId+'-'+unitId+'-'+role} tenantId={tenantId} unitId={unitId} role={role} native={assignment.operationMode==='NATIVE_OPERATIONS'} inventory={assignment.enabledCapabilities.includes('RETAIL_INVENTORY')} checkout={assignment.enabledCapabilities.includes('RETAIL_CHECKOUT')}/>}
  {!loading&&admin&&vertical&&<MultiSectorReportPanel key={'report-'+tenantId+'-'+unitId} tenantId={tenantId} unitId={unitId}/>}

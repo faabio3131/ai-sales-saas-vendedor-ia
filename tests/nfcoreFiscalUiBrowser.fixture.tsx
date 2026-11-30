@@ -7,6 +7,8 @@ const wait=async(fn:()=>unknown,message:string)=>{for(let i=0;i<100;i++){if(fn()
 const snapshotId='a'.repeat(64),fingerprint='b'.repeat(64),expiry=new Date(Date.now()+3600000).toISOString();
 const calls:{path:string;body:any;tenant:string}[]=[];
 let approved=false,enabled=true,reviewDraft=false;
+let unitIds=['unit'];
+let pendingLookup:{release:()=>void;signal:AbortSignal}|null=null;
 const record=(kind:string,id:string,state:string,version:number)=>({contract_version:'nfcore.sales-governance/v1',kind,external_id:id,version,state,recorded_at:new Date().toISOString(),expires_at:expiry,binding_id:'fixture',previous_pin:null,pin:'c'.repeat(64)});
 const ok=(data:unknown)=>new Response(JSON.stringify({ok:true,data}),{status:200,headers:{'content-type':'application/json'}});
 const mount=(tenantId:string,role:string)=>flushSync(()=>root.render(<FiscalGovernancePanel key={tenantId+role} tenantId={tenantId} role={role}/>));
@@ -30,8 +32,9 @@ async function run(){
  window.fetch=async(input,init)=>{
   const path=String(input),body=init?.body?JSON.parse(String(init.body)):undefined,tenant=new Headers(init?.headers).get('x-tenant-id')??'';
   assert(init?.credentials==='same-origin'&&!!tenant,'scope missing');calls.push({path,body,tenant});
-  if(path.endsWith('/status'))return ok({tenantId:tenant,unitId:enabled?'unit':null,enabled,environment:'homologation',automaticIssuanceAuthorized:false});
-  assert(path.includes('/units/unit/'),'unit mismatch');
+  if(path.endsWith('/status'))return ok({tenantId:tenant,unitId:enabled&&unitIds.length===1?unitIds[0]:null,unitIds:enabled?unitIds:[],enabled,environment:'homologation',automaticIssuanceAuthorized:false});
+  const unit=path.match(/\/units\/([^/]+)\//)?.[1];
+  assert(unit&&unitIds.includes(unit),'unit mismatch');
   let result:unknown;
   if(path.endsWith('/catalog-proposal')){
    assert(body.kind==='product'&&body.data.product_id==='p1'&&body.data.profile_version===1&&!Object.hasOwn(body,'action'),'catalog command incorrect');
@@ -50,7 +53,10 @@ async function run(){
    assert(approved&&body.approvedReview.version===2&&body.sourceFingerprint===fingerprint,'preparation without approval');
    result={phase:'PREPARED',sourceSnapshotId:snapshotId,sourceFingerprint:fingerprint,documentKind:'nfce',preparedDocumentId:'native-sale-'+'a'.repeat(40),status:'ready_to_transmit',automaticIssuanceAuthorized:false,transmitted:false};
   }else throw Error('unexpected fiscal request');
-  return ok({tenantId:tenant,unitId:'unit',result});
+  if(path.endsWith('/query')&&body.externalId==='stale')return new Promise<Response>(resolve=>{
+   pendingLookup={signal:init!.signal as AbortSignal,release:()=>resolve(ok({tenantId:tenant,unitId:unit,result}))};
+  });
+  return ok({tenantId:tenant,unitId:unit,result});
  };
  mount('tenant','OPERATOR');await new Promise(r=>setTimeout(r,20));assert(calls.length===0,'operator accessed fiscal API');
  enabled=false;mount('tenant','OWNER');await wait(()=>document.body.textContent?.includes('não habilitada'),'disabled state missing');
@@ -70,8 +76,23 @@ async function run(){
  assert(btn('Preparar documento fiscal')!.disabled,'preparation confirmation missing');check('Solicito apenas a preparação');click('Preparar documento fiscal');
  await wait(()=>document.body.textContent?.includes('Preparado, não emitido'),'prepared receipt missing');
  assert(calls.every(c=>!c.path.includes('/issuances')&&!c.path.includes('/reconciliations')),'issuance path exposed');
+ unitIds=['unit','branch'];click('Atualizar disponibilidade');
+ await wait(()=>!!document.querySelector('select')&&document.body.textContent?.includes('Selecione a unidade autorizada'),'unit selector missing');
+ assert(!btn('Cadastros fiscais'),'multiple units were selected implicitly');
+ assert(!document.body.textContent?.includes('Preparado, não emitido'),'old preparation survived refresh');
+ change('Unidade fiscal','unit');click('Cadastros fiscais');
+ change('Tipo de cadastro','product');change('ID comercial','stale');click('Consultar cadastro');
+ await wait(()=>!!pendingLookup,'delayed lookup missing');
+ change('Unidade fiscal','branch');
+ assert(pendingLookup!.signal.aborted,'old unit request was not aborted');
+ pendingLookup!.release();await new Promise(r=>setTimeout(r,20));
+ assert(!document.body.textContent?.includes('Aprovado pelo NFCore'),'old response leaked into new unit');
+ change('Tipo de cadastro','product');change('ID comercial','branch-product');click('Consultar cadastro');
+ await wait(()=>document.body.textContent?.includes('Aprovado pelo NFCore'),'new unit lookup failed');
+ assert(calls.some(c=>c.path.includes('/units/branch/')&&c.body.externalId==='branch-product'),'new unit was not used');
  mount('foreign','OWNER');await wait(()=>calls.some(c=>c.tenant==='foreign'&&c.path.endsWith('/status')),'new tenant not checked');
  assert(!document.body.textContent?.includes('Preparado, não emitido'),'old receipt leaked across tenant');
+ assert(!document.body.textContent?.includes('Aprovado pelo NFCore'),'old catalog leaked across tenant');
  document.body.dataset.fiscalUi='PASS';
 }
 void run().catch(e=>{document.body.dataset.fiscalUi='FAIL';document.body.append(document.createTextNode(e instanceof Error?e.message:'fixture failed'));});

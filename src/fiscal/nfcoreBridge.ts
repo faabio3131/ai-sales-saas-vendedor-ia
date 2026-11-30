@@ -16,7 +16,7 @@ export type Readiness='CONTRACT_ONLY'|'HOMOLOGATION_READY'|'PRODUCTION_APPROVED'
 export type CapabilityReceipt={correlationId:string;readiness:Readiness;capabilityVersion:string;capabilities:string[]};
 export type PreparedReceipt={correlationId:string;documentId:string;status:string;replay:boolean;recoveryRequired:boolean;resultReference:string|null};
 export type QueryReceipt={correlationId:string;accessKey:string;status:string;protocolReference:string|null};
-export type BridgeOptions={origin:string;scope:BridgeScope;credentialId:string;secret:string;timeoutMs?:number;syntheticMutationTest?:boolean;salesPreparationEnabled?:boolean;governedSalesEnabled?:boolean};
+export type BridgeOptions={origin:string;scope:BridgeScope;credentialId:string;secret:string;timeoutMs?:number;syntheticMutationTest?:boolean;salesPreparationEnabled?:boolean;governedSalesEnabled?:boolean;assertWorkloadAuthority?:()=>void};
 const states=['draft','validating','ready_to_sign','signing','ready_to_transmit','transmitting','authorized','rejected','contingency','contingency_pending','cancel_requested','cancelled','error'];
 const actions=['nfe','nfce','nfse','issue','query','cancel','inutilize','contingency','reconcile','archive_reference'];
 const readiness=['CONTRACT_ONLY','HOMOLOGATION_READY','PRODUCTION_APPROVED'];
@@ -87,6 +87,7 @@ async function readResponse(response:Response):Promise<unknown>{
 export class NFCoreBridge {
  private readonly origin:string;private readonly scope:Readonly<BridgeScope>;private readonly credentialId:string;private readonly secret:string;
  private readonly timeoutMs:number;private readonly synthetic:boolean;private readonly salesPreparation:boolean;private readonly governedSales:boolean;
+ private readonly assertWorkloadAuthority:(()=>void)|undefined;
  constructor(o:BridgeOptions){
   assertBridgeScope(o.scope);
   let u:URL;try{u=new URL(o.origin);}catch{fiscalError('NFCORE_ORIGIN_INVALID');}
@@ -99,6 +100,7 @@ export class NFCoreBridge {
   this.origin=u.origin;this.scope=Object.freeze({...o.scope});this.credentialId=o.credentialId;this.secret=o.secret;
   this.timeoutMs=timeout;this.synthetic=loopback&&o.syntheticMutationTest===true;
   this.salesPreparation=o.salesPreparationEnabled===true;this.governedSales=o.governedSalesEnabled===true;
+  this.assertWorkloadAuthority=o.assertWorkloadAuthority;
   if(this.salesPreparation&&this.governedSales)fiscalError('NFCORE_SALE_MODES_CONFLICT','FORBIDDEN');
  }
  assertScope(s:BridgeScope){assertBridgeScope(s);if(s.tenantId!==this.scope.tenantId||s.unitId!==this.scope.unitId)fiscalError('NFCORE_SCOPE_DENIED','FORBIDDEN');}
@@ -106,6 +108,7 @@ export class NFCoreBridge {
  assertSalesPreparation(s:BridgeScope){this.assertScope(s);if(!this.salesPreparation)fiscalError('NFCORE_SALES_PREPARATION_DISABLED','FORBIDDEN');}
  assertGovernedSales(s:BridgeScope){this.assertScope(s);if(!this.governedSales)fiscalError('NFCORE_GOVERNED_SALES_DISABLED','FORBIDDEN');}
  private async post(path:'/v1/capabilities/query'|'/v1/queries'|'/v1/issuances'|'/v1/reconciliations'|'/v1/sales/preparations'|'/v1/fiscal-registry/records/query'|'/v1/fiscal-registry/records/proposals'|'/v1/sales/governed-preparations',payload:object,status:number,key?:string){
+  this.assertWorkloadAuthority?.();
   if((path==='/v1/issuances'||path==='/v1/reconciliations')&&!this.synthetic)fiscalError('NFCORE_MUTATION_DISABLED','FORBIDDEN');
   if(path==='/v1/sales/preparations'&&!this.salesPreparation)fiscalError('NFCORE_SALES_PREPARATION_DISABLED','FORBIDDEN');
   if((path==='/v1/fiscal-registry/records/query'||path==='/v1/fiscal-registry/records/proposals'||path==='/v1/sales/governed-preparations')&&!this.governedSales)fiscalError('NFCORE_GOVERNED_SALES_DISABLED','FORBIDDEN');

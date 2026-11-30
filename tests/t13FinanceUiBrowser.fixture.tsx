@@ -2,6 +2,8 @@ import {createRoot} from 'react-dom/client';
 import {flushSync} from 'react-dom';
 import {FinancialPanel} from '../src/ui/FinancialPanel';
 import {runCrmBrowserFixture} from './t13CrmUiBrowser.fixture';
+import {runActivityBrowserFixture} from './t13ActivityUiBrowser.fixture';
+import {runCommercialOperationsBrowserFixture} from './t13CommercialOperationsUiBrowser.fixture';
 import {BUSINESS_VERTICALS,type BusinessVertical} from '../src/business/model';
 import {resolveWindow} from '../src/finance/calendar';
 import type {FinancePeriod} from '../src/finance/model';
@@ -120,4 +122,4 @@ async function run(){
  mount('tenant-b','STAFF','shared');check(!panel(),'role downgrade exposes panel');
  await new Promise(r=>setTimeout(r,30));check(calls.length===count,'role downgrade requested finance');
 }
-run().then(()=>runCrmBrowserFixture(root)).then(()=>{document.body.dataset.financeUi='PASS';}).catch(e=>{document.body.dataset.financeUi='FAIL';const out=document.createElement('pre');out.textContent=String(e);document.body.append(out);});
+run().then(()=>runCrmBrowserFixture(root)).then(()=>runActivityBrowserFixture(root)).then(()=>runCommercialOperationsBrowserFixture(root)).then(()=>{document.body.dataset.financeUi='PASS';}).catch(e=>{document.body.dataset.financeUi='FAIL';const out=document.createElement('pre');out.textContent=String(e);document.body.append(out);});

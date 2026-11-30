@@ -2,8 +2,8 @@ import {fiscalFood} from './nfcoreBridgeSupport';
 import {foodSource} from '../src/fiscal/nfcoreSource';
 
 /** Synthetic commercial facts, produced by the actual consumer source builder. */
-export function governedFoodFixture(id='governed-journal-e2e'){
- const {order,payment}=fiscalFood('commercial-tenant','commercial-unit',id);
+export function governedFoodFixture(id='governed-journal-e2e',tenantId='commercial-tenant',unitId='commercial-unit'){
+ const {order,payment}=fiscalFood(tenantId,unitId,id);
  order.lines=[{...order.lines[0],unitPriceMinor:500,totalMinor:1000}];
  order.subtotalMinor=1000;order.totalMinor=1000;
  if(order.customerConfirmation)order.customerConfirmation.totalMinor=1000;

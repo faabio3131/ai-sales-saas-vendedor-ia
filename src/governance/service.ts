@@ -74,6 +74,15 @@ export class GovernedAutonomyService{
   if(!a)deny('AUTONOMY_APPROVAL_NOT_FOUND','NOT_FOUND');
   return a;
  }
+ /** Reconcile a human operator's own command without redispatching any tool. */
+ async receipt(ctx:TenantContext,unitId:string,idempotencyKey:string):Promise<ToolReceipt>{
+  const s=this.scope(ctx,unitId);
+  if(!ID.test(idempotencyKey))deny('AUTONOMY_IDEMPOTENCY_INVALID','VALIDATION');
+  const receipt=await this.store.getReceipt(s.tenantId,s.unitId,idempotencyKey);
+  if(!receipt||receipt.actorId!==ctx.userId||receipt.actorKind==='SERVICE')
+   deny('AUTONOMY_RECEIPT_NOT_FOUND','NOT_FOUND');
+  return receipt;
+ }
  async execute(ctx:TenantContext,unitId:string,raw:unknown):Promise<ToolReceipt>{
   const s=this.scope(ctx,unitId);
   const command=validateToolRequest(raw);

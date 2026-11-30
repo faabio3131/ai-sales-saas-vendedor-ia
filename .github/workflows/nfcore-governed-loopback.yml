@@ -1,12 +1,14 @@
 name: NFCore governed cross-system qualification
 on:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
 permissions:
   contents: read
 jobs:
   real-loopback:
-    if: github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'feat/nfcore-governed-consumer-e2e-20261130' || github.event.pull_request.head.ref == 'fix/t13-7-functional-closure-20261129')
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.head.ref == 'feat/nfcore-governed-consumer-e2e-20261130' || github.event.pull_request.head.ref == 'fix/t13-7-functional-closure-20261129'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -15,7 +17,7 @@ jobs:
       - name: Checkout exact consumer candidate
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Checkout exact NFCore candidate
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262

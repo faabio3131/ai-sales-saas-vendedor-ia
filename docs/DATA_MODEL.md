@@ -132,3 +132,25 @@ Firestore pode exigir índices compostos correspondentes a esses padrões; índi
 
 ## Invariantes de segurança
 Nenhum repository executa leitura/escrita de entidade de negócio sem tenant scope validado. IDs externos nunca substituem autorização. Provider raw payload, se armazenado, deve ser minimizado/restrito e nunca exposto diretamente ao frontend.
+
+## Extensões de fechamento T13.7 — 30/11/2026
+
+Estas coleções são privadas ao servidor; a regra de cliente permanece deny-all. O escopo é validado pelo domínio e pela membership atual. Os nomes dos índices não representam implantação em ambiente externo.
+
+| Coleção ou campo | Invariante |
+|---|---|
+| `conversationOperatorOutbox` | Identidade derivada de tenant, conversa e chave da operação; contém ator, texto, hash, claim e estado RESERVED/SENT/UNKNOWN. WhatsApp acrescenta unidade e sessão derivadas de evidência autenticada. Uma reserva incerta não autoriza novo envio. |
+| `conversationSendFences` | Uma reserva corrente por conversa. A mutação de atendimento respeita o fence; uma conclusão só pode liquidar o próprio claim. |
+| `activityAudit` | Ator e escopo de mudanças de atendimento, reservas, resultados e leitura de mídia. Os registros não substituem ACK do provedor. |
+| `conversationMediaAssets` | Asset interno ligado a tenant/conversa/mensagem/mediaRef; chave derivada desses campos, schemaVersion, MIME, nome seguro, base64 limitado e SHA-256 verificado. Não é uma URL pública nem um fluxo de ingestão de anexos do provedor. |
+| `catalogItems.creationFingerprint` | Hash dos campos normalizados da criação. Chave idempotente dentro do tenant produz identidade estável; mesmo comando retorna o registro, payload diferente conflita. Revisão monotônica protege edição. |
+| `quoteCreationRequests` | Hash da chave por tenant/unidade, fingerprint do pedido de criação e referência de cotação; persistido atomicamente com cotação, itens e versão inicial. |
+| `quotes.unitId`, `unitBinding`, `version` | Vínculo explícito e validado à unidade, perfil/capability e ator; versões anteriores permanecem imutáveis. Legados sem vínculo não recebem unidade por inferência. |
+| `commercialWorkspaceAudit` | Criação/edição de catálogo e criação/apresentação/aceite de orçamento, com ator e revisão/versão aplicável, na mesma transação da mutação. |
+| `revenueExpansionPaymentClaims` | Unicidade transacional de atribuição por tenant/pagamento; a fonte deve estar CONFIRMED e pertencer ao mesmo cliente. Registros anteriores ao índice também são verificados. |
+| `revenueExpansionAudit` | Sugestão, aprovação e atribuição com ator; atribuição classifica receita já registrada e não cria recebimento. |
+| `nfcoreSourceSnapshots/{id}/governedReviewLinks` | Vínculo append-only entre origem comercial e revisão fiscal proposta, com metadados e digest; sem dados fiscais completos do destinatário. |
+| `nfcoreGovernedCatalogReceipts` | Recibo de proposta cadastral por comando escopado, ator, versão e pin; sem segredo ou corpo fiscal. |
+| `nfcoreSalePreparations` | Reserva e ACK da preparação NFCore, fonte/fingerprint, identidade canônica e revisão aprovada. PREPARED preserva `automaticIssuanceAuthorized=false` e não representa transmissão. |
+
+O registro privado de vínculos NFCore fica em arquivo de configuração estrito, fora dos documentos do cliente. Tokens, caminhos privados e identidades de credencial não são retornados pela descoberta de unidades. A revogação de um vínculo não apaga fatos comerciais ou recibos fiscais históricos.

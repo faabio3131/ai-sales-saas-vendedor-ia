@@ -9,7 +9,9 @@ import { PilotOnboardingPanel } from './PilotOnboardingPanel';
 import {ProviderConnectionPanel} from './ProviderConnectionPanel';
 import {CommercialCrmPanel} from './CommercialCrmPanel';
 import {CommercialActivityPanel} from './CommercialActivityPanel';
+import {CommercialOperationsPanel} from './CommercialOperationsPanel';
 import {FiscalGovernancePanel} from './FiscalGovernancePanel';
+import {WorkspacePendingRequests} from './workspacePending';
 
 interface AttentionItem {
   kind: string;
@@ -37,6 +39,7 @@ function money(minor: number): string {
 }
 
 export function ProductWorkspaceView() {
+  const [pendingRequests] = useState(() => new WorkspacePendingRequests());
   const [memberships, setMemberships] = useState<WorkspaceMembership[]>([]);
   const [tenantId, setTenantId] = useState('');
   const [dashboard, setDashboard] = useState<DashboardSnapshot | null>(null);
@@ -258,7 +261,8 @@ export function ProductWorkspaceView() {
         </article>
       </section>
       </div>
-      {page === 'atendimentos' && <CommercialActivityPanel tenantId={tenantId} role={role}/>}
+      {page === 'atendimentos' && <CommercialActivityPanel tenantId={tenantId} role={role} membershipId={selectedMembership.userId} pendingRequests={pendingRequests}/>}
+      {page === 'comercial' && crmAdmin && <CommercialOperationsPanel tenantId={tenantId} role={role} membershipId={selectedMembership.userId} pendingRequests={pendingRequests}/>}
       {page === 'crm' && crmAdmin && <CommercialCrmPanel key={'crm-'+tenantId+'-'+role} tenantId={tenantId} role={role}/>}
       {page === 'fiscal' && crmAdmin && <FiscalGovernancePanel key={'fiscal-'+tenantId+'-'+role} tenantId={tenantId} role={role}/>}
       {page === 'financeiro' && (selectedMembership.role === 'OWNER' || selectedMembership.role === 'ADMIN') && (

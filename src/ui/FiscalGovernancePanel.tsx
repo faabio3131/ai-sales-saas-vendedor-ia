@@ -90,7 +90,7 @@ function FiscalCatalog({scope}:{scope:FiscalScope}){
   <form aria-label="Proposta de cadastro fiscal" onSubmit={submit} className="space-y-4">
    <fieldset disabled={task.pending} className="grid gap-3 sm:grid-cols-2">
     <label>Tipo de cadastro<select className={field} value={kind} onChange={e=>{setKind(e.target.value as CatalogKind);reset();}}><option value="recipient">Destinatário</option><option value="product">Vínculo de produto</option><option value="service">Perfil de serviço</option></select></label>
-    <label>ID comercial<input className={field} required maxLength={128} pattern="[A-Za-z0-9_-]+" value={externalId} onChange={e=>{setExternalId(e.target.value);reset();}}/></label>
+    <label>ID comercial<input className={field} required maxLength={128} pattern="[A-Za-z0-9_\-]+" value={externalId} onChange={e=>{setExternalId(e.target.value);reset();}}/></label>
     <div><button type="button" className={button} disabled={!externalId||task.pending} onClick={()=>void task.run(lookup)}>Consultar cadastro</button></div>
     <label>Versão esperada (0 para novo)<input className={field} type="number" min="0" max="2147483645" required value={version} onChange={e=>setVersion(e.target.value)}/></label>
     {descriptors[kind].map(d=><label key={d.name}>{d.label}{d.type==='checkbox'?
@@ -236,12 +236,13 @@ function FiscalReview({scope}:{scope:FiscalScope}){
 }
 export function FiscalGovernancePanel({tenantId,role}:{tenantId:string;role:string}){
  const [status,setStatus]=useState<FiscalWorkspaceStatus|null>(null),[error,setError]=useState(''),[reload,setReload]=useState(0);
+ const [selectedUnit,setSelectedUnit]=useState('');
  const [tab,setTab]=useState<'catalog'|'review'>('catalog');
  useEffect(()=>{
-  setStatus(null);setError('');
+  setStatus(null);setSelectedUnit('');setError('');
   if(!canAdministerCrm(role))return;
   const controller=new AbortController();
-  fiscalStatus(tenantId,controller.signal).then(r=>{if(!controller.signal.aborted)setStatus(r);})
+  fiscalStatus(tenantId,controller.signal).then(r=>{if(!controller.signal.aborted){setStatus(r);setSelectedUnit(r.unitId??'');}})
    .catch(e=>{if(!controller.signal.aborted)setError(fiscalMessage(e));});
   return()=>controller.abort();
  },[tenantId,role,reload]);
@@ -252,13 +253,19 @@ export function FiscalGovernancePanel({tenantId,role}:{tenantId:string;role:stri
   {error&&<p role="alert" className="text-rose-200">{error}</p>}
   {!status&&!error&&<p role="status">Verificando integração fiscal...</p>}
   {status&&!status.enabled&&<p role="status" className="text-amber-300">Integração fiscal governada não habilitada para esta empresa. Nenhuma chamada fiscal será realizada.</p>}
-  <button type="button" className={button} onClick={()=>setReload(v=>v+1)}>Atualizar disponibilidade</button>
-  {status?.enabled&&status.unitId&&status.tenantId===tenantId&&<>
-   <p className="text-sm">Unidade fiscal vinculada: <strong>{status.unitId}</strong></p>
+  <button type="button" className={button} onClick={()=>{setStatus(null);setSelectedUnit('');setReload(v=>v+1);}}>Atualizar disponibilidade</button>
+  {status?.enabled&&status.tenantId===tenantId&&<label className="block max-w-xl">Unidade fiscal
+   <select className={field} value={selectedUnit} onChange={e=>setSelectedUnit(e.target.value)}>
+    <option value="">Selecione a unidade autorizada</option>
+    {status.unitIds.map(unit=><option key={unit} value={unit}>{unit}</option>)}
+   </select>
+  </label>}
+  {status?.enabled&&status.tenantId===tenantId&&status.unitIds.includes(selectedUnit)&&<>
+   <p className="text-sm">Unidade fiscal vinculada: <strong>{selectedUnit}</strong></p>
    <div className="flex flex-wrap gap-2"><button type="button" aria-pressed={tab==='catalog'} className={tab==='catalog'?primary:button} onClick={()=>setTab('catalog')}>Cadastros fiscais</button>
     <button type="button" aria-pressed={tab==='review'} className={tab==='review'?primary:button} onClick={()=>setTab('review')}>Revisão e preparação</button></div>
-   {tab==='catalog'?<FiscalCatalog key={tenantId+':'+status.unitId} scope={{tenantId,unitId:status.unitId}}/>:
-    <FiscalReview key={tenantId+':'+status.unitId} scope={{tenantId,unitId:status.unitId}}/>}
+   {tab==='catalog'?<FiscalCatalog key={tenantId+':'+selectedUnit} scope={{tenantId,unitId:selectedUnit}}/>:
+    <FiscalReview key={tenantId+':'+selectedUnit} scope={{tenantId,unitId:selectedUnit}}/>}
   </>}
  </section>;
 }

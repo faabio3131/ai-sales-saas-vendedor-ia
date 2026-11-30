@@ -1,5 +1,5 @@
 import {describe,it,expect,vi,afterEach} from 'vitest';
-import {scopedList,scopedRecord,commercialRequest,commercialError,financeFailureMessage} from '../src/ui/commercialWorkspaceApi';
+import {scopedList,scopedRecord,commercialRequest,commercialError,financeFailureMessage,isActivityRequestRejected} from '../src/ui/commercialWorkspaceApi';
 
 describe('commercial workspace existing API contracts',()=>{
  afterEach(()=>vi.unstubAllGlobals());
@@ -31,6 +31,18 @@ describe('commercial workspace existing API contracts',()=>{
   expect(commercialError('CRM_CONCURRENT_STATE_CHANGED')).toContain('Atualize');
   expect(commercialError('CRM_CONCURRENT_STATE_CHANGED')).not.toContain('secret fixture');
   expect(commercialError('CRM_CHANNEL_IDENTITY_IMMUTABLE')).toContain('identidade autenticada');
+ });
+ it('distinguishes channel preconditions from authentication and uncertain delivery',async()=>{
+  vi.stubGlobal('fetch',vi.fn().mockResolvedValue({ok:false,status:403,json:async()=>({ok:false,error:{code:'CONVERSATION_CHANNEL_UNVERIFIED',message:'private instance secret'}})}));
+  await expect(commercialRequest('a','/api/conversations/c/send',new AbortController().signal,'POST',{})).rejects.toThrow('CONVERSATION_CHANNEL_UNVERIFIED');
+  expect(commercialError('CONVERSATION_CHANNEL_UNVERIFIED')).toContain('vínculo verificado');
+  expect(isActivityRequestRejected('CONVERSATION_CHANNEL_UNVERIFIED')).toBe(true);
+  expect(isActivityRequestRejected('CONVERSATION_SEND_UNCERTAIN')).toBe(false);
+  expect(isActivityRequestRejected('CONVERSATION_SEND_BUSY')).toBe(false);
+  expect(isActivityRequestRejected('CRM_RESPONSE_INVALID')).toBe(false);
+  vi.stubGlobal('fetch',vi.fn().mockResolvedValue({ok:false,status:502,json:async()=>({ok:false,error:{code:'CONVERSATION_SEND_UNCERTAIN',message:'private instance secret'}})}));
+  await expect(commercialRequest('a','/api/conversations/c/send',new AbortController().signal,'POST',{})).rejects.toThrow('CONVERSATION_SEND_UNCERTAIN');
+  expect(commercialError('CONVERSATION_SEND_UNCERTAIN')).not.toContain('private instance secret');
  });
  it('explains the actual finance capability boundary without pretending to calculate totals',()=>{
   expect(financeFailureMessage('CAPABILITY_EXECUTION_NOT_AUTHORIZED')).toContain('nenhum total foi calculado');

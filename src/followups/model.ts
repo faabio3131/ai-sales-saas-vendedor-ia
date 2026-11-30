@@ -15,6 +15,7 @@ export interface FollowUp {
   idempotencyKey: string;
   createdAt: string;
   updatedAt: string;
+  lastActorId?:string;
 }
 
 export interface CreateFollowUpInput {
@@ -29,4 +30,5 @@ export interface CreateFollowUpInput {
 export interface ExecuteFollowUpInput {
   idempotencyKey: string;
   outcome?: 'COMPLETED' | 'RETRY' | 'FAILED';
+  expectedUpdatedAt?:string;
 }

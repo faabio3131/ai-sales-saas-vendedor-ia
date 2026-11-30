@@ -1,11 +1,23 @@
 import { FollowUpRepository } from './contracts';
 import { FollowUp } from './model';
+import {assertCrmRevision} from '../infrastructure/crmWrites';
+import {assertFollowUpRequest} from './service';
 
 export class InMemoryFollowUpRepository implements FollowUpRepository {
   private readonly items = new Map<string, FollowUp>();
 
   constructor(seed: FollowUp[] = []) {
     for (const item of seed) this.items.set(item.id, structuredClone(item));
+  }
+  async createAtomic(item:FollowUp):Promise<FollowUp>{
+    const prior=[...this.items.values()].find(x=>x.tenantId===item.tenantId&&x.idempotencyKey===item.idempotencyKey);
+    if(prior){assertFollowUpRequest(prior,item);return structuredClone(prior);}
+    this.items.set(item.id,structuredClone(item));return structuredClone(item);
+  }
+  async updateIfCurrent(item:FollowUp,expected:string):Promise<FollowUp>{
+    const prior=this.items.get(item.id);
+    if(!prior||prior.tenantId!==item.tenantId)throw new Error('Missing scoped follow-up');
+    assertCrmRevision(prior,expected);this.items.set(item.id,structuredClone(item));return structuredClone(item);
   }
 
   async listByTenant(tenantId: string): Promise<FollowUp[]> {

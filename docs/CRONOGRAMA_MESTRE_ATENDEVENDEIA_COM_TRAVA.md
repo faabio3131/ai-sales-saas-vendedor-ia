@@ -10,6 +10,8 @@
 **Decisão confirmada:** núcleo comercial universal + especialização alimentar prioritária + dois modos operacionais por estabelecimento/unidade.  
 **Status deste aditivo:** Diretor autorizou a continuidade da ENGENHARIA sem aguardar documentação/credenciais/aceite externos. Persistem travas de certificação interna por bloco e proibição de ativação real sem homologação, credenciais autorizadas e aprovação humana. Nenhuma aprovação comercial é presumida.  
 
+**Checkpoint vigente T13.7 — 30/11/2026:** o Diretor autorizou concluir o bloco interno, validar o último SHA, retirar Draft, integrar a PR #44 e verificar a CI da `main`. A matriz atual de jornadas e limites está em [T13_7_FUNCTIONAL_CLOSURE_MATRIX.md](T13_7_FUNCTIONAL_CLOSURE_MATRIX.md). Estados iniciais e checkpoints datados deste cronograma são históricos; as antigas lacunas de CRM/RBAC, financeiro horizontal e adapter/interface/E2E fiscal não permanecem abertas quando a matriz comprova sua implementação. Command continua posterior; certificação total Claude Code e operação real mantêm seus marcos próprios.
+
 ---
 
 ## 0. Direção estratégica aprovada — plataforma horizontal, piloto alimentar e dois modos
@@ -400,3 +402,19 @@ CRM/RBAC: CI #781 tentativa 2, SHA `b1c272e26bef09cb5add4ecac7924dd9f5cba5bd`, S
 ## Preparação fiscal S2S — incremento coordenado (30/11/2026)
 
 CI #782 da base fiscal inicial SUCCESS 47/47, 1.025 testes principais, 17/17 Bridge, 26/26 T12, SDK 24/24 (104 avisos de contenção; #41 aberta). Diretor autorizou frente conjunta. NFCore PR #640 Draft, contrato versionado de preparação NF-e/NFC-e; consumidor acrescenta reserva de fatos PIX integrais revisados, mapeamento explícito, digest/idempotência, transporte e ACK preparado, rechecagem de origem após HTTP, CLI privada opt-in. Sem emissão/reconciliação real, NFS-e ou cadastro/revisão governada de produção. E2E cruzado ainda pendente; CIs dos SHAs novos obrigatórias. Não declarar fechamento 100%. Sem merge/deploy/produção; Claude Code exclusivamente ao final.
+
+
+## Fechamento consolidado interno da PR #44 — 30/11/2026
+
+**Ordem do Diretor:** executar integralmente as jornadas restantes, o alcance fiscal multitenant, a matriz/revisão interna, a CI final, a retirada de Draft, o merge e a verificação da `main`. Essa ordem posterior autoriza a promoção de engenharia após os gates; não promove ambientes reais ou a contraparte NFCore.
+
+| Campo de controle | Registro desta consolidação |
+|---|---|
+| Escopo | Central de atendimentos, follow-up/recuperação, catálogo/orçamentos/ofertas, política/aprovações/exceções, fiscal multitenant e correção verificável do SDK; preserva as jornadas CRM, financeiras, alimentares e multissetoriais anteriores. |
+| Data | 30/11/2026 — implementação e validação interna; data de integração fica registrada no evento de merge da PR. |
+| PR | [#44](https://github.com/faabio3131/ai-sales-saas-vendedor-ia/pull/44), única candidata consolidada. |
+| SHA e CI de referência anterior | `0e32dff31104dfad7643d3b3d0325a3ef44a8ab7`; [Project Validation #791](https://github.com/faabio3131/ai-sales-saas-vendedor-ia/actions/runs/46493495740) e [NFCore loopback](https://github.com/faabio3131/ai-sales-saas-vendedor-ia/actions/runs/46493495685) aprovados. As mudanças novas exigem suas próprias CIs. |
+| Critério de entrega desta consolidação | Revisão interna sem achados bloqueadores; dois gates SUCCESS do último SHA; merge com HEAD conferido; dois gates da `main` conferidos. Os SHAs e links finais são registrados na PR, sem substituir resultados por testes apenas definidos. |
+| Autorização | Ordem expressa do Diretor “EXECUTE NA INTEGRA”, incluindo merge e CI pós-merge. Command e certificação total V1.0 permanecem posteriores, conforme a ordem vigente. |
+
+A matriz vigente distingue capacidade implementada, evidência sintética e homologação real. Não usar “100% da V1.0” para esta entrega de engenharia. A aprovação fiscal segue no NFCore; nenhuma nota é transmitida, e não se presume preparação NFS-e pelo pack sales. Não há alteração de IAM, flags reais, instâncias ou credenciais de produção.

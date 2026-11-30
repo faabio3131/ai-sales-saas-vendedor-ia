@@ -317,7 +317,22 @@ export class NFCoreGovernedSalePreparationService{
  async prepare(selector:FiscalSourceSelector,selection:unknown):Promise<FiscalSalePreparationRecord>{
   this.bridge.assertGovernedSales(selector);
   const reservation=await this.journal.reserveGovernedSale(selector,selection);
-  if(!reservation.dispatch)return reservation.attempt;
+  if(!reservation.dispatch){
+   if(!reservation.attempt.receipt)return reservation.attempt;
+   // A historical ACK does not prove that the fiscal product/policy/review is
+   // still authorized. NFCore revalidates the same canonical source and review;
+   // a fresh HTTP command key avoids replaying an old HTTP cache entry. Its
+   // durable source identity must return the same preparation, never a new one.
+   const current=await this.bridge.prepareGovernedSale(selector,reservation.request,'nfcore-revalidate-'+randomUUID());
+   const {correlationId:_oldCorrelation,replay:_oldReplay,...previous}=reservation.attempt.receipt;
+   const {correlationId:_currentCorrelation,replay:_currentReplay,...confirmed}=current;
+   if(!current.replay||fiscalSourceDigest(previous)!==fiscalSourceDigest(confirmed))
+    return fiscalError('NFCORE_GOVERNED_RECEIPT_INVALID','PROVIDER');
+   const source=await this.journal.capture(selector);
+   if(source.id!==reservation.attempt.sourceSnapshotId||source.sourceFingerprint!==reservation.attempt.sourceFingerprint)
+    return fiscalError('NFCORE_SOURCE_CHANGED','CONFLICT');
+   return reservation.attempt;
+  }
   try{
    const receipt=await this.bridge.prepareGovernedSale(selector,reservation.request,reservation.attempt.idempotencyKey);
    return await this.journal.acknowledgeGovernedSale(reservation.attempt,reservation.request,receipt);

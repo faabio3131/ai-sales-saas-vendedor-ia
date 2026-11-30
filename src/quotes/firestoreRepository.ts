@@ -1,11 +1,13 @@
 import { getFirestore } from 'firebase-admin/firestore';
 import {ensureFirebaseAdminApp} from '../infrastructure/firebaseAdmin';
 import {isDeepStrictEqual} from 'node:util';
+import {createHash,randomUUID} from 'node:crypto';
 import type {TenantContext} from '../types/contracts';
 import {readCommercialUnit,commercialDenied,commercialScope,isCommercialBinding,sameCommercialBinding} from '../finance/commercialUnit';
-import { QuoteItemRepository, QuoteRepository } from './contracts';
+import { QuoteItemRepository, QuoteRepository,type QuoteRequestIdentity } from './contracts';
 import { Quote, QuoteItem } from './model';
 import type {CatalogItem} from '../catalog/model';
+import {readWorkspacePage,type WorkspacePageInput} from '../conversations/workspacePage';
 
 function db(){return getFirestore(ensureFirebaseAdminApp());}
 const clean=<T extends object>(row:T)=>Object.fromEntries(Object.entries(row).filter(([,v])=>v!==undefined)) as T;
@@ -15,15 +17,29 @@ export class FirestoreQuoteRepository implements QuoteRepository {
   const snapshot=await db().collection('quotes').where('tenantId','==',tenantId).get();
   return snapshot.docs.map(doc=>doc.data() as Quote).sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
  }
+ async listPageByTenant(tenantId:string,unitId:string,input:WorkspacePageInput){
+  return readWorkspacePage<Quote>(db().collection('quotes').where('tenantId','==',tenantId).where('unitId','==',unitId),[tenantId,'quotes',unitId],'createdAt','desc',input);
+ }
  async findById(tenantId:string,id:string):Promise<Quote|null>{
   const doc=await db().collection('quotes').doc(id).get(),quote=doc.data() as Quote|undefined;
   return quote?.tenantId===tenantId&&quote.id===id?quote:null;
  }
  async create(_quote:Quote):Promise<Quote>{return commercialDenied('COMMERCIAL_UNIT_AUTHORITY_REQUIRED');}
- async createScoped(context:TenantContext,unitId:string,quote:Quote,items:QuoteItem[]):Promise<Quote>{
+ async createScoped(context:TenantContext,unitId:string,quote:Quote,items:QuoteItem[],identity?:QuoteRequestIdentity):Promise<Quote>{
   const s=commercialScope(context,unitId),database=db();
   return database.runTransaction(async tx=>{
    const now=new Date(),binding=await readCommercialUnit(database,tx,context,s.unitId,'QUOTE',now);
+   if(identity&&(!/^[-A-Za-z0-9_]{8,128}$/.test(identity.key)||!/^[a-f0-9]{64}$/.test(identity.fingerprint)))return conflict('QUOTE_IDEMPOTENCY_CONFLICT');
+   const requestRef=identity?database.collection('quoteCreationRequests').doc(createHash('sha256').update(JSON.stringify([s.tenantId,s.unitId,identity.key])).digest('hex')):undefined;
+   if(requestRef){
+    const previous=await tx.get(requestRef);
+    if(previous.exists){
+     if(previous.get('tenantId')!==s.tenantId||previous.get('unitId')!==s.unitId||previous.get('fingerprint')!==identity!.fingerprint||typeof previous.get('quoteId')!=='string')return conflict('QUOTE_IDEMPOTENCY_CONFLICT');
+     const prior=(await tx.get(database.collection('quotes').doc(previous.get('quoteId') as string))).data() as Quote|undefined;
+     if(!prior||prior.id!==previous.get('quoteId')||prior.tenantId!==s.tenantId||prior.unitId!==s.unitId||!isCommercialBinding(prior.unitBinding))return conflict('QUOTE_IDEMPOTENCY_CONFLICT');
+     return prior;
+    }
+   }
    if(quote.tenantId!==s.tenantId||quote.unitId!==undefined||quote.unitBinding!==undefined||quote.version!==undefined||
     quote.status!=='DRAFT'||quote.currency!=='BRL'||!items.length||items.length>100||
     !Number.isSafeInteger(quote.discountMinor)||quote.discountMinor<0||!Number.isSafeInteger(quote.subtotalMinor)||
@@ -56,6 +72,8 @@ export class FirestoreQuoteRepository implements QuoteRepository {
    const ref=database.collection('quotes').doc(next.id);
    tx.create(ref,next);tx.create(ref.collection('versions').doc('1'),next);
    for(const item of items)tx.create(database.collection('quoteItems').doc(item.id),clean(item));
+   if(requestRef)tx.create(requestRef,{...s,quoteId:next.id,fingerprint:identity!.fingerprint,createdAt:next.createdAt,createdBy:context.userId});
+   tx.create(database.collection('commercialWorkspaceAudit').doc(randomUUID()),{...s,entityId:next.id,actorId:context.userId,action:'QUOTE_CREATED',version:next.version,occurredAt:next.createdAt});
    return next;
   });
  }
@@ -77,6 +95,7 @@ export class FirestoreQuoteRepository implements QuoteRepository {
    const next:Quote=clean({...old,status:quote.status,version:old.version!+1,updatedAt:now.toISOString(),
     ...(quote.status==='SENT'?{sentAt:now.toISOString()}:{acceptedAt:now.toISOString()})});
    tx.set(ref,next);tx.create(ref.collection('versions').doc(String(next.version)),next);
+   tx.create(database.collection('commercialWorkspaceAudit').doc(randomUUID()),{...s,entityId:next.id,actorId:context.userId,action:'QUOTE_'+next.status,version:next.version,occurredAt:next.updatedAt});
    return next;
   });
  }

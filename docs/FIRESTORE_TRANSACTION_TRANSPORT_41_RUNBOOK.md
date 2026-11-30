@@ -1,6 +1,6 @@
 # T13 / #41 — Transporte das leituras transacionais Firestore
 
-Estado em 30/11/2026: correção local candidata de engenharia, ainda em validação. A evidência do diagnóstico abaixo não certifica a versão final nem autoriza promoção, merge ou deploy. A issue [#41](https://github.com/faabio3131/ai-sales-saas-vendedor-ia/issues/41) permanece aberta.
+Estado em 30/11/2026: o patch de transporte foi validado na candidata `0e32dff31104dfad7643d3b3d0325a3ef44a8ab7`, [CI integral 46493495740](https://github.com/faabio3131/ai-sales-saas-vendedor-ia/actions/runs/46493495740), 49/49 etapas SUCCESS, 25/25 regressões de transporte e 24/24 sondas SDK originais. Esta revisão acrescenta a correção separada de settlement da primeira leitura e exige nova CI integral do HEAD. O Diretor autorizou executar o fechamento e o merge da PR #44 após os gates; essa autorização não abrange deploy ou operação real. A comprovação final de SHA, CI e integração fica no registro de fechamento da PR #44.
 
 ## Causa e evidência natural
 
@@ -25,7 +25,7 @@ A comparação focada [run 46492540920](https://github.com/faabio3131/ai-sales-s
 
 ## Escopo do patch de fonte
 
-O arquivo [firestore-9.4.1-transaction-read.patch](../patches/firestore-9.4.1-transaction-read.patch) modifica somente `@google-cloud/firestore/build/src/index.js`, dentro de `Firestore.requestStream()`. Define `noResponseRetries: 0` exclusivamente quando todas as condições são atendidas:
+O primeiro arquivo [firestore-9.4.1-transaction-read.patch](../patches/firestore-9.4.1-transaction-read.patch) modifica somente `@google-cloud/firestore/build/src/index.js`, dentro de `Firestore.requestStream()`. Define `noResponseRetries: 0` exclusivamente quando todas as condições são atendidas:
 
 - Método `batchGetDocuments` ou `runQuery`.
 - Requisição com identificador de transação não vazio ou `newTransaction`.
@@ -35,9 +35,17 @@ Os demais campos existentes de `retryRequestOptions` são preservados. Consultas
 
 O retry de transporte por códigos 4/13/14 permanece ativo; uma leitura com ID adquirido pode passar de até 15 para 5 envios no esgotamento antes da primeira resposta. Read-only não passa a repetir seu callback. Agregações e pipelines não estão incluídos neste patch. Não habilitar globalmente `gaxServerStreamingRetries`: esse mecanismo alternativo tem comportamento próprio, inclusive na retomada de consultas parciais.
 
+## Settlement da primeira leitura lazy
+
+A primeira leitura criava duas promessas independentes a partir de `resultPromise`: a retornada ao chamador e `_transactionIdPromise`, usada pelas leituras seguintes. Se a primeira leitura falhava e não havia outra leitura enfileirada, a aplicação recebia e tratava seu erro, mas a promessa interna permanecia rejeitada sem consumidor. `rollback()` read-only retorna antes de aguardar essa promessa. O problema foi reproduzido com a fonte original de `transaction.js`, mesmo com o patch de transporte aplicado: uma falha inicial código 3 encerrou o processo Node com status 1.
+
+O segundo patch [firestore-9.4.1-transaction-settlement.patch](../patches/firestore-9.4.1-transaction-settlement.patch) altera uma única expressão em `withLazyStartedTransaction()`: o resultado da primeira leitura é encadeado à promessa do identificador. Assim, a rejeição chega pelo caminho que o chamador já aguarda. Nenhum handler global suprime erros; `rollback`, classificação de erros, quantidade de tentativas e política de callback permanecem inalterados. Uma resposta sem identificador transacional também falha pelo contrato já existente do SDK.
+
+SHA256 de `transaction.js`: original `2dc71b0d751c7fd34d010b1ba43de97034b2f2e889e4420406d1db69c7eed0f3`; corrigido `ea8ec8bb1e79a8385d8c81064e5973c812db3998e1f02c326ed812cd58816626`. O diff e os hashes de ambos os arquivos fazem parte do manifesto e do SBOM.
+
 ## Instalação e integridade
 
-O [manifesto do patch](../patches/firestore-9.4.1-transaction-read.json) é a referência para origem do pacote, SRI, versões do grafo, SHA256 do patch e hashes da fonte original/corrigida. O instalador valida também a resolução efetiva pelo Firebase Admin e os arquivos preservados `package.json`, `transaction.js`, `document-reader.js`, `reference/query.js` e `reference/query-util.js`.
+O [manifesto do patch](../patches/firestore-9.4.1-transaction-read.json) é a referência para origem do pacote, SRI, versões do grafo, SHA256 dos dois patches e hashes das fontes originais/corrigidas. O instalador valida também a resolução efetiva pelo Firebase Admin e os arquivos preservados `package.json`, `document-reader.js`, `reference/query.js` e `reference/query-util.js`. Todas as fontes são qualificadas antes de qualquer escrita; uma instalação interrompida só continua se cada arquivo for exatamente original ou exatamente corrigido.
 
 ```sh
 npm ci
@@ -48,16 +56,16 @@ node scripts/t13FirestoreTransportPatch.mjs --verify
 
 `npm run build` e `npm test` verificam o patch dentro de seus comandos. Uma instalação com scripts desabilitados deixa a fonte original e é rejeitada nesses gates; não se remove a verificação para prosseguir. Alterar versões requer revisar patch, manifesto e regressões juntos, sem atualizar hashes apenas para aceitar uma divergência.
 
-O Dockerfile copia instalador, patch e manifesto antes de cada uma das duas instalações independentes. Tanto o estágio de build quanto o runtime com `npm ci --omit=dev` aplicam o patch e exigem `--verify`. O resultado do build não substitui a verificação das dependências instaladas no runtime.
+O Dockerfile copia instalador, os dois patches e manifesto antes de cada uma das duas instalações independentes. Tanto o estágio de build quanto o runtime com `npm ci --omit=dev` aplicam o patch e exigem `--verify`. O resultado do build não substitui a verificação das dependências instaladas no runtime.
 
 O SBOM CycloneDX 1.5 preserva a identidade oficial do pacote e registra a cópia modificada com `pedigree.patches` do tipo `unofficial`. O SHA-512 do tarball pertence ao ancestral upstream; os hashes da fonte antes/depois e do diff são explícitos. Não atribuir o hash do pacote publicado à cópia alterada. A anotação executa a mesma verificação instalada por import direto, sem invocar subprocessos.
 
 ## Validação e pendências
 
 - O patch ampliado foi instalado por `npm ci`; aplicação e verificação de integridade passaram localmente. Isso valida a instalação, não o comportamento de todos os cenários.
-- A regressão contra o SDK instalado compreende 13 cenários de documento e 12 de consulta, sem hook no cliente. A versão final passou 25/25 em execução local completa, Node 24.22.3, status 0. Inclui leituras paralelas 13+10 com uma resposta 3 tardia da tentativa antiga; exige nova transação coerente, consultas parciais/vazias e preservação de cursor/readTime nas consultas comuns. Uma falha inicial do fake, que comparava `nanos` ausente com zero explícito, foi corrigida pela comparação dos valores temporais, sem alterar o SDK ou seus resultados esperados.
-- Na primeira leitura lazy de uma transação somente-leitura, indisponibilidade persistente (`14 UNAVAILABLE`) revelou rejeição interna não tratada no SDK, com e sem intervenção. Esse problema separado permanece conhecido e não foi corrigido/suprimido. O teste do orçamento provoca a indisponibilidade após adquirir o ID; não usar seu sucesso como cobertura do caso inicial.
-- Build, typecheck, integridade e schema CycloneDX passaram localmente. A CI cumulativa Node 22 e o build/verificação da imagem Docker precisam de evidência própria no SHA final. Sucesso em uma sonda não substitui T11, as demais suítes do emulador ou os gates de release. Docker não está disponível no ambiente local usado.
+- A regressão contra o SDK instalado compreende 18 cenários de documento e 17 de consulta, sem hook no cliente. Esta revisão passou 35/35 em execução local completa, Node 24.22.3, status 0. Inclui leituras paralelas 13+10 com uma resposta 3 tardia da tentativa antiga; exige nova transação coerente, consultas parciais/vazias e preservação de cursor/readTime nas consultas comuns. Uma falha inicial do fake, que comparava `nanos` ausente com zero explícito, foi corrigida pela comparação dos valores temporais, sem alterar o SDK ou seus resultados esperados.
+- Os dez cenários adicionais provocam, na primeira leitura read-only de documento ou consulta, códigos 3, 7, 10 e indisponibilidade persistente 14, incluindo o controle com duas leituras em `Promise.all`. Todos preservam o erro, uma única execução de callback, zero escrita/commit/rollback e saída normal do processo. O controle de indisponibilidade após adquirir o ID permanece separado. A reprodução anterior ao segundo patch encerrou o processo; a mesma classe de falha corrigida encerra apenas a operação esperada.
+- Instalação limpa, rejeição de `--ignore-scripts`, rejeição de fonte alterada antes de qualquer mutação, aplicação idempotente, verificação dos dois arquivos e SBOM com os dois diffs passaram em diretório isolado. A CI cumulativa Node 22 e o build/verificação da imagem Docker precisam de evidência própria no SHA final. Sucesso em uma sonda não substitui T11, as demais suítes do emulador ou os gates de release. Docker não está disponível no ambiente local usado.
 
 Execução da regressão em um processo limpo, também usada pelo workflow:
 

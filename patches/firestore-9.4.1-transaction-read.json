@@ -1,12 +1,12 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "firestore-9.4.1-transaction-read",
   "source": {
     "kind": "repository-maintained-source-patch",
     "issueUrl": "https://github.com/googleapis/google-cloud-node/issues/9693",
     "packageUrl": "https://registry.npmjs.org/@google-cloud/firestore/-/firestore-9.4.1.tgz"
   },
-  "scope": "Disable legacy gRPC no-response resends only for transactional batchGetDocuments and runQuery; retain SDK transaction retries and all error classifications.",
+  "scope": "Disable legacy gRPC no-response resends only for transactional batchGetDocuments and runQuery; retain SDK transaction retries and all error classifications. Settle the lazy transaction-ID promise through the first read result, preserving the original rejection and read-only callback policy.",
   "package": {
     "name": "@google-cloud/firestore",
     "version": "9.4.1",
@@ -26,10 +26,6 @@
     {
       "file": "package.json",
       "sha256": "3cc993611ec4b77cb05e9c80168a774b7b385d5472470bf8d43507a84279774d"
-    },
-    {
-      "file": "build/src/transaction.js",
-      "sha256": "2dc71b0d751c7fd34d010b1ba43de97034b2f2e889e4420406d1db69c7eed0f3"
     },
     {
       "file": "build/src/document-reader.js",
@@ -80,5 +76,16 @@
       "resolved": "https://registry.npmjs.org/firebase-admin/-/firebase-admin-14.5.1.tgz",
       "integrity": "sha512-3NSWRREeFCET2tyiOd0ENvRFdagi9voBRGCiNbGSIRbwuMJh2Eh/dcmItNWd82rcqd+fyW5/77/oZOZxC27/sA=="
     }
-  ]
+  ],
+  "settlement": {
+    "patch": {
+      "file": "patches/firestore-9.4.1-transaction-settlement.patch",
+      "sha256": "b6adb4dea80ae3d7f41ebb418cddc2a5265697fcb99bb54885bb9acd8c3b9655"
+    },
+    "target": {
+      "file": "build/src/transaction.js",
+      "beforeSha256": "2dc71b0d751c7fd34d010b1ba43de97034b2f2e889e4420406d1db69c7eed0f3",
+      "afterSha256": "ea8ec8bb1e79a8385d8c81064e5973c812db3998e1f02c326ed812cd58816626"
+    }
+  }
 }

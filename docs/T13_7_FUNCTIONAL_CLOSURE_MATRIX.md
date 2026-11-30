@@ -1,22 +1,46 @@
-# T13.7 — fechamento funcional (candidata corretiva)
+# T13.7 — matriz consolidada de aceite da PR #44
 
-Base imutável: 9318ba05326758aa7518e65361032496f26c1771 (PR #43). A issue #35 permanece aberta. A PR #30 concorrente e a branch de operação são independentes.
+## Estado vigente — 30/11/2026
 
-A auditoria visual de 29/11/2026 expôs uma diferença entre motores certificados e jornadas utilizáveis. Não considerar a T13.7 encerrada enquanto essa matriz não estiver integralmente comprovada no mesmo SHA.
+Base da PR: `9318ba05326758aa7518e65361032496f26c1771` (PR #43). A PR #30 e a branch de operação são independentes. Esta seção substitui, para acompanhamento atual, os estados iniciais e as pendências resolvidas registrados no histórico abaixo.
 
-| Frente | Estado nesta candidata | Critério de aceite pendente |
+O Diretor autorizou expressamente concluir as jornadas internas e o fiscal multitenant, consolidar aceite e revisão interna, executar a CI integral do último commit, retirar Draft, realizar o merge e verificar a CI da `main`. A autorização cobre essa sequência de engenharia. Command continua na tarefa posterior; a certificação independente total pelo Claude Code ocorre ao final da V1.0.
+
+A candidata acrescenta as jornadas que faltavam à auditoria visual. O aceite definitivo exige as duas CIs aprovadas no SHA final e, após a integração, na `main`. Os resultados de uma revisão anterior não são apresentados como evidência automática do novo commit.
+
+| Frente | Entrega interna atual | Evidência executável / limite preciso |
 |---|---|---|
-| CRM | Primeira implementação: cadastro/edição de cliente, criação e etapas de leads/oportunidades pelo contrato existente, funil e navegação OWNER/ADMIN | Build, typecheck, CI, E2E autenticado, demais papéis conforme política canônica, campos completos e concorrência |
-| Financeiro | Tela por perfil vigente: T05 somente com resolução FOOD_FINANCE autorizada; T12 por segmento com escopo, versão e período verificados. PSP/manual/preço de serviço separados; GENERAL_STD sem total fictício | CI e E2E autenticado desta candidata. Ledger por unidade para cotações/pagamentos legados e histórico financeiro das demais verticais continuam lacunas internas; ADR-006 não permite atribuição arbitrária, nem T12 representa caixa histórico |
-| WhatsApp | Infraestrutura V4 certificada por evidência do operador; instância de homologação privada não pareada; provisionamento manual suspenso | Provisionamento autônomo seguro pelo app (ADR, autorização, broker de segredos isolado, quotas, idempotência, compensação, reserva de telefone, QR, desconexão, LOW-02, isolamento); não conceder administração global ao runtime |
-| Atendimento e IA | Consulta de conversas e histórico por empresa, com escopo e navegação OWNER/ADMIN; acompanhamento de retornos e recuperação | CI, E2E autenticado, paginação server-side, mídia autorizada, transferência humana, configuração e teste cognitivo; envio real permanece bloqueado |
-| Operações comerciais | Consulta de follow-ups e candidatos à recuperação pelos contratos existentes, sem mutações | Criação/execução/cancelamento e preparo de ações precisam de validação de vínculo, concorrência, autorização e provas; cotações, catálogo, pedidos, upsell, aprovações e exceções ainda pendentes |
-| Multissetorial | Componentes existentes, exposição parcial | Menu por unidade, segmento, plano e RBAC; testar seis templates; piloto alimentar não deve aparecer indiscriminadamente |
-| Fiscal | Contrato/intenção interna; adaptador reconhecido como lacuna | Integração interna testada com NFCore, sem emissão real não autorizada |
-| UX | Removido status fixo enganoso de IA e falso estado vazio quando dashboard ausente | Status real, tradução, legibilidade, desktop/mobile e navegação por jornada |
-| Certificação | Gate técnico das cinco etapas do Core aprovado na CI #770; fechamento interno integral da T13.7 ainda em reconciliação | Testes cumulativos, jornadas internas e revisão técnica interna; auditoria independente total pelo Claude Code ao final da V1.0; merge de engenharia, selo e deploy somente nos respectivos gates oficiais |
+| CRM | Clientes, campos comerciais, leads/oportunidades, funil, memória, CAS e RBAC aprovado OWNER/ADMIN; diretório mínimo dos papéis operacionais | Suítes CRM/RBAC, jornada HTTP autenticada na suíte T12 e fixture Chromium CRM. A decisão de papéis de 30/11 está aplicada; não permanece uma ADR aguardando decisão. |
+| Financeiro | FH-01 a FH-04: unidade canônica nas novas fontes, identidade PSP, reconciliação de legados, leitura horizontal, paridade T05, limites de escala e rollback; painel por perfil | `FH04_HORIZONTAL_FINANCE_RUNBOOK.md`, suítes financeiro/T12 e browser de seis verticais. Legado sem prova não recebe unidade; capacidade documentada não é promessa de throughput produtivo. |
+| WhatsApp | Provisionamento governado, reserva de telefone, QR/confirm, recuperação conservadora, sessão e fences; envio humano pelo adapter existente | Suítes Evolution, navegador e cenários reais de concorrência no emulador. Número imutável nesta release; flags e operação real continuam sujeitos à homologação própria. |
+| Central de atendimentos | Paginação no servidor, histórico, assumir/devolver atendimento, resposta humana com CAS e idempotência, reconsulta de resultado incerto, mídia interna autorizada | `activityWorkspaceBackend.test.ts`, `activityWorkspaceFirestore.test.ts`, `t13ActivityUiBrowser.fixture.tsx`. Mídia exige asset privado materializado; referência opaca sem asset fica indisponível. Download/ingestão automática de anexos WhatsApp não foi implementado nem é afirmado como parte do transporte TEXT vigente. |
+| Follow-up e recuperação | Registrar, concluir/cancelar acompanhamento; detectar fonte e preparar estratégia; preservar vínculos, revisão, plano e auditoria | Jornada HTTP autenticada da central; nenhuma conclusão é representada como mensagem enviada. A preparação humana não atesta opt-in. O worker governado mantém suas provas específicas de consentimento. |
+| Catálogo e orçamentos | Produtos/serviços, opcionais preservados/limpos explicitamente, criação idempotente, cotações por unidade, itens e valores determinísticos, apresentação/aceite versionados e histórico legado somente leitura | `commercialOperationsFirestore.test.ts`, testes de domínio/API e fixture comercial em Chromium. Apresentação registra contato feito e aceite registra confirmação humana; nenhum dos dois cria envio ou cobrança. |
+| Expansão de receita | Sugestão de upsell/cross-sell por catálogo/política/plano, aprovação e atribuição única a pagamento confirmado do mesmo cliente | `revenueExpansionFirestore.test.ts` e fixture comercial. Atribuição classifica recebimento existente; não cria receita adicional nem quita pagamento. |
+| Pedidos e governança | Painel alimentar e os cinco incrementos do Core preservados; painel de política, aprovação/revogação e execução dos seis comandos T07 existentes | Contratos T03/T04/T06/T07, testes de autoridade e jornadas de navegador/HTTP. Aprovação é vinculada ao comando e à revisão de política; resultado incerto fica para revisão, sem novo comando automático. |
+| Multissetorial e UX | Navegação por papel/perfil, seis verticais e dois modos, estados reais, cancelamento de respostas antigas e telas móveis | Suítes T09–T12, fixture financeiro/CRM/central/comercial e painel fiscal. Falha de consulta não vira estado vazio nem total financeiro fictício. |
+| Fiscal multitenant | Um processo atende vínculos privados independentes; cadastro e revisão governados; fonte Firestore → consumidor autenticado → NFCore real → preparação assinada → ACK/replay | `NFCORE_MULTITENANT_WORKSPACE_RUNBOOK.md`, testes de configuração/revogação, browser e três cenários do journal E2E com duas contas fiscais sintéticas no NFCore pinado. Cadastro/classificação de serviços não significa preparação NFS-e; preparação NF-e/NFC-e não significa emissão. |
+| Firestore e supply chain | Dois patches mínimos e verificáveis no SDK instalado, com hashes, SBOM, regressão de transporte e liquidação da promessa inicial somente leitura | `FIRESTORE_TRANSACTION_TRANSPORT_41_RUNBOOK.md`; 35 cenários de regressão mais a matriz SDK original. Emulador 1.19.8 e Java 21 preservados. Avisos de contenção continuam registrados; não se afirma ausência absoluta de contenção ou estabilidade produtiva. |
 
-Esta é uma candidata em construção, não declaração de conclusão. Nenhum dado real, telefone, segredo ou alteração de infraestrutura deve ser inserido na PR. Dependências externas permanecem separadas dos critérios internos. A mudança de arquitetura de provisionamento/IAM e das definições financeiras requer ADR e aprovação do Diretor, conforme docs/00_AUTHORITY_AND_EXECUTION_RULES.md. Não enfraquecer controles nem inventar totais.
+## Evidência consolidada e revisão
+
+O último checkpoint remoto anterior a este fechamento, SHA `0e32dff31104dfad7643d3b3d0325a3ef44a8ab7`, passou [Project Validation #791](https://github.com/faabio3131/ai-sales-saas-vendedor-ia/actions/runs/46493495740) (49/49 passos) e [NFCore governed loopback](https://github.com/faabio3131/ai-sales-saas-vendedor-ia/actions/runs/46493495685). Esses resultados certificam somente aquele checkpoint. As jornadas adicionais desta consolidação precisam do gate integral do novo SHA.
+
+A revisão interna verifica escopo, autenticação, invariantes, concorrência, idempotência, incerteza de efeitos externos, contratos da interface e evidência de testes. Achados corrigidos incluem reserva de envio expirada após interrupção, autoridade remota fiscal revogada em replay, rejeição interna não observada no SDK e operações comerciais expostas sem revisão/conservação de identidade. Ela não é um parecer de auditor independente nem substitui a certificação final Claude Code.
+
+O registro final da [PR #44](https://github.com/faabio3131/ai-sales-saas-vendedor-ia/pull/44) deve conter SHA candidato, links dos dois gates, SHA integrado e CIs da `main`; é a referência para o estado de promoção. O workflow NFCore também executa em push da `main`, mantendo o mesmo SHA externo pinado e os mesmos controles de isolamento.
+
+## Limites que permanecem explícitos
+
+- Nenhum deploy, alteração de IAM, segredo real, flag produtiva, envio a cliente, pagamento bancário ou transmissão fiscal é executado por este fechamento.
+- NFCore PR #640 é a contraparte pinada dos ensaios; esta PR não promove aquele repositório.
+- NFS-e/transmissão, outros métodos/jurisdições fora do pack fiscal aprovado, ingestão automática de anexos não suportada pelo transporte atual e conectores externos não homologados não são afirmados como capacidades entregues por este ensaio.
+- Índices declarativos novos precisam da implantação aditiva governada antes da operação externa.
+- Command é a próxima integração determinada pelo Diretor. Certificação total V1.0, selo e go-live permanecem marcos distintos.
+
+## Histórico de checkpoints — não usar como lista de pendências atuais
+
+As seções abaixo preservam o que era conhecido em cada SHA. Referências antigas a “sem autorização de merge”, CRM/ledger sem interface, fiscal sem adapter/E2E ou revisão Gemini intermediária descrevem aquele momento; a ordem atual do Diretor e a matriz acima regem esta execução. Avisos e tentativas reprovadas não são apagados.
 
 ## Decisão de governança vigente — 29/11/2026
 

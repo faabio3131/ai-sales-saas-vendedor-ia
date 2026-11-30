@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import { CustomerRepository } from '../customers/contracts';
 import { ApplicationError } from '../infrastructure/errors';
 import { TenantContext } from '../types/contracts';
+import {definedFields} from '../infrastructure/crmWrites';
 import { ConversationRepository, MessageRepository } from './contracts';
 import {
   Conversation,
@@ -69,7 +70,7 @@ export class ConversationService {
       if (existing) return existing;
     }
     const now = new Date().toISOString();
-    return this.conversations.create({
+    return this.conversations.create(definedFields({
       id: randomUUID(),
       tenantId,
       customerId,
@@ -80,7 +81,7 @@ export class ConversationService {
       lastMessageAt: now,
       createdAt: now,
       updatedAt: now,
-    });
+    }));
   }
 
   async update(context: TenantContext, id: string, input: UpdateConversationInput): Promise<Conversation> {
@@ -126,7 +127,7 @@ export class ConversationService {
 
     const priorMessages = await this.messages.listByConversation(conversation.tenantId, conversation.id);
     const occurredAt = normalizeTimestamp(input.occurredAt);
-    const message = await this.messages.create({
+    const message = await this.messages.create(definedFields({
       id: randomUUID(),
       tenantId: conversation.tenantId,
       conversationId: conversation.id,
@@ -139,7 +140,7 @@ export class ConversationService {
       externalMessageId,
       occurredAt,
       idempotencyKey: input.idempotencyKey?.trim() || undefined,
-    });
+    }));
     const lastMessageAt = priorMessages.length === 0
       ? occurredAt
       : (occurredAt > conversation.lastMessageAt ? occurredAt : conversation.lastMessageAt);

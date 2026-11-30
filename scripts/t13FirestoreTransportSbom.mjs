@@ -29,6 +29,10 @@ const values = {
   target: manifest.target.file,
   'original-file-sha256': manifest.target.beforeSha256,
   'installed-file-sha256': manifest.target.afterSha256,
+  'settlement-diff-sha256': manifest.settlement.patch.sha256,
+  'settlement-target': manifest.settlement.target.file,
+  'settlement-original-file-sha256': manifest.settlement.target.beforeSha256,
+  'settlement-installed-file-sha256': manifest.settlement.target.afterSha256,
   'original-package-integrity': manifest.package.integrity,
 };
 for (const value of Object.values(values)) assert.equal(typeof value, 'string');
@@ -38,6 +42,8 @@ if (previousId) {
   assert.equal(previousId, manifest.id, 'conflicting source patch annotation');
   assert.equal(component.properties.find(property => property.name === prefix + 'diff-sha256')?.value,
     manifest.patch.sha256, 'regenerate a stale SBOM before annotating a different patch');
+  assert.equal(component.properties.find(property => property.name === prefix + 'settlement-diff-sha256')?.value,
+    manifest.settlement.patch.sha256, 'regenerate a stale SBOM before annotating a different settlement patch');
 }
 assert(manifest.package.integrity.startsWith('sha512-'));
 const upstreamHashes = [{
@@ -56,13 +62,13 @@ const ancestor = {
   externalReferences: [{type: 'distribution', url: manifest.package.resolved}],
   ...(component.licenses ? {licenses: component.licenses} : {}),
 };
-const diff = fs.readFileSync(path.join(root, manifest.patch.file), 'utf8');
+const diffs = [manifest.patch, manifest.settlement.patch].map(patch => fs.readFileSync(path.join(root, patch.file), 'utf8'));
 const pedigree = component.pedigree ||= {};
 pedigree.ancestors = (pedigree.ancestors || []).filter(item =>
   !(item.purl === ancestor.purl && JSON.stringify(item.hashes) === JSON.stringify(upstreamHashes)));
 pedigree.ancestors.push(ancestor);
-pedigree.patches = (pedigree.patches || []).filter(item => item.diff?.text?.content !== diff);
-pedigree.patches.push({type: 'unofficial', diff: {text: {contentType: 'text/plain', content: diff}}});
+pedigree.patches = (pedigree.patches || []).filter(item => !diffs.includes(item.diff?.text?.content));
+pedigree.patches.push(...diffs.map(diff => ({type: 'unofficial', diff: {text: {contentType: 'text/plain', content: diff}}})));
 const note = 'Repository-maintained source patch ' + manifest.id + '. ' + manifest.scope;
 if (!pedigree.notes?.includes(note)) pedigree.notes = pedigree.notes ? pedigree.notes + '\n' + note : note;
 delete component.hashes;

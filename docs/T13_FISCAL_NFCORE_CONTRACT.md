@@ -5,6 +5,34 @@ the separate fiscal engine and authority for tax classification, readiness, docu
 choice and emission. None of the events below authorizes an NF-e, NFC-e or NFS-e.
 No NFCore API credential or commercial activation is presumed.
 
+
+## Estado vigente da engenharia — 30/11/2026
+
+O consumidor possui adapter S2S, journal Firestore, interface autenticada de
+cadastro/proposta/revisão/preparação e resolução privada multitenant por unidade.
+O contrato conjunto `nfcore.sales-preparation/v1` e sua extensão governada são
+ensaiados contra o servidor NFCore real pinado em
+`dcef6466d4f9679c3657ac5f035cad67852b100d` (PR #640), sem modificar esse repositório.
+O caminho comprovado usa duas empresas e contas fiscais sintéticas independentes,
+mesma instância HTTP, grants exatos, aprovação humana sintética no NFCore,
+assinatura de preparação, ACK persistido e replay. Cadastro de serviços tem a
+classificação governada disponível; o pack sales continua sem preparação NFS-e.
+
+As antigas lacunas de ausência de adapter, interface, contrato de preparação,
+separação de chaves HTTP/canônica e E2E do motor real foram implementadas no
+alcance descrito em `NFCORE_GOVERNED_CONSUMER_E2E.md` e
+`NFCORE_MULTITENANT_WORKSPACE_RUNBOOK.md`. Não devem permanecer como bloqueios
+internos abertos dessa preparação. O gate de promoção continua sendo a CI do
+SHA final, sem presumir o resultado de uma CI anterior.
+
+O alcance é cadastro/revisão governados e preparação NF-e/NFC-e em homologation,
+com os métodos, jurisdições, fontes e provas aceitos pelo contrato vigente.
+Transmissão fiscal real, preparação NFS-e e extensões de pack não implementadas
+não são certificadas por esses ensaios; são capacidades distintas, não tarefas
+externas que o consumidor pudesse presumir já concluídas. NFCore permanece a
+única autoridade fiscal. A ordem atual do Diretor autoriza merge da engenharia
+AtendeVendeIA após seus gates, sem promover NFCore ou habilitar produção.
+
 | Vertical/source | Intent state | Potential document | Important limitation |
 |---|---|---|---|
 | Retail, PSP GET verified and completed | PENDING_FISCAL_CLASSIFICATION | NFC-e/NF-e | NFCore still requires taxpayer, jurisdiction, fiscal recipient, tax codes, readiness |
@@ -26,9 +54,9 @@ tax code and municipal/UF readiness, NFCore-issued idempotency token and a real
 NFCore acknowledgement. Refund, fiscal cancellation and adjustment are different
 state machines and must not be inferred from a PSP payment status. NFCore
 credential onboarding, taxpayer approval, regulatory homologation and
-production go-live are **external** tasks; unimplemented adapter and the
-acknowledged fiscal document response remain **internal** delivery gaps for
-a future full end-to-end issuance claim.
+production go-live are **external** tasks. The implemented preparation adapter
+and prepared-document ACK do not certify end-to-end issuance. Any future
+issuance claim must supply its own authorized implementation and evidence.
 
 Internal T13.5 contract reconciliation does not certify fiscal issuance.
 
@@ -44,7 +72,11 @@ verified binding MUST fail closed and enter human financial reconciliation.
 No client API may select an arbitrary vault path or supply raw bank secrets.
 Preservation of old immutable secret versions is an operational requirement.
 
-## Candidata de integração AtendeVendeIA → NFCore — 30/11/2026
+## Histórico da candidata inicial — 30/11/2026
+
+Este checkpoint registra os bloqueios encontrados antes da extensão conjunta e do E2E. O estado vigente acima e os runbooks posteriores substituem essas pendências no alcance já implementado.
+
+### Candidata de integração AtendeVendeIA → NFCore
 
 Diretor autorizou a execução integral após CI #781 tentativa 2. Base NFCore `3b13071e2f11e32b38a9268bf9433960449fe7e1` (main observado, não modificado), contrato OpenAPI 1.1.0 e payload de capability 1.0.0. Cópia exata dos três artefatos em `tests/fixtures/nfcore-v1`, origem `contracts/v1`. Blobs de origem: OpenAPI 51c92d3fa568fa87368160f75526f1a378201bbe, schema 303a6b71e45d4c7703e14c9e7a2f6ff325ca40f2, manifesto 2f17e528603df9b133a5f98ba0607dc413a8b471.
 
@@ -56,7 +88,7 @@ Diretor autorizou a execução integral após CI #781 tentativa 2. Base NFCore `
 - Transporte preparado do runtime (`document_id`, resposta de lifecycle, issue e reconcile) e journal de ACK/resultado incerto qualificados **exclusivamente em loopback HTTP e Firestore demo**. Tentativa reservada antes da mutação simulada; não reenvia emissão incerta; reconcilia o mesmo documento com chave separada; CAS para ACK. `nfcoreSyntheticAttempts` não é registro fiscal real; sempre `synthetic=true`, `externalFiscalDocumentId=null`, `automaticIssuanceAuthorized=false`. Um resultado de reconciliação também incerto exige revisão; não há retomada real automática. Não disponibilizar métodos de mutação em ambiente real.
 - Corrigida serialização de opcionais undefined no handoff de cotação e verificação de divergência de itens na criação idempotente. Regras ativas de referência deny-all preservadas, sem novas permissões de cliente.
 
-### Bloqueios INTERNOS confirmados — não classificar como dependências externas
+### Bloqueios INTERNOS identificados no checkpoint inicial
 
 1. A API pública `IssuanceRequest` exige `contract_version, operation, document`; `src/kordena_fiscal/runtime/provider_issuance_handler.py` do NFCore aceita apenas `document_id` previamente preparado (preflight consulta autoridade fiscal). A rota de preparação encontrada, `/v1/portal/operations/prepareNativeSale`, pertence à autoridade humana do Portal. Não existe na evidência revisada um contrato S2S autorizado que vincule operação comercial desta origem ao documento preparado, com prova de tenant/unidade/ambiente e revisão. O runtime também retorna envelope diferente do IssuanceResponse/ReconciliationResponse público. Não enviar o payload neutro para essa rota, não simular sessão humana nem inventar endpoint.
 2. `contract_packs/sales.py` do NFCore autoriza somente `nfce-sale` e `nfe-sale`. NFS-e de serviços exige extensão formal do pack, vínculo de prestação/valor e classificação autorizados pelo NFCore. Depósito não representa quitação de serviço.

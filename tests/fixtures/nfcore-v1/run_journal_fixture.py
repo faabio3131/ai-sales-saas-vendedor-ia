@@ -14,7 +14,7 @@ from pytest import MonkeyPatch
 
 from test_bling_canonical import mapping, signing_material
 from test_governed_sales_http import (
-    PREPARE, PROPOSE, RECIPIENT, SERVICE, approve, command, create_fixture_app,
+    PREPARE, PROPOSE, RECIPIENT, SERVICE, approve, command,
     enable_module, human_client, ref,
 )
 from test_sales_source_preparation import _headers, sales_setup
@@ -23,6 +23,10 @@ from kordena_fiscal.persistence.sqlite import SqliteFiscalDatabase
 from kordena_fiscal.runtime.sales_governance import CONTRACT
 from kordena_fiscal.security.human_identity import PortalRole
 from kordena_fiscal.web.human_auth import SESSION_COOKIE, CSRF_COOKIE, CSRF_HEADER
+from multiscope_authority import (
+    SECOND_TENANT, SECOND_UNIT, SECOND_BINDING, create_multiscope_app,
+    seed_second_account, second_reviewer,
+)
 
 
 def main():
@@ -41,18 +45,22 @@ def main():
     assert source["unit_id"] == "commercial-unit"
     assert source["amount_minor"] == 1000 and source["currency"] == "BRL"
     secret = secrets.token_urlsafe(48)
+    second_secret = secrets.token_urlsafe(48)
     with tempfile.TemporaryDirectory(prefix="nfcore-consumer-journal-") as directory:
         root = Path(directory)
         db = SqliteFiscalDatabase(root / "fixture.sqlite")
         db.initialize()
         with MonkeyPatch.context() as patch:
-            _, _, body, policies, _calls, _root = sales_setup.__wrapped__(
-                db, mapping.__wrapped__(), signing_material.__wrapped__(), root, patch,
+            material = signing_material.__wrapped__()
+            _, scope, body, policies, _calls, policy_root = sales_setup.__wrapped__(
+                db, mapping.__wrapped__(), material, root, patch,
             )
             enable_module(db)
-            world = create_fixture_app(db, secret=secret)
+            seed_second_account(db, scope, policy_root, material, patch)
+            world = create_multiscope_app(db, secret, second_secret)
             web = TestClient(world[0], base_url="https://nfcore.test")
             reviewer = human_client(world, PortalRole.ACCOUNTANT)
+            reviewer_b = second_reviewer(world)
 
             def seed(proposal, key):
                 reply = web.post(PROPOSE, json=proposal, headers=_headers(
@@ -89,6 +97,18 @@ def main():
                     "Cookie": f"{SESSION_COOKIE}={reviewer.cookies[SESSION_COOKIE]}; "
                               f"{CSRF_COOKIE}={reviewer.cookies[CSRF_COOKIE]}",
                     CSRF_HEADER: reviewer.cookies[CSRF_COOKIE],
+                },
+                "second_scope": {
+                    "tenant_id": SECOND_TENANT, "unit_id": SECOND_UNIT,
+                    "binding_id": SECOND_BINDING, "fiscal_unit_id": "unit",
+                    "headers": _headers("fixture-second", Authorization="Bearer " + second_secret,
+                                        **{"X-FM-Workload-Credential-Id": "sales-fixture-b",
+                                           "X-FM-Tenant-Id": SECOND_TENANT, "X-FM-Unit-Id": SECOND_UNIT}),
+                    "reviewer_test": {
+                        "Cookie": f"{SESSION_COOKIE}={reviewer_b.cookies[SESSION_COOKIE]}; "
+                                  f"{CSRF_COOKIE}={reviewer_b.cookies[CSRF_COOKIE]}",
+                        CSRF_HEADER: reviewer_b.cookies[CSRF_COOKIE],
+                    },
                 },
             }
             fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

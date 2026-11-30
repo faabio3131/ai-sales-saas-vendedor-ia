@@ -22,13 +22,18 @@ export class ChannelService {
     if (!message.recipient?.trim()) return createErrorResult('VALIDATION','CHANNEL_RECIPIENT_REQUIRED','Recipient is required.',false);
     if (!message.idempotencyKey?.trim()) return createErrorResult('VALIDATION','CHANNEL_IDEMPOTENCY_REQUIRED','Idempotency key is required.',false);
     if (!message.text?.trim() && !message.mediaRef?.trim()) return createErrorResult('VALIDATION','CHANNEL_CONTENT_REQUIRED','Message content is required.',false);
-    // The legacy channel contract does not authenticate a unit. It cannot send live WhatsApp.
-    // The T08.2 official worker uses the tenant+unit-bound WhatsAppDeliveryService instead.
+    const adapter = this.adapters.get(message.channel);
+    // Legacy adapters remain unscoped even if a caller adds unitId to the DTO.
+    // An adapter must attest its durable server-owned reservation as well.
+    if(message.channel==='WHATSAPP'&&process.env.NODE_ENV!=='test'){
+      let authorized=false;
+      try{authorized=!!message.unitId&&!!adapter?.authorizeScopedOutbound&&await adapter.authorizeScopedOutbound(message);}catch{/* fail closed */}
+      if(!authorized)return createErrorResult('FORBIDDEN','CHANNEL_SCOPE_UNVERIFIED','Verified channel scope is required.',false);
+    }
     if(message.channel==='WHATSAPP' &&
-       !pilotLiveFeatureEnabled('WHATSAPP_OUTBOUND',message.tenantId,undefined))
+       !pilotLiveFeatureEnabled('WHATSAPP_OUTBOUND',message.tenantId,message.unitId))
       return createErrorResult('FORBIDDEN','PILOT_FEATURE_DISABLED',
         'Legacy WhatsApp delivery has no verified unit scope.',false);
-    const adapter = this.adapters.get(message.channel);
     if (!adapter) return createErrorResult('PROVIDER','CHANNEL_UNAVAILABLE','Channel is unavailable.',false);
     try { return await adapter.sendMessage({ ...message, tenantId: message.tenantId.trim(), recipient: message.recipient.trim(), idempotencyKey: message.idempotencyKey.trim() }); }
     catch { return createErrorResult('PROVIDER','CHANNEL_SEND_FAILED','Channel request failed.',true); }

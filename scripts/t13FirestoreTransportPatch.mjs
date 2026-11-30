@@ -50,7 +50,7 @@ function verifyResolution(from, dependency, packages) {
   check(resolved.startsWith(`${packages.get(dependency).root}${path.sep}`), `Unexpected dependency copy: ${dependency}`);
 }
 
-// Deliberately accept only this patch's one-file, one-hunk unified diff. Both
+// Deliberately accept only each patch's one-file, one-hunk unified diff. Both
 // source hashes must match; a changed dependency requires a reviewed new patch.
 function applyHunk(source, patch, target, reverse = false) {
   const lines = patch.split('\n');
@@ -85,12 +85,17 @@ function atomicReplace(file, before, after) {
 
 function run(mode) {
   const manifest = readJson(checkedFile(root, manifestFile));
-  check(manifest.schemaVersion === 1 && manifest.id === expectedId, 'Unexpected patch manifest');
+  check(manifest.schemaVersion === 2 && manifest.id === expectedId, 'Unexpected patch manifest');
   check(manifest.package?.name === '@google-cloud/firestore' && manifest.package.version === '9.4.1', 'Unexpected patched package');
   check(manifest.target?.file === 'build/src/index.js', 'Unexpected patched source file');
   check(manifest.patch?.file === `patches/${expectedId}.patch`, 'Unexpected patch artifact');
-  const patch = fs.readFileSync(checkedFile(root, manifest.patch.file), 'utf8');
-  checkHash(patch, manifest.patch.sha256, 'patch artifact');
+  check(manifest.settlement?.target?.file === 'build/src/transaction.js', 'Unexpected settlement source file');
+  check(manifest.settlement?.patch?.file === 'patches/firestore-9.4.1-transaction-settlement.patch', 'Unexpected settlement patch artifact');
+  const records = [manifest, manifest.settlement].map(record => {
+    const patch = fs.readFileSync(checkedFile(root, record.patch.file), 'utf8');
+    checkHash(patch, record.patch.sha256, record.patch.file);
+    return {...record, diff: patch};
+  });
   const lock = readJson(checkedFile(root, 'package-lock.json'));
   const graph = manifest.dependencyGraph;
   const graphNames = ['@google-cloud/firestore-api', 'google-gax', 'retry-request', '@grpc/grpc-js', 'firebase-admin'];
@@ -111,7 +116,6 @@ function run(mode) {
   const packageRoot = packages.get(manifest.package.name).root;
   const invariantNames = [
     'package.json',
-    'build/src/transaction.js',
     'build/src/document-reader.js',
     'build/src/reference/query.js',
     'build/src/reference/query-util.js',
@@ -120,22 +124,31 @@ function run(mode) {
   for (const record of manifest.unchangedFiles) {
     checkHash(fs.readFileSync(checkedFile(packageRoot, record.file)), record.sha256, record.file);
   }
-  const target = checkedFile(packageRoot, manifest.target.file);
-  const source = fs.readFileSync(target, 'utf8');
-  const targetInPatch = `node_modules/${manifest.package.name}/${manifest.target.file}`;
-  let action = 'verified';
-  if (sha256(source) === manifest.target.afterSha256) {
-    checkHash(applyHunk(source, patch, targetInPatch, true), manifest.target.beforeSha256, 'reverse patch source');
-  } else {
+  // Qualify every source before writing any of them. An interrupted installation
+  // may resume only when each file is an exact original or exact patched source.
+  const changes = records.map(record => {
+    const target = checkedFile(packageRoot, record.target.file);
+    const source = fs.readFileSync(target, 'utf8');
+    const targetInPatch = `node_modules/${manifest.package.name}/${record.target.file}`;
+    if (sha256(source) === record.target.afterSha256) {
+      checkHash(applyHunk(source, record.diff, targetInPatch, true), record.target.beforeSha256, `reverse patch source: ${record.target.file}`);
+      return {record, target, source, patched: source};
+    }
     check(mode === '--apply', 'Installed Firestore source is not the verified patched version; run npm ci');
-    checkHash(source, manifest.target.beforeSha256, 'unmodified Firestore source');
-    const patched = applyHunk(source, patch, targetInPatch);
-    checkHash(patched, manifest.target.afterSha256, 'patched Firestore source');
-    atomicReplace(target, source, patched);
-    action = 'applied';
+    checkHash(source, record.target.beforeSha256, `unmodified Firestore source: ${record.target.file}`);
+    const patched = applyHunk(source, record.diff, targetInPatch);
+    checkHash(patched, record.target.afterSha256, `patched Firestore source: ${record.target.file}`);
+    return {record, target, source, patched};
+  });
+  let action = 'verified';
+  for (const {record, target, source, patched} of changes) {
+    if (source !== patched) {
+      atomicReplace(target, source, patched);
+      action = 'applied';
+    }
+    checkHash(fs.readFileSync(target), record.target.afterSha256, `installed Firestore source: ${record.target.file}`);
   }
-  checkHash(fs.readFileSync(target), manifest.target.afterSha256, 'installed Firestore source');
-  const report = { event: 'FIRESTORE_TRANSPORT_PATCH', action, id: manifest.id, package: `${manifest.package.name}@${manifest.package.version}`, sha256: manifest.target.afterSha256 };
+  const report = { event: 'FIRESTORE_TRANSPORT_PATCH', action, id: manifest.id, package: `${manifest.package.name}@${manifest.package.version}`, sha256: manifest.target.afterSha256, settlementSha256: manifest.settlement.target.afterSha256 };
   console.log(JSON.stringify(report));
   return report;
 }

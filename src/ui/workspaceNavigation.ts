@@ -1,5 +1,5 @@
 import {canAdministerCrm} from '../crm/access';
-export type WorkspacePage = 'inicio' | 'financeiro' | 'empresa' | 'conexoes' | 'piloto' | 'crm' | 'atendimentos' | 'fiscal';
+export type WorkspacePage = 'inicio' | 'financeiro' | 'empresa' | 'conexoes' | 'piloto' | 'crm' | 'atendimentos' | 'fiscal' | 'comercial';
 
 export interface WorkspacePageLink {
   id: WorkspacePage;
@@ -10,6 +10,7 @@ const links: readonly WorkspacePageLink[] = [
   {id: 'inicio', label: 'Início'},
   {id: 'atendimentos', label: 'Atendimentos'},
   {id: 'crm', label: 'Clientes e CRM'},
+  {id: 'comercial', label: 'Catálogo e propostas'},
   {id: 'empresa', label: 'Empresa e módulos'},
   {id: 'financeiro', label: 'Financeiro'},
   {id: 'fiscal', label: 'Fiscal e NFCore'},
@@ -23,7 +24,7 @@ export function workspacePageFromHash(hash: string): WorkspacePage {
 
 export function workspacePageLinks(role: string): WorkspacePageLink[] {
   return links.filter(({id}) => {
-    if (id === 'financeiro' || id === 'crm' || id === 'atendimentos' || id === 'fiscal') return canAdministerCrm(role);
+    if (id === 'financeiro' || id === 'crm' || id === 'atendimentos' || id === 'fiscal' || id === 'comercial') return canAdministerCrm(role);
     if (id === 'conexoes' || id === 'piloto') return role === 'OWNER';
     return true;
   });

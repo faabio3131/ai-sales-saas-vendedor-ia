@@ -5,6 +5,8 @@ export type NormalizedMessageType = 'TEXT' | 'IMAGE' | 'AUDIO' | 'VIDEO' | 'DOCU
 
 export interface OutboundChannelMessage {
   tenantId: string;
+  /** Server-resolved scope; public callers cannot grant a unit by supplying it. */
+  unitId?:string;
   channel: ChannelName;
   recipient: string;
   type: NormalizedMessageType;
@@ -43,6 +45,8 @@ export interface WebhookEnvelope {
 
 export interface ChannelInterface {
   readonly id: ChannelName;
+  /** Scoped delivery adapters attest server-owned binding; a payload unit alone is never authority. */
+  authorizeScopedOutbound?(message:OutboundChannelMessage):Promise<boolean>;
   sendMessage(message: OutboundChannelMessage): Promise<Result<ChannelSendResult>>;
   validateWebhook(input: WebhookEnvelope): Promise<Result<boolean>>;
   normalizeInbound(input: WebhookEnvelope): Promise<Result<NormalizedInboundMessage[]>>;

@@ -7,6 +7,54 @@
 - `GET /api/autonomy/units/:unitId/approvals/:id` — OWNER/ADMIN; consulta aprovação.
 - `POST /api/autonomy/units/:unitId/approvals/:id/revoke` — OWNER/ADMIN; revoga aprovação ainda válida.
 - `POST /api/autonomy/units/:unitId/execute` — `{tool,idempotencyKey,payload,approvalId?}`, allowlist fechada; recibo de execução.
+- `GET /api/autonomy/units/:unitId/receipts/:key` — consulta sem dispatch, somente para o mesmo ator humano autenticado e o mesmo tenant/unidade. Usa `Cache-Control: no-store`; ausência, outro ator e recibo de serviço retornam `AUTONOMY_RECEIPT_NOT_FOUND`.
+
+## Jornada interna no produto
+
+O painel **Política, aprovações e exceções**, em módulos/capacidades por unidade,
+fica disponível a OWNER/ADMIN. A edição da política usa a versão consultada e
+confirmação explícita; uma alteração concorrente exige nova consulta. Cada uma
+das seis ferramentas existentes tem formulário próprio. O rascunho reutiliza o
+seletor de itens do cardápio; preços e totais continuam calculados pelos motores
+canônicos. A confirmação seleciona a mensagem recebida na conversa do cliente,
+mantendo a verificação de autenticidade no serviço.
+
+Após revisar, a chave e o payload ficam fixos. Conceder uma aprovação nunca
+executa o comando. A aprovação tem limite explícito, prazo de até uma hora,
+operador autenticado e vínculo com a política, o escopo e o hash canônico.
+A edição exige revogar uma aprovação ainda ativa. Uma política alterada
+invalida o comando preparado na interface; o serviço também revalida sua
+autoridade antes do dispatch. O resultado de produção integrada continua
+`AWAITING_ACK`, e a preparação de recuperação informa que não enviou mensagens.
+
+Antes do envio, a sessão guarda somente a chave, ferramenta, hash, ator,
+referência da aprovação quando houver e instante, em um registro separado por
+tenant/unidade. Não guarda payload, dados do cliente ou credenciais. Falha de
+transporte, resposta inválida ou resultado incerto preserva essa pendência e
+bloqueia uma nova execução, inclusive após recarregar o painel.
+
+**Consultar recibo sem repetir** faz somente o GET autenticado acima. Apenas
+`COMPLETED` com o mesmo ator, escopo, ferramenta, chave, aprovação e hash limpa
+a pendência e exibe o recibo. `RESERVED`, `REVIEW_REQUIRED`, recibo ausente ou
+resposta divergente mantêm o bloqueio. Um timeout depois do commit pode assim
+ser reconciliado sem repetir o efeito. A interface não concede uma exceção
+para contornar recibos que ainda exigem revisão.
+
+### Evidência sintética da jornada
+
+- `tests/governanceWorkspace.test.ts`: fronteiras de escopo, política,
+  aprovação/recibo, centavos exatos, hash compatível com o serviço e retenção da
+  pendência sem dados comerciais.
+- `tests/governanceUiBrowser.fixture.tsx`: seis ferramentas, CAS, aprovação
+  separada da execução, revogação, troca de escopo, resposta tardia, resultado
+  incerto e reconsulta após perda da resposta de um commit. O marcador é
+  `data-governance-ui="PASS"`.
+- `tests/governanceWorkspaceFirestore.test.ts`: HTTP com sessão e membership
+  reais, serviço e repositório de governança reais no emulador isolado. Os
+  ports de pedidos, PSP, produção e consentimento são sintéticos. Cobre duas
+  empresas, unidades separadas, negações, concorrência, revogação, expiração,
+  incerteza e consulta do recibo sem novo dispatch. Não constitui homologação
+  de provedor ou autorização comercial.
 
 ## Exemplo estrutural (não enviar transação sem dados reais aprovados)
 1. OWNER configura `ASSIST` inicialmente, depois avalia upgrade para `COPILOT` ou `AUTONOMOUS_GOVERNED`.

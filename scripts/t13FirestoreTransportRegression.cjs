@@ -216,6 +216,7 @@ async function runRegression() {
         return row;
       });
       const isFaultPoint = active.faultOn === 'existing' ? !!request.transaction?.length : true;
+      if (active.persistent && isFaultPoint) return finishError(call, 14, 'Injected persistent transport failure.');
       if (!active.injected && isFaultPoint) {
         active.injected = true;
         if (active.code === 10 && entry) entry.closed = true;
@@ -314,10 +315,7 @@ async function runRegression() {
     {name: 'plain_read_aborted_unmodified', kind: 'plain', code: 10, faultOn: 'initial'},
     {name: 'partial_transaction_aborted', kind: 'partial', code: 10, faultOn: 'initial'},
     {name: 'parallel_transaction_internal_and_aborted', kind: 'parallel', code: 10, faultOn: 'existing'},
-    // Measure the subsequent read after acquiring an ID. An exploratory fault
-    // on the initial readonly lazy read caused an unhandled rejection in BOTH
-    // diagnostic arms: readonly rollback skips the rejected lazy ID promise.
-    // That preexisting SDK defect is not fixed or suppressed by this patch/test.
+    // Retain the acquired-ID control independently of initial-read settlement.
     {name: 'readonly_persistent_unavailable', kind: 'readonly', code: 14, faultOn: 'existing', persistent: true},
     {name: 'query_existing_transaction_aborted', transport: 'query', kind: 'transaction', code: 10, faultOn: 'existing'},
     {name: 'query_lazy_start_aborted', transport: 'query', kind: 'transaction', code: 10, faultOn: 'initial'},
@@ -331,6 +329,13 @@ async function runRegression() {
     {name: 'query_plain_partial_unavailable', transport: 'query', kind: 'plain', code: 14, faultOn: 'initial', partial: true},
     {name: 'query_read_time_partial_unavailable', transport: 'query', kind: 'readTime', code: 14, faultOn: 'initial', partial: true, singleQuery: true},
     {name: 'query_empty_initial_aborted', transport: 'query', kind: 'transaction', code: 10, faultOn: 'existing', emptyInitial: true},
+    ...['document', 'query'].flatMap(transport => [
+      {name: `${transport}_readonly_initial_invalid_argument`, code: 3},
+      {name: `${transport}_readonly_initial_permission_denied`, code: 7},
+      {name: `${transport}_readonly_initial_aborted`, code: 10},
+      {name: `${transport}_readonly_initial_persistent_unavailable`, code: 14, persistent: true},
+      {name: `${transport}_readonly_parallel_initial_unavailable`, code: 14, persistent: true, parallelInitial: true},
+    ].map(scenario => ({...scenario, transport, kind: 'readonly', faultOn: 'initial', readonlyInitial: true}))),
   ];
   const queryExpectations = {
     query_existing_transaction_aborted: {
@@ -430,11 +435,15 @@ async function runRegression() {
             emit('callback_start', {scenario: scenario.name, attempt: active.callbacks});
             let snapshots;
             if (scenario.transport === 'query') {
-              const querySnapshots = scenario.kind === 'partial' || scenario.singleQuery
+              const querySnapshots = scenario.readonlyInitial
+                ? scenario.parallelInitial ? await Promise.all([tx.get(query), tx.get(query)]) : [await tx.get(query)]
+                : scenario.kind === 'partial' || scenario.singleQuery
                 ? [await tx.get(query)] : [await tx.get(query), await tx.get(query)];
               querySnapshotSizes = querySnapshots.map(snapshot => snapshot.size);
               snapshots = querySnapshots.flatMap(snapshot => snapshot.docs);
               returnedDocumentIds = snapshots.map(snapshot => snapshot.id);
+            } else if (scenario.readonlyInitial) {
+              snapshots = scenario.parallelInitial ? await Promise.all([tx.get(first), tx.get(second)]) : [await tx.get(first)];
             } else if (scenario.kind === 'parallel') {
               const initial = await tx.get(first);
               const concurrent = await Promise.all([tx.get(second), tx.get(third)]);
@@ -458,7 +467,21 @@ async function runRegression() {
       let assertion = null;
       try {
         assert.deepEqual(active.serverErrors, [], 'synthetic server invariants');
-        if (scenario.transport === 'query') {
+        if (scenario.readonlyInitial) {
+          assert.equal(terminalCode, scenario.code, 'initial read must preserve the original error');
+          assert.equal(active.callbacks, 1, 'read-only callback must never be retried');
+          const attempts = scenario.persistent ? 5 : 1;
+          assert.equal(active.reads, attempts, 'only the SDK status-aware transport budget remains');
+          assert.deepEqual(active.codes, Array(attempts).fill(scenario.code));
+          assert.equal(active.starts.length, attempts);
+          assert(active.starts.every(start => start.readOnly && start.retry === null));
+          assert(active.requests.every(request => request.newTransaction));
+          assert.equal(active.commits, 0);
+          assert.equal(active.writes, 0);
+          assert.equal(active.rollbacks, 0);
+          assert.deepEqual(returnedRevisions, []);
+          assert.deepEqual(querySnapshotSizes, []);
+        } else if (scenario.transport === 'query') {
           const expected = queryExpectations[scenario.name];
           assert(expected, 'query scenario must declare its expected behavior');
           assert.equal(terminalCode, expected.terminal);

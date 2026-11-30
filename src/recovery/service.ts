@@ -7,6 +7,7 @@ import { AutonomyMode, PolicyEngineInterface } from '../sales/contracts';
 import { TenantContext } from '../types/contracts';
 import { RecoveryActionRepository, RecoveryCandidateRepository } from './contracts';
 import { RecoveryAction, RecoveryCandidate } from './model';
+import {assertCrmRevision,nextCrmRevision} from '../infrastructure/crmWrites';
 
 export interface RecoveryAutonomyResolver {
   resolve(tenantId: string): Promise<AutonomyMode>;
@@ -65,7 +66,9 @@ export class RecoveryService {
     return this.candidates.listByTenant(tenant(context));
   }
 
-  async detect(context: TenantContext, now = new Date()): Promise<RecoveryCandidate[]> {
+  // The administrative HTTP facade supplies operatorContext; the private
+  // governed gateway retains its existing, separately verified authority.
+  async detect(context: TenantContext, now = new Date(),operatorContext?:TenantContext): Promise<RecoveryCandidate[]> {
     const tenantId = tenant(context);
     const opportunities = await this.opportunities.listByTenant(tenantId);
     const created: RecoveryCandidate[] = [];
@@ -79,18 +82,19 @@ export class RecoveryService {
         ...(opportunity.leadId ? {leadId: opportunity.leadId} : {}), reason: signal.reason, evidence: signal.evidence, strategy: signal.strategy,
         status: 'OPEN', detectedAt: timestamp, createdAt: timestamp, updatedAt: timestamp,
       };
-      const saved = this.candidates.createOpenAtomic ? await this.candidates.createOpenAtomic(candidate) : await this.candidates.create(candidate);
+      const saved = this.candidates.createOpenAtomic ? await this.candidates.createOpenAtomic(candidate,operatorContext) : await this.candidates.create(candidate);
       if(saved)created.push(saved);
     }
     return created;
   }
 
-  async prepareAction(context: TenantContext, candidateId: string): Promise<RecoveryAction> {
+  async prepareAction(context: TenantContext, candidateId: string,expectedUpdatedAt?:string,operatorContext?:TenantContext): Promise<RecoveryAction> {
     const tenantId = tenant(context);
     const id = candidateId?.trim();
     if (!id) throw new ApplicationError({ category: 'VALIDATION', code: 'RECOVERY_CANDIDATE_ID_REQUIRED', message: 'Recovery candidate id is required.' });
     const candidate = await this.candidates.findById(tenantId, id);
     if (!candidate) throw new ApplicationError({ category: 'NOT_FOUND', code: 'RECOVERY_CANDIDATE_NOT_FOUND', message: 'Recovery candidate not found.' });
+    assertCrmRevision(candidate,expectedUpdatedAt);
     if (candidate.status === 'RECOVERED' || candidate.status === 'DISMISSED') {
       throw new ApplicationError({ category: 'CONFLICT', code: 'RECOVERY_CANDIDATE_CLOSED', message: 'Recovery candidate is closed.' });
     }
@@ -103,9 +107,9 @@ export class RecoveryService {
     if (!evaluated.ok || !evaluated.data || !evaluated.data.allowed) {
       throw new ApplicationError({ category: 'FORBIDDEN', code: 'RECOVERY_POLICY_BLOCKED', message: 'Recovery action is not allowed by policy.' });
     }
-    const timestamp = new Date().toISOString();
+    const timestamp = nextCrmRevision(candidate);
     const action = buildRecoveryAction(candidate, randomUUID(), evaluated.data.reasonCode, evaluated.data.requiresHumanApproval, timestamp);
-    if(this.actions.prepareAtomic)return this.actions.prepareAtomic(candidate,action);
+    if(this.actions.prepareAtomic)return this.actions.prepareAtomic(candidate,action,operatorContext);
     const saved=await this.actions.create(action);
     await this.candidates.update({ ...candidate, status: 'ACTION_PREPARED', updatedAt: timestamp });
     return saved;

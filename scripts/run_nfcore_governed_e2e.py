@@ -38,7 +38,7 @@ def main():
             port = sock.getsockname()[1]
         if args.journal:
             source = base / "source.json"
-            subprocess.run(["node", "node_modules/tsx/dist/cli.mjs",
+            subprocess.run(["node", "--import", "tsx",
                             "scripts/nfcoreGovernedJournalSource.ts", str(source)],
                            cwd=ROOT, check=True, timeout=30)
             fixture = ROOT / "tests/fixtures/nfcore-v1/run_journal_fixture.py"

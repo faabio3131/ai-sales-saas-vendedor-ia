@@ -27,7 +27,8 @@ describe('BLK-100: Follow-up', () => {
   it('deduplicates creation by tenant-scoped idempotency key', async () => {
     const service = new FollowUpService(new InMemoryFollowUpRepository());
     const first = await service.create(ctx('tenant-a'), { customerId: 'c1', reason: 'A', scheduledAt: '2026-08-29T10:00:00Z', idempotencyKey: 'same-key' });
-    const second = await service.create(ctx('tenant-a'), { customerId: 'c1', reason: 'B', scheduledAt: '2026-08-30T10:00:00Z', idempotencyKey: 'same-key' });
+    const second = await service.create(ctx('tenant-a'), { customerId: 'c1', reason: 'A', scheduledAt: '2026-08-29T10:00:00Z', idempotencyKey: 'same-key' });
+    await expect(service.create(ctx('tenant-a'), {customerId:'c1',reason:'Different',scheduledAt:'2026-08-29T10:00:00Z',idempotencyKey:'same-key'})).rejects.toMatchObject({code:'FOLLOWUP_IDEMPOTENCY_CONFLICT'});
     expect(second.id).toBe(first.id);
     expect((await service.list(ctx('tenant-a')))).toHaveLength(1);
   });

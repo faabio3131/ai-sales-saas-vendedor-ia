@@ -1,0 +1,13 @@
+--- a/node_modules/@google-cloud/firestore/build/src/transaction.js
++++ b/node_modules/@google-cloud/firestore/build/src/transaction.js
+@@ -560,7 +560,9 @@
+                     }
+                     return r.transaction;
+                 });
+-                return resultPromise.then(r => r.result);
++                // Settle the internal ID promise through the returned read promise.
++                // A read-only rollback does not await it when the first read fails.
++                return this._transactionIdPromise.then(() => resultPromise).then(r => r.result);
+             }
+         }
+     }

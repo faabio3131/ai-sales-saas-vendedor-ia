@@ -3,6 +3,7 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { ConversationRepository, MessageRepository } from './contracts';
 import { Conversation, Message } from './model';
 import { ApplicationError } from '../infrastructure/errors';
+import {readWorkspacePage,type WorkspacePageInput} from './workspacePage';
 
 function db() {
   if (!getApps().length) {
@@ -13,6 +14,9 @@ function db() {
 }
 
 export class FirestoreConversationRepository implements ConversationRepository {
+  listPage(tenantId:string,input:WorkspacePageInput){
+    return readWorkspacePage<Conversation>(db().collection('conversations').where('tenantId','==',tenantId),[tenantId,'conversations'],'lastMessageAt','desc',input);
+  }
   async listByTenant(tenantId: string): Promise<Conversation[]> {
     const snapshot = await db().collection('conversations').where('tenantId', '==', tenantId).get();
     return snapshot.docs.map((doc) => doc.data() as Conversation);
@@ -59,6 +63,9 @@ export class FirestoreConversationRepository implements ConversationRepository {
 }
 
 export class FirestoreMessageRepository implements MessageRepository {
+  listPage(tenantId:string,conversationId:string,input:WorkspacePageInput){
+    return readWorkspacePage<Message>(db().collection('messages').where('tenantId','==',tenantId).where('conversationId','==',conversationId),[tenantId,'messages',conversationId],'occurredAt','desc',input);
+  }
   async listByConversation(tenantId: string, conversationId: string): Promise<Message[]> {
     const snapshot = await db().collection('messages')
       .where('tenantId', '==', tenantId)

@@ -44,6 +44,7 @@ export interface CreateQuoteItemInput {
 }
 
 export interface CreateQuoteInput {
+  idempotencyKey?:string;
   unitId?:string;
   customerId: string;
   opportunityId?: string;

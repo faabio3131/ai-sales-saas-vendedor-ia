@@ -103,7 +103,7 @@ function CatalogEditor({latest,save,busy}:{latest:UnitCatalogRevision|null;save:
   <button type="button" className={PRIMARY} disabled={busy} onClick={()=>void publish()}>Publicar cardápio revisado</button>
  </details>;
 }
-function LineEditor({catalog,add,busy}:{catalog:UnitCatalogRevision;add:(l:OrderLineSelection)=>void;busy:boolean}){
+export function LineEditor({catalog,add,busy}:{catalog:UnitCatalogRevision;add:(l:OrderLineSelection)=>void;busy:boolean}){
  const [itemId,setItemId]=useState(''),[quantity,setQuantity]=useState(1),[size,setSize]=useState(''),[flavors,setFlavors]=useState<string[]>([]),[variant,setVariant]=useState(''),[border,setBorder]=useState(''),[addons,setAddons]=useState<string[]>([]);
  const item=catalog.items.find(x=>x.id===itemId&&x.active),p=item?.pizza;
  const toggle=(xs:string[],v:string)=>xs.includes(v)?xs.filter(x=>x!==v):[...xs,v];

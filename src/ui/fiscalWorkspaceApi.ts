@@ -2,7 +2,7 @@ import type {GovernedRecord,GovernedPolicy,GovernedRef} from '../fiscal/nfcoreGo
 import type {FiscalReviewSource} from '../fiscal/nfcoreJournal';
 
 export type FiscalScope={tenantId:string;unitId:string};
-export interface FiscalWorkspaceStatus{tenantId:string;unitId:string|null;enabled:boolean;environment:'homologation';automaticIssuanceAuthorized:false}
+export interface FiscalWorkspaceStatus{tenantId:string;unitId:string|null;unitIds:string[];enabled:boolean;environment:'homologation';automaticIssuanceAuthorized:false}
 export type PreparationView={phase:'SENDING'|'UNCONFIRMED'|'PREPARED'|'REVIEW_REQUIRED'|'SOURCE_CHANGED_REVIEW';sourceSnapshotId:string;
  sourceFingerprint:string;documentKind:'nfe'|'nfce';preparedDocumentId:string|null;status:string|null;
  automaticIssuanceAuthorized:false;transmitted:false};
@@ -24,11 +24,19 @@ export async function fiscalRequest(tenantId:string,path:string,signal:AbortSign
  }
  return envelope.data;
 }
-export async function fiscalStatus(tenantId:string,signal:AbortSignal):Promise<FiscalWorkspaceStatus>{
- const row=obj(await fiscalRequest(tenantId,'/api/fiscal-governance/status',signal));
+export function fiscalStatusView(tenantId:string,value:unknown):FiscalWorkspaceStatus{
+ const row=obj(value);
+ // The qualified single-scope response remains readable during a rolling update.
+ const units=row.unitIds===undefined?(id(row.unitId)?[row.unitId]:[]):row.unitIds;
  if(row.tenantId!==tenantId||typeof row.enabled!=='boolean'||row.environment!=='homologation'||
-  row.automaticIssuanceAuthorized!==false||(row.enabled?!id(row.unitId):row.unitId!==null))throw Error('NFCORE_UI_SCOPE_INVALID');
- return row as unknown as FiscalWorkspaceStatus;
+  row.automaticIssuanceAuthorized!==false||!Array.isArray(units)||units.length>1000||units.some(u=>!id(u))||
+  new Set(units).size!==units.length||row.enabled!==(units.length>0)||
+  row.unitId!==(units.length===1?units[0]:null))throw Error('NFCORE_UI_SCOPE_INVALID');
+ return {tenantId,unitId:row.unitId as string|null,unitIds:units as string[],enabled:row.enabled,
+  environment:'homologation',automaticIssuanceAuthorized:false};
+}
+export async function fiscalStatus(tenantId:string,signal:AbortSignal):Promise<FiscalWorkspaceStatus>{
+ return fiscalStatusView(tenantId,await fiscalRequest(tenantId,'/api/fiscal-governance/status',signal));
 }
 export async function fiscalCommand(scope:FiscalScope,action:'query'|'catalog-proposal'|'source'|'review-proposal'|'prepare',body:unknown,signal:AbortSignal,key?:string){
  if(!id(scope.unitId))throw Error('NFCORE_UI_SCOPE_INVALID');
@@ -85,7 +93,7 @@ export function preparationView(raw:unknown,source:FiscalReviewSource):Preparati
 }
 export function fiscalMessage(error:unknown):string{
  const code=error instanceof Error?error.message:'';
- if(code==='NFCORE_UI_ACCESS_DENIED'||code==='NFCORE_AUTHORITY_DENIED')return 'Acesso fiscal não autorizado para esta empresa ou unidade.';
+ if(code==='NFCORE_UI_ACCESS_DENIED'||code==='NFCORE_AUTHORITY_DENIED'||code==='NFCORE_WORKSPACE_BINDING_CHANGED')return 'Acesso fiscal não autorizado ou alterado para esta empresa ou unidade. Atualize a disponibilidade.';
  if(code==='NFCORE_GOVERNED_REVIEW_UNAVAILABLE'||code==='NFCORE_REVIEW_LINK_REQUIRED')return 'A revisão atual precisa estar aprovada no NFCore e vinculada à proposta desta operação.';
  if(code==='NFCORE_GOVERNED_POLICY_CHANGED')return 'A política mudou. Consulte novamente a política e as referências antes de enviar.';
  if(code==='NFCORE_SOURCE_CHANGED'||code==='NFCORE_SALE_REVIEW_BINDING_INVALID')return 'A origem comercial mudou. A revisão anterior não pode ser usada.';
@@ -94,5 +102,5 @@ export function fiscalMessage(error:unknown):string{
  if(code==='NFCORE_SALE_PREPARATION_SOURCE_DENIED')return 'Esta origem ainda não cumpre os requisitos da preparação fiscal.';
  if(code==='NFCORE_UI_SCOPE_INVALID'||code==='NFCORE_UI_RESPONSE_INVALID')return 'Não foi possível validar o escopo ou a resposta. Os dados foram bloqueados.';
  if(code==='NFCORE_SALE_AMOUNT_INVALID'||code==='NFCORE_SALE_LINE_REVIEW_INVALID')return 'Confira as alocações de desconto e frete: o total comercial deve ser preservado.';
- return 'Operação fiscal não confirmada. Confira os campos, a configuração e a autoridade fiscal antes de continuar.';
+ return 'Operação fiscal não confirmada. Consulte o cadastro ou a revisão atual no NFCore antes de propor outra versão, inclusive após mudar de aba ou unidade. Confira também os campos, a configuração e a autoridade fiscal.';
 }
