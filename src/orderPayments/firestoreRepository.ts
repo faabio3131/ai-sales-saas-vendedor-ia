@@ -53,6 +53,7 @@ function immutableCompatible(current:OrderPayment,next:OrderPayment):boolean{
 }
 /** T04 reservation primitive. All caller authority reads must precede these writes. */
 export async function stageOrderPaymentReservation(database:Firestore,tx:Transaction,next:OrderPayment):Promise<{payment:OrderPayment;created:boolean}>{
+    if(next.providerPaymentId!==undefined)denyPayment('ORDER_PAYMENT_PROVIDER_REFERENCE_IMMUTABLE');
     const pay=database.collection('orderPayments').doc(next.id),order=database.collection('orders').doc(next.orderId);
     const idem=database.collection('orderPaymentByIdempotency').doc(hash(next.tenantId,next.unitId,next.idempotencyKey));
     const orderIndex=database.collection('orderPaymentByOrder').doc(hash(next.tenantId,next.unitId,next.orderId));

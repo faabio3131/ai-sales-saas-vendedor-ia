@@ -43,6 +43,8 @@ import {FirestoreCatalogRepository} from '../src/catalog/firestoreRepository';
 import {FirestoreOpportunityRepository} from '../src/leads/firestoreRepository';
 import {FirestorePaymentRepository,FirestorePaymentWebhookEventRepository} from '../src/payments/firestoreRepository';
 import {FirestorePaymentCreationIntentRepository} from '../src/payments/creationIntent';
+import {FirestoreProviderIdentityLookup} from '../src/payments/providerIdentity';
+import {readTenantFinanceReconciliation} from '../src/finance/reconciliationInventory';
 import {PaymentService} from '../src/payments/service';
 import {FirestorePaymentMethodsRepository,PaymentMethodsService} from '../src/payments/methods';
 import type {PaymentProviderInterface} from '../src/payments/contracts';
@@ -302,5 +304,42 @@ describe.skipIf(!enabled)('FH-01 horizontal financial source binding',()=>{
   const legacy={...accepted,id:'legacy-'+h.t};delete legacy.unitId;delete legacy.unitBinding;delete legacy.version;
   await h.db.collection('quotes').doc(legacy.id).create(legacy);
   await expect(payment.create(h.ctx,{...req,quoteId:legacy.id,idempotencyKey:'legacy'})).rejects.toMatchObject({code:'PAYMENT_SCOPED_QUOTE_REQUIRED'});
+ },60000);
+
+ it('FH-02 recovers an uncertain reserved charge using only PSP GET, preserves identity and refuses a second create',async()=>{
+  const h=await quoteFixture(),q=(await h.service.create(h.ctx,h.req)).quote;
+  await h.service.send(h.ctx,q.id);await h.service.accept(h.ctx,q.id);
+  let creates=0,gets=0,wrong=true,providerState:ProviderPaymentResult['status']='CONFIRMED';
+  const pid='recovery-'+h.t;
+  const provider={id:'ASAAS',createPix:async(_r:ProviderPaymentRequest)=>{creates++;throw Error('simulated timeout after provider accepted');},
+   getPaymentStatus:async(ref:string)=>{gets++;return {provider:'ASAAS',providerPaymentId:ref,status:providerState,
+    amountMinor:wrong?1:5000,referenceId:h.t+':'+q.id} satisfies ProviderPaymentResult;}} as unknown as PaymentProviderInterface;
+  const lookup=new FirestoreProviderIdentityLookup(),payRepo=new FirestorePaymentRepository();
+  const payment=new PaymentService(payRepo,new FirestorePaymentWebhookEventRepository(),h.quotes,provider,undefined,undefined,
+   {forNewPayment:async()=>provider,forNewPaymentWithBinding:async()=>({provider,bindingHash:'a'.repeat(64)}),forRecordedPayment:async()=>provider},
+   new FirestorePaymentCreationIntentRepository(),lookup);
+  const req={unitId:h.u,quoteId:q.id,method:'PIX' as const,idempotencyKey:'recover-one'};
+  const id=key(h.t,req.idempotencyKey);
+  await expect(payment.create(h.ctx,req)).rejects.toMatchObject({code:'PAYMENT_PROVIDER_ERROR'});
+  await expect(payment.create(h.ctx,req)).rejects.toMatchObject({code:'PAYMENT_CREATION_UNCERTAIN'});
+  expect(creates).toBe(1);
+  const before=await readTenantFinanceReconciliation(h.ctx);
+  expect(before.issues).toEqual(expect.arrayContaining([expect.objectContaining({code:'PAYMENT_RESERVATION_UNRESOLVED',unitId:h.u})]));
+  await expect(payment.recoverScoped({...h.ctx,role:'STAFF'},h.u,id,pid)).rejects.toMatchObject({code:'PAYMENT_RECOVERY_AUTHORITY_REQUIRED'});
+  await expect(payment.recoverScoped(h.ctx,'other',id,pid)).rejects.toMatchObject({code:'PAYMENT_RECOVERY_SCOPE_UNPROVEN'});
+  expect(gets).toBe(0);
+  await expect(payment.recoverScoped(h.ctx,h.u,id,pid)).rejects.toMatchObject({code:'PAYMENT_PROVIDER_RECONCILIATION_FAILED'});
+  wrong=false;providerState='REFUNDED';
+  await expect(payment.recoverScoped(h.ctx,h.u,id,pid)).rejects.toMatchObject({code:'PAYMENT_REFUND_ORIGIN_REQUIRED'});
+  expect(await payRepo.findById(h.t,id)).toBeNull();
+  providerState='CONFIRMED';
+  const recovered=await payment.recoverScoped(h.ctx,h.u,id,pid);
+  expect(recovered).toMatchObject({status:'CONFIRMED',version:2,unitId:h.u,verificationSource:'PSP_GET'});
+  expect(await lookup.locate(h.t,'ASAAS',pid)).toMatchObject({domain:'QUOTE_PAYMENT',sourceId:id,unitId:h.u});
+  expect(await payment.recoverScoped(h.ctx,h.u,id,pid)).toEqual(recovered);
+  expect((await h.db.collection('fiscalPaymentEvents').where('paymentId','==',id).get()).size).toBe(1);
+  expect(creates).toBe(1);
+  const after=await readTenantFinanceReconciliation(h.ctx);
+  expect(after.issues.some(i=>i.code==='PAYMENT_RESERVATION_UNRESOLVED')).toBe(false);
  },60000);
 });

@@ -33,8 +33,10 @@ export function reconcileInventory(tenantId:string,sources:InventorySource[],cla
  const entries=new Map<string,PaymentIdentityOwner[]>(),unique=new Set<string>(),issues:ReconciliationIssue[]=[...otherIssues];
  const add=(o:PaymentIdentityOwner,code:string)=>issues.push({code,sourceKey:sourceKey(o),unitId:o.unitId});
  const rows=sources.map(s=>{
-  const o=s.owner,key=sourceKey(o);
-  if(!validPaymentOwner(o)||o.tenantId!==tenantId||unique.has(key))return fail('FINANCE_INVENTORY_SCOPE_OR_DUPLICATE');
+  const o=s.owner;
+  if(!validPaymentOwner(o)||o.tenantId!==tenantId)return fail('FINANCE_INVENTORY_SCOPE_OR_DUPLICATE');
+  const key=sourceKey(o);
+  if(unique.has(key))return fail('FINANCE_INVENTORY_SCOPE_OR_DUPLICATE');
   unique.add(key);
   if(o.unitId===null)add(o,'LEGACY_UNIT_UNATTRIBUTED');
   for(const code of s.reviewCodes??[])add(o,code);

@@ -21,7 +21,7 @@ export function providerIdentityKey(t:string,p:string,pid:string){
  return hash(t,p,pid);
 }
 export function validPaymentOwner(o:PaymentIdentityOwner){
- return segment(o.tenantId)&&segment(o.sourceId)&&PAYMENT_SOURCE_DOMAINS.includes(o.domain)&&
+ return !!o&&typeof o==='object'&&segment(o.tenantId)&&segment(o.sourceId)&&PAYMENT_SOURCE_DOMAINS.includes(o.domain)&&
   (o.unitId===null?o.domain==='QUOTE_PAYMENT':segment(o.unitId));
 }
 export function samePaymentOwner(a:PaymentIdentityOwner,b:PaymentIdentityOwner){
@@ -51,7 +51,7 @@ async function matches(db:Firestore,tx:Transaction,t:string,p:string,pid:string)
 export function readIdentityIndexOwner(raw:FirebaseFirestore.DocumentData|undefined,key:string,t:string,p:string):PaymentIdentityOwner|null{
  if(!raw)return null;
  const o=raw.owner as PaymentIdentityOwner|undefined;
- if(raw.id!==key||raw.schemaVersion!==1||raw.tenantId!==t||raw.provider!==p||!o||!validPaymentOwner(o)||o.tenantId!==t)
+ if(raw.id!==key||raw.schemaVersion!==1||raw.tenantId!==t||!segment(p)||p==='OFFLINE'||raw.provider!==p||!o||!validPaymentOwner(o)||o.tenantId!==t)
   return conflict('PAYMENT_GLOBAL_INDEX_CORRUPT');
  return o;
 }

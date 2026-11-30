@@ -8,7 +8,12 @@ import {FirestoreReconciliationRepository} from '../src/payments/reconciliation'
 import type {OutboxRecord} from '../src/orderPayments/model';
 import {FirestoreOrderPaymentRepository} from '../src/orderPayments/firestoreRepository';
 import {FirestoreFinanceSourceRepository} from '../src/finance/firestoreRepository';
-import {food,reserved,pending,confirmed,eventId} from './t13FinanceIntegritySupport';
+import {food,reserved,pending,confirmed,eventId,retailPsp,booking,at} from './t13FinanceIntegritySupport';
+import {createHash} from 'node:crypto';
+import {FirestorePaymentRepository} from '../src/payments/firestoreRepository';
+import type {Payment} from '../src/payments/model';
+import {FirestoreProviderIdentityLookup,providerIdentityKey} from '../src/payments/providerIdentity';
+import {readTenantFinanceReconciliation} from '../src/finance/reconciliationInventory';
 const enabled=process.env.T10_FIRESTORE_EMULATOR==='true';
 if(enabled&&(process.env.FIRESTORE_EMULATOR_HOST!=='127.0.0.1:8089'||
  process.env.FIREBASE_PROJECT_ID!=='demo-atendevende-t10'||
@@ -81,5 +86,64 @@ describe.skipIf(!enabled)('T13.7 consistent finance source read',()=>{
   expect(await source.read(tenantId,'other')).toEqual({orders:[],events:[]});
   await db().collection('orderPaymentOutbox').doc(eventId(p3.id,3)).delete();
   await expect(source.read(tenantId,unitId)).rejects.toMatchObject({code:'FINANCE_PAYMENT_OUTBOX_INCOMPLETE'});
+ },60000);
+});
+
+describe.skipIf(!enabled)('FH-02 global identity fencing on actual Firestore',()=>{
+ const tenant=()=> 'fh02_'+randomUUID().replace(/-/g,'');
+ const scopeKey=(t:string,u:string)=>createHash('sha256').update(JSON.stringify([t,u])).digest('hex');
+ function legacy(t:string,pid:string,id='legacy'):Payment{return {id:id+'_'+t,tenantId:t,customerId:'customer',quoteId:'historical',
+  provider:'ASAAS',providerPaymentId:pid,method:'PIX',status:'PENDING',amountMinor:5000,currency:'BRL',
+  idempotencyKey:id,createdAt:at(1),updatedAt:at(1)};}
+ it('serializes distinct canonical repositories and does not emit a second financial event',async()=>{
+  const t=tenant(),o=food({tenantId:t,unitId:'branch'}),p=reserved(o),pid='shared-'+t;
+  await db().collection('orders').doc(o.id).create(o);
+  const orders=new FirestoreOrderPaymentRepository(),payments=new FirestorePaymentRepository(),lookup=new FirestoreProviderIdentityLookup();
+  await orders.reserve(p);
+  const next={...pending(p),providerPaymentId:pid},q=legacy(t,pid);
+  const first=await Promise.allSettled([orders.transition(next,1,'PAYMENT_AWAITING_VERIFICATION'),payments.create(q)]);
+  expect(first.filter(x=>x.status==='fulfilled')).toHaveLength(1);
+  const failed=first.find(x=>x.status==='rejected');
+  if(!failed||failed.status!=='rejected')throw Error('missing identity collision');
+  expect(failed.reason).toMatchObject({code:'PAYMENT_GLOBAL_IDENTITY_CONFLICT'});
+  const winner=await lookup.locate(t,'ASAAS',pid);
+  expect(winner?.tenantId).toBe(t);
+  const claim=(await db().collection('financialProviderIdentities').doc(providerIdentityKey(t,'ASAAS',pid)).get()).data();
+  expect(claim?.owner).toEqual(winner);
+  expect(JSON.stringify(claim)).not.toContain(pid);
+  if(winner?.domain==='ORDER_PAYMENT'){
+   expect((await orders.get(t,'branch',p.id))?.version).toBe(2);
+   expect(await payments.findById(t,q.id)).toBeNull();
+   await expect(payments.create(q)).rejects.toMatchObject({code:'PAYMENT_GLOBAL_IDENTITY_CONFLICT'});
+  }else{
+   expect(winner?.unitId).toBeNull();
+   expect((await orders.get(t,'branch',p.id))?.version).toBe(1);
+   await expect(orders.transition(next,1,'PAYMENT_AWAITING_VERIFICATION')).rejects.toMatchObject({code:'PAYMENT_GLOBAL_IDENTITY_CONFLICT'});
+  }
+  const foreign=legacy(tenant(),pid);
+  await payments.create(foreign);
+  expect(await lookup.locate(foreign.tenantId,'ASAAS',pid)).toMatchObject({sourceId:foreign.id,unitId:null});
+ },60000);
+ it('finds pre-index cross-unit retail/deposit/legacy collisions without rewriting any historical source',async()=>{
+  const t=tenant(),pid='duplicate-'+t,userId='member_'+t,ctx={tenantId:t,userId,role:'OWNER',requestId:'fixture'};
+  await db().collection('users').doc(userId).create({tenantId:t,authUserId:'principal-'+t,status:'ACTIVE',role:'OWNER'});
+  const retail={...retailPsp()[3],tenantId:t,unitId:'main',payment:{...retailPsp()[3].payment,providerPaymentId:pid}},
+    booked={...booking()[2],tenantId:t,unitId:'branch',deposit:{...booking()[2].deposit,providerPaymentId:pid}},
+    p=legacy(t,pid);
+  const r=db().collection('retailUnits').doc(scopeKey(t,'main')).collection('orders').doc(retail.id),
+    b=db().collection('schedulingUnits').doc(scopeKey(t,'branch')).collection('bookings').doc(booked.id);
+  await r.create(retail);await b.create(booked);await db().collection('payments').doc(p.id).create(p);
+  const lookup=new FirestoreProviderIdentityLookup();
+  await expect(lookup.locate(t,'ASAAS',pid)).rejects.toMatchObject({code:'PAYMENT_GLOBAL_IDENTITY_CONFLICT'});
+  const report=await readTenantFinanceReconciliation(ctx);
+  expect(report.counts).toMatchObject({sources:3,unattributed:1,collisions:1});
+  expect(report.issues.filter(i=>i.code==='PROVIDER_IDENTITY_COLLISION')).toHaveLength(3);
+  expect(report.sources.find(s=>s.owner.sourceId===p.id)?.owner.unitId).toBeNull();
+  expect(JSON.stringify(report)).not.toContain(pid);
+  expect((await readTenantFinanceReconciliation(ctx)).fingerprint).toBe(report.fingerprint);
+  await expect(readTenantFinanceReconciliation({...ctx,role:'STAFF'})).rejects.toMatchObject({code:'FINANCE_ADMIN_ACCESS_DENIED'});
+  await expect(readTenantFinanceReconciliation({...ctx,tenantId:tenant()})).rejects.toMatchObject({code:'FINANCE_ADMIN_ACCESS_DENIED'});
+  expect((await r.get()).data()).toEqual(retail);expect((await b.get()).data()).toEqual(booked);
+  expect((await db().collection('payments').doc(p.id).get()).data()).toEqual(p);
  },60000);
 });

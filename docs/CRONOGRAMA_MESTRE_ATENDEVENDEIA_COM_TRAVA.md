@@ -368,3 +368,7 @@ A autorização de deploy anteriormente registrada não substitui a certificaç�
 ### Decisão de continuidade — Financeiro horizontal (30/11/2026)
 
 Diretor aprovou a ADR `PROPOSTA_ADR_T13_7_FINANCEIRO_HORIZONTAL.md` (nome histórico preservado), após CI #773 SUCCESS 47/47. T13.2/T13.7 seguem em construção interna com subetapas FH-01 a FH-04, sem homologação externa intermediária. Não marcar T13.2 como encerrada até paridade, reconciliação, API/painel e testes do SHA. CRM restante preservado; certificação única final Claude Code conforme decisão de 29/11/2026.
+
+### FH-02 — continuidade técnica
+
+FH-01 CI #774 SUCCESS 47/47. Candidata FH-02: identidade PSP única entre os quatro domínios por tenant, conciliação read-only de legados/reservas e recuperação por GET, com testes e CI pendente. FH-03 (ledger e paridade) somente após CI verde do SHA exato. Claude Code reservado à certificação integral V1.0.
