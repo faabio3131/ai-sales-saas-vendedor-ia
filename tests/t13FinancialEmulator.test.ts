@@ -6,6 +6,9 @@ import {FirestoreOrderPaymentOutboxRepository,FirestoreOrderFinancialEventConsum
 import {FirestoreOrderPaymentReconciliationRepository} from '../src/orderPayments/reconciliation';
 import {FirestoreReconciliationRepository} from '../src/payments/reconciliation';
 import type {OutboxRecord} from '../src/orderPayments/model';
+import {FirestoreOrderPaymentRepository} from '../src/orderPayments/firestoreRepository';
+import {FirestoreFinanceSourceRepository} from '../src/finance/firestoreRepository';
+import {food,reserved,pending,confirmed,eventId} from './t13FinanceIntegritySupport';
 const enabled=process.env.T10_FIRESTORE_EMULATOR==='true';
 if(enabled&&(process.env.FIRESTORE_EMULATOR_HOST!=='127.0.0.1:8089'||
  process.env.FIREBASE_PROJECT_ID!=='demo-atendevende-t10'||
@@ -62,5 +65,21 @@ describe.skipIf(!enabled)('T13 finance leases and outbox real Firestore CAS',()=
   expect(osecond).not.toBe(ofirst);
   expect(await b.finish(id,120003,true,'PSP_OK',String(ofirst))).toBe(false);
   expect(await b.finish(id,120004,true,'PSP_OK',String(osecond))).toBe(true);
+ },60000);
+});
+
+describe.skipIf(!enabled)('T13.7 consistent finance source read',()=>{
+ it('reads the actual reservation/settlement chain and fails closed if its tail is removed',async()=>{
+  const tenantId='finance_'+randomUUID().replace(/-/g,''),unitId='main',o=food({tenantId,unitId});
+  await db().collection('orders').doc(o.id).create(o);
+  const repo=new FirestoreOrderPaymentRepository(),source=new FirestoreFinanceSourceRepository();
+  const p1=reserved(o),p2=pending(p1),p3=confirmed(p2);
+  await repo.reserve(p1);await repo.transition(p2,1,'PAYMENT_AWAITING_VERIFICATION');await repo.transition(p3,2,'PAYMENT_CONFIRMED');
+  const data=await source.read(tenantId,unitId);
+  expect(data.orders).toEqual([expect.objectContaining({id:o.id,paymentState:'CONFIRMED'})]);
+  expect(data.events).toHaveLength(3);
+  expect(await source.read(tenantId,'other')).toEqual({orders:[],events:[]});
+  await db().collection('orderPaymentOutbox').doc(eventId(p3.id,3)).delete();
+  await expect(source.read(tenantId,unitId)).rejects.toMatchObject({code:'FINANCE_PAYMENT_OUTBOX_INCOMPLETE'});
  },60000);
 });

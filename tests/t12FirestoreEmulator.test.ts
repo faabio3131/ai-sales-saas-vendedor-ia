@@ -22,6 +22,21 @@ import {multisectorReport} from '../src/onboarding/report';
 import {actor} from './t10ScheduleSupport';
 import {packConfig,packInput} from './t11PackSupport';
 import {cartInput,confirmInput,products} from './t12RetailSupport';
+import {readSectorEvidence} from '../src/finance/sectorEvidence';
+import express from 'express';
+import {once} from 'node:events';
+import type {AddressInfo} from 'node:net';
+import {SessionService,SESSION_COOKIE_NAME} from '../src/auth/session';
+import {createAuthenticationMiddleware} from '../src/auth/middleware';
+import {createTenantAuthorizationMiddleware} from '../src/tenancy/middleware';
+import {FirestoreTenantMembershipRepository} from '../src/tenancy/firebaseMembershipRepository';
+import {createMultiSectorOnboardingRouter} from '../src/onboarding/routes';
+import {capabilityHttpGate} from '../src/capabilities/httpGuard';
+import {createFinanceRouter} from '../src/finance/routes';
+import {FinancialService} from '../src/finance/service';
+import {FinanceQuestionService} from '../src/finance/questions';
+import {FirestoreFinanceSourceRepository,FirestoreFinanceSettingsRepository} from '../src/finance/firestoreRepository';
+import {errorHandler} from '../src/api/middleware/errorHandler';
 const enabled=process.env.T10_FIRESTORE_EMULATOR==='true';
 if(enabled&&(process.env.FIRESTORE_EMULATOR_HOST!=='127.0.0.1:8089'||process.env.FIREBASE_PROJECT_ID!=='demo-atendevende-t10'||process.env.NODE_ENV!=='test'))throw Error('Unsafe emulator configuration');
 const key=(...s:string[])=>createHash('sha256').update(JSON.stringify(s)).digest('hex');
@@ -95,6 +110,13 @@ describe.skipIf(!enabled)('T12 isolated Firestore onboarding, inventory and mult
   expect(report).toMatchObject({tenantId:h.t,unitId:h.u,vertical:'RETAIL',profileVersion:expect.any(Number),source:'CANONICAL_CURRENT_STATE_COHORT',commercialGoLiveAuthorized:false});
   expect(report.metrics.retail).toMatchObject({completed:1,completedValueMinor:10000,manuallyRecordedCompletedMinor:10000,verifiedCompletedMinor:0});
   expect(report.metrics.services.appointments).toBe(0);
+  const evidence=await readSectorEvidence(h.ctx,h.u);
+  expect(evidence).toMatchObject({officialLedger:false,review:[],facts:[{source:'RETAIL',kind:'MANUAL_RECEIPT_RECORDED',amountMinor:10000}]});
+  const orderRef=unit.collection('orders').doc(o.id),original=(await orderRef.get()).data()!;
+  await orderRef.update({'payment.evidenceRef':'tampered'});
+  await expect(multisectorReport(h.ctx,h.u,{period:'month'})).rejects.toMatchObject({code:'REPORT_SOURCE_VERSION_MISMATCH'});
+  await expect(readSectorEvidence(h.ctx,h.u)).rejects.toMatchObject({code:'FINANCE_HISTORY_VERSION_MISMATCH'});
+  await orderRef.set(original);
   await h.caps.publish(h.ctx,h.u,retire);
   await expect(h.retail.createCart(h.ctx,h.u,cartInput(h.t,'after-retire'))).rejects.toMatchObject({code:'RETAIL_CAPABILITY_OR_PLAN_REQUIRED'});
   const url='http://127.0.0.1:8089/v1/projects/demo-atendevende-t10/databases/(default)/documents/retailUnits/'+key(h.t,h.u)+'/orders/'+o.id;
@@ -132,5 +154,39 @@ describe.skipIf(!enabled)('T13 production repository policy fencing',()=>{
   await expect(repo.reserve(stale,undefined,0,now)).rejects.toMatchObject({code:'AUTONOMY_POLICY_VERSION_CONFLICT'});
   expect(await repo.getReceipt(t,u,'stale')).toBeNull();
   expect(await repo.reserve(committed,undefined,0,now)).toMatchObject({created:false,receipt:{status:'COMPLETED'}});
+ },60000);
+});
+
+describe.skipIf(!enabled)('T13.7 authenticated HTTP financial perimeter',()=>{
+ it('checks actual session, membership, capability, unit and admin role before returning data',async()=>{
+  const a=await setup(),b=await setup();await a.activate();await b.activate();
+  await a.onboarding.create(a.ctx,a.u,input('restaurant'));
+  await b.onboarding.create(b.ctx,b.u,input('retail'));
+  const sessions=new SessionService(randomUUID()+randomUUID()),owner='auth_'+randomUUID(),staff='auth_'+randomUUID();
+  const membership=a.db.collection('users').doc('member_'+randomUUID());
+  await membership.create({authUserId:owner,tenantId:a.t,status:'ACTIVE',role:'OWNER'});
+  await a.db.collection('users').doc('member_'+randomUUID()).create({authUserId:owner,tenantId:b.t,status:'ACTIVE',role:'OWNER'});
+  await a.db.collection('users').doc('member_'+randomUUID()).create({authUserId:staff,tenantId:a.t,status:'ACTIVE',role:'STAFF'});
+  const app=express(),auth=createAuthenticationMiddleware(sessions),tenant=createTenantAuthorizationMiddleware(new FirestoreTenantMembershipRepository());
+  const finance=new FinancialService(new FirestoreFinanceSourceRepository(),new FirestoreBusinessProfileRepository(),new FirestoreFinanceSettingsRepository());
+  app.use('/api/onboarding',auth,tenant,createMultiSectorOnboardingRouter());
+  app.use('/api/finance',auth,tenant,capabilityHttpGate('FOOD_FINANCE'),createFinanceRouter(finance,new FinanceQuestionService(finance)));
+  app.use(errorHandler);
+  const server=app.listen(0,'127.0.0.1');await once(server,'listening');
+  try{
+   const origin='http://127.0.0.1:'+(server.address() as AddressInfo).port;
+   const get=(path:string,t:string,user?:string)=>fetch(origin+path,{headers:{'x-tenant-id':t,...(user?{cookie:SESSION_COOKIE_NAME+'='+sessions.create({authUserId:user})}:{})}});
+   const path='/api/finance/units/main/snapshot?period=day',cohort='/api/onboarding/units/main/report?period=month';
+   const ok=await get(path,a.t,owner);expect(ok.status).toBe(200);expect(await ok.json()).toMatchObject({ok:true,data:{tenantId:a.t,unitId:'main',coverage:'T03_T04_ORDER_PAYMENTS_ONLY',metrics:{confirmedReceiptsMinor:0}}});
+   const sector=await get(cohort,b.t,owner);expect(sector.status).toBe(200);expect(await sector.json()).toMatchObject({ok:true,data:{tenantId:b.t,vertical:'RETAIL',source:'CANONICAL_CURRENT_STATE_COHORT'}});
+   expect((await get(path,b.t,owner)).status).toBe(403);
+   expect((await get(path,a.t)).status).toBe(401);
+   expect((await get(cohort,a.t,staff)).status).toBe(403);
+   expect((await get(path,a.t,staff)).status).toBe(403);
+   expect((await get(cohort,'foreign_'+randomUUID(),owner)).status).toBe(403);
+   expect((await get('/api/onboarding/units/unconfigured/report',a.t,owner)).status).toBe(409);
+   await membership.update({status:'INACTIVE'});
+   expect((await get(path,a.t,owner)).status).toBe(403);
+  }finally{await new Promise<void>((resolve,reject)=>server.close(e=>e?reject(e):resolve()));}
  },60000);
 });
