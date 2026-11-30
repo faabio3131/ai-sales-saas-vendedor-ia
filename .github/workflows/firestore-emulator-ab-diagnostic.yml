@@ -1,0 +1,95 @@
+name: Firestore emulator controlled A-B diagnostic
+on:
+  push:
+    branches: ['diag/t13-firestore-emulator-ab-20261130']
+permissions:
+  contents: read
+jobs:
+  emulator-comparison:
+    if: github.repository == 'faabio3131/ai-sales-saas-vendedor-ia'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        emulator: ['1.19.8', '1.22.0']
+        block: [1, 2, 3]
+    env:
+      NODE_ENV: test
+      T10_FIRESTORE_EMULATOR: 'true'
+      FIRESTORE_EMULATOR_HOST: 127.0.0.1:8089
+      FIREBASE_PROJECT_ID: demo-atendevende-t10
+      DIAG_EMULATOR_VERSION: ${{ matrix.emulator }}
+      DIAG_BLOCK: ${{ matrix.block }}
+    steps:
+      - name: Checkout exact diagnostic source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Node runtime
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Verify unchanged baseline inputs
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 6d2566a1a0ebac9d2a44e0044ced90524402ef01
+          git diff --exit-code HEAD^ HEAD -- src tests package.json package-lock.json scripts/t13FirestoreSdkContention.mjs scripts/t13FirestoreEmulatorHarness.sh scripts/t13FirestoreEmulatorIntegrity.mjs .github/workflows/blk010-validation.yml deploy
+      - name: Install exact locked SDK
+        run: npm ci --no-audit --no-fund
+      - name: Select Java 21 and verify diagnostic artifact
+        run: |
+          set -euo pipefail
+          mkdir -p diag-evidence
+          test -z "${GOOGLE_APPLICATION_CREDENTIALS:-}"
+          test -x "$JAVA_HOME_21_X64/bin/java"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          "$JAVA_HOME_21_X64/bin/java" -version 2>&1 | tee diag-evidence/java.txt
+          node --version | tee diag-evidence/node.txt
+          node -p "require('./package-lock.json').packages['node_modules/@google-cloud/firestore'].version" | tee diag-evidence/sdk.txt
+          test "$(cat diag-evidence/sdk.txt)" = 9.4.1
+          case "$DIAG_EMULATOR_VERSION" in
+            1.19.8) expected=9d43599ed6151199e8d604dc87fac51218e49e5f3a48519b1ae560bbe5e3382d ;;
+            1.22.0) expected=9b6498b7f62714d67f48f59b3818883cd682dbcd46b9f59511de81c97bb5166c ;;
+            *) exit 1 ;;
+          esac
+          curl --fail --location --retry 3 --output /tmp/firestore-emulator.jar "https://storage.googleapis.com/firebase-preview-drop/emulator/cloud-firestore-emulator-v${DIAG_EMULATOR_VERSION}.jar"
+          sha256sum /tmp/firestore-emulator.jar | tee diag-evidence/emulator-sha256.txt
+          printf '%s  %s\n' "$expected" /tmp/firestore-emulator.jar | sha256sum -c -
+          if [[ "$DIAG_EMULATOR_VERSION" == 1.22.0 ]]; then test "$(stat -c %s /tmp/firestore-emulator.jar)" = 136707194; fi
+          bash -n scripts/diagnostics/firestoreEmulatorABHarness.sh
+      - name: Fixed experiment - T11 and all four unchanged SDK cells
+        run: |
+          set -euo pipefail
+          test "$(readlink -f "$(command -v java)")" = "$(readlink -f "$JAVA_HOME_21_X64/bin/java")"
+          status=0
+          run_case() {
+            local label="$1"
+            shift
+            if bash scripts/diagnostics/firestoreEmulatorABHarness.sh "$label" "$@" 2>&1 | tee "diag-evidence/$label.log"; then
+              printf '%s\tPASS\n' "$label" | tee -a diag-evidence/cases.tsv
+            else
+              printf '%s\tFAIL\n' "$label" | tee -a diag-evidence/cases.tsv
+              status=1
+            fi
+          }
+          run_case t11 npm test -- tests/t11FirestoreEmulator.test.ts
+          for scope in shared disjoint; do
+            for reads in parallel batched; do
+              run_case "sdk-$scope-$reads" env DIAG_SCOPE="$scope" DIAG_READS="$reads" timeout 300s node scripts/t13FirestoreSdkContention.mjs
+            done
+          done
+          grep -h 'SDK_PROBE {' diag-evidence/sdk-*.log > diag-evidence/probes.jsonl || true
+          test "$(wc -l < diag-evidence/probes.jsonl)" = 24
+          test "$(wc -l < diag-evidence/cases.tsv)" = 5
+          test "$status" = 0
+      - name: Preserve complete synthetic evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: firestore-ab-${{ matrix.emulator }}-block-${{ matrix.block }}
+          path: diag-evidence/
+          retention-days: 30
+          if-no-files-found: error
