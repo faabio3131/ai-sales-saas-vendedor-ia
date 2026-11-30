@@ -165,7 +165,7 @@ export class FirestoreEvolutionAttendanceStore implements AttendanceStore{
     !recentAttendance(j,now)||!sameScope(profile.data(),j)||!sameScope(cap.data(),j)||
     profile.get('latestVersion')!==authorization.profile.version||cap.get('latestVersion')!==authorization.capabilityVersion||
     reply.profileVersion!==authorization.profile.version)return 'SUPPRESSED';
-   if(reply.source==='APPROVED_CATALOG'){
+   if(reply.source==='APPROVED_CATALOG'||reply.source==='CORE_CONFIRM'){
     if(!authorization.foodCatalog||reply.catalogVersion!==authorization.foodCatalog.version||authorization.foodCatalog.tenantId!==j.tenantId||authorization.foodCatalog.unitId!==j.unitId)return 'SUPPRESSED';
     const root=this.db.collection('unitCommerceCatalogs').doc(channelDocId(j.tenantId,j.unitId));
     const pointer=await tx.get(root);
@@ -187,15 +187,18 @@ export class FirestoreEvolutionAttendanceStore implements AttendanceStore{
     !['BASIC','STANDARD','PRO','PREMIUM'].includes(plan.planCode)||
     !getPlanDefinition(plan.planCode).features.includes('AI_CHAT'))return 'SUPPRESSED';
    if(b.get('leaseUntil')>now||b.get('outboundLeaseId'))return 'DEFERRED';
-   const registered=this.coreDraft?await this.coreDraft.stage(this.db,tx,j,reply,authorization,Date.now()):null;
+   // A CORE_CONFIRM candidate has no sendable text until the transaction commits.
+   if(reply.source==='CORE_CONFIRM'&&!this.coreDraft)throw bad();
+   const registered=reply.source==='CORE_CONFIRM'?await this.coreDraft!.stageConfirm(this.db,tx,j,reply,authorization,Date.now()):this.coreDraft?await this.coreDraft.stage(this.db,tx,j,reply,authorization,Date.now()):null;
    const finalReply=registered??reply;
+   if(reply.source==='CORE_CONFIRM'&&!finalReply.coreConfirm)throw bad();
    // Separate outbound fencing from lifecycle: inbound can proceed during a send.
    // Do not acquire another send until even an expired reservation is settled.
    tx.update(r.binding,{outboundLeaseId:j.claimId,outboundLeaseUntil:now+60000,updatedAt:timestamp});
    tx.create(r.outbox,{tenantId:j.tenantId,unitId:j.unitId,jobId:j.id,claimId:j.claimId,
     conversationId:j.conversationId,customerId:j.customerId,recipient:j.sender,
     payloadHash:attendanceHash(j.id,j.sender,finalReply.text),text:finalReply.text,source:finalReply.source,
-    profileVersion:reply.profileVersion,...(reply.catalogVersion===undefined?{}:{catalogVersion:reply.catalogVersion}),...(reply.memoryVersion===undefined?{}:{memoryVersion:reply.memoryVersion}),...(reply.fulfillmentVersion===undefined?{}:{fulfillmentVersion:reply.fulfillmentVersion}),status:'RESERVED',createdAt:timestamp,...(finalReply.coreDraft?{coreDraft:finalReply.coreDraft}:{}),...(j.sessionEpoch===undefined?{}:{sessionEpoch:j.sessionEpoch})});
+    profileVersion:reply.profileVersion,...(reply.catalogVersion===undefined?{}:{catalogVersion:reply.catalogVersion}),...(reply.memoryVersion===undefined?{}:{memoryVersion:reply.memoryVersion}),...(finalReply.fulfillmentVersion===undefined?{}:{fulfillmentVersion:finalReply.fulfillmentVersion}),status:'RESERVED',createdAt:timestamp,...(finalReply.coreDraft?{coreDraft:finalReply.coreDraft}:{}),...(finalReply.coreConfirm?{coreConfirm:finalReply.coreConfirm}:{}),...(j.sessionEpoch===undefined?{}:{sessionEpoch:j.sessionEpoch})});
    tx.update(r.inbox,{state:'RESERVED',leaseUntil:now+60000});return registered?{status:'RESERVED',text:registered.text}:'RESERVED';
   });
  }

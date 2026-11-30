@@ -2,7 +2,8 @@ import {constants} from 'node:fs';
 import {open} from 'node:fs/promises';
 import type {Firestore,Transaction,DocumentSnapshot} from 'firebase-admin/firestore';
 import type {Order} from '../orders/model';
-import {stageOrderCreation} from '../orders/firestoreRepository';
+import {stageOrderCreation,stageOrderUpdate} from '../orders/firestoreRepository';
+import {requireEvolutionConfirmation} from '../orders/evolutionEvidence';
 import type {BusinessProfileRevision} from '../business/model';
 import type {UnitCatalogRevision} from '../commerce/model';
 import type {UnitFulfillmentSettings} from '../fulfillment/model';
@@ -10,11 +11,11 @@ import type {CapabilityAssignment} from '../capabilities/model';
 import type {Subscription} from '../plans/model';
 import {planAllows} from '../retail/plan';
 import {foodOrderPreview,foodFulfillmentInScope} from '../channels/evolutionFoodOrderPreview';
-import {attendanceHash,assertAttendanceJob,recentAttendance,validSessionEpoch,sameAttendanceSession,type AttendanceJob,type AttendanceReply,type AttendanceAuthorization} from '../channels/evolutionAttendance';
+import {attendanceHash,assertAttendanceJob,recentAttendance,validSessionEpoch,sameAttendanceSession,coreConfirmationCommand,type CoreConfirmationReservation,type AttendanceJob,type AttendanceReply,type AttendanceAuthorization} from '../channels/evolutionAttendance';
 import {evolutionReconciliationPending,channelDocId} from '../channels/whatsappConnections';
 import {evolutionCommercialRiskSignals} from './evolutionTrust';
 import {inVerifiedSession} from '../channels/evolutionPairing';
-import {machineDraftAllowed} from './service';
+import {machineDraftAllowed,machineConfirmAllowed} from './service';
 import {deny,receiptId,hashRequest,validateToolRequest} from './validation';
 import type {AutonomyPolicy,ToolReceipt} from './model';
 import {pilotLiveFeatureEnabled} from '../operations/pilotFlags';
@@ -41,6 +42,9 @@ export function coreDraftText(order:Order):string{
   order.fulfillment.kind==='DELIVERY'?'Entrega: '+money(order.deliveryFeeMinor)+' — '+order.fulfillment.address:'Retirada: sem taxa',
   'Total: '+money(order.totalMinor),'Ainda não confirmado. Nenhuma cobrança ou preparação iniciada.',
   'Para confirmar, responda exatamente:', 'CONFIRMO PEDIDO '+order.id+' TOTAL '+order.totalMinor+' CENTAVOS'].join('\n');
+}
+export function coreConfirmedText(order:Order):string{
+ return 'Pedido nº '+order.orderNumber+' confirmado. Total: '+money(order.totalMinor)+'. Nenhuma cobrança ou preparação foi iniciada.';
 }
 /** Only the private worker factory constructs this authority. No HTTP route,
  * arbitrary tool command, tenant context, human role or approval ID accepted. */
@@ -121,8 +125,123 @@ export class EvolutionCoreDraftAuthority{
   if(order.id!==orderId||order.version!==1||order.status!=='DRAFT')fail();
   const text=coreDraftText(order);if(text.length>3500)fail();
   const record:ToolReceipt={...s,id,actorId:actor,actorKind:'SERVICE',servicePrincipal:this.principal,sourceEventId:j.id,sessionEpoch:j.sessionEpoch,tool:'ORDER_DRAFT',requestHash:fingerprint,idempotencyKey:idem,policyVersion:policy!.version,status:'COMPLETED',createdAt:at,updatedAt:at,result:{orderId,version:order.version,totalMinor:order.totalMinor,status:'DRAFT'}};
-  tx.create(receipt,record);tx.update(ref('conversations',j.conversationId),{coreDraftOrderId:orderId});
+  tx.create(receipt,record);tx.update(ref('conversations',j.conversationId),{coreDraftOrderId:orderId,coreDraftEventId:j.id});
   return {...reply,text,coreDraft:{orderId,receiptId:id,orderVersion:order.version,policyVersion:policy!.version}};
+ }
+
+ /** Same canonical read set for the atomic mutation and the outbound fence. */
+ private async confirmationSnapshot(db:Firestore,tx:Transaction,j:AttendanceJob,now:number,phase:'STAGE'|'SEND',capVersion:number){
+  if(!configured(this.env,j)||!validSessionEpoch(j.sessionEpoch)||!j.claimId||!recentAttendance(j,now))fail();
+  assertAttendanceJob(j);
+  const cmd=coreConfirmationCommand(j.text);if(!cmd)fail();
+  const at=new Date(now).toISOString(),s={tenantId:j.tenantId,unitId:j.unitId},key=channelDocId(j.tenantId,j.unitId),actor='service:'+this.principal,epoch=j.sessionEpoch;
+  const ref=(c:string,id:string)=>db.collection(c).doc(id);
+  const profileRoot=ref('businessProfiles',key),catalogRoot=ref('unitCommerceCatalogs',key),capRoot=ref('unitCapabilityAssignments',key);
+  const [row,conv,inbox,binding,pol,sub,profilePointer,catPointer,capPointer]=await Promise.all([
+   tx.get(ref('orders',cmd.orderId)),tx.get(ref('conversations',j.conversationId)),tx.get(ref('evolutionInboundInbox',j.id)),
+   tx.get(ref('merchantEvolutionConnections',key)),tx.get(ref('governanceUnitPolicies',key)),tx.get(ref('subscriptions',j.tenantId)),
+   tx.get(profileRoot),tx.get(catalogRoot),tx.get(capRoot)]);
+  const order=row.data() as Order|undefined,policy=pol.data() as AutonomyPolicy|undefined;
+  const source=conv.get('coreDraftEventId');
+  if(!order||!scopeMatch(order,j)||order.id!==cmd.orderId||order.version!==(phase==='STAGE'?1:2)||order.status!==(phase==='STAGE'?'DRAFT':'CONFIRMED')||
+   order.customerId!==j.customerId||order.createdBy!==actor||order.currency!=='BRL'||order.totalMinor!==cmd.totalMinor||
+   order.paymentState!=='NOT_REQUESTED'||order.productionState!=='NOT_DISPATCHED'||order.deliveryState!=='NOT_STARTED'||
+   !machineConfirmAllowed(policy,j,order.totalMinor)||!planAllows(sub.data() as Subscription|undefined,j.tenantId,now,'AUTONOMOUS_SALES')||
+   conv.get('id')!==j.conversationId||conv.get('tenantId')!==j.tenantId||conv.get('customerId')!==j.customerId||conv.get('handlingMode')!=='AI'||conv.get('status')!=='OPEN'||
+   conv.get('lastInboundMessageId')!==j.messageId||conv.get('lastInboundAt')!==j.occurredAt||conv.get('coreDraftOrderId')!==order.id||
+   typeof source!=='string'||! /^[a-f0-9]{64}$/.test(source)||source===j.id||order.id!=='order_'+attendanceHash('core-draft',source)||
+   inbox.get('provider')!=='EVOLUTION'||!scopeMatch(inbox.data() as AttendanceJob,j)||inbox.get('state')!==(phase==='STAGE'?'PROCESSING':'RESERVED')||
+   inbox.get('claimId')!==j.claimId||!(inbox.get('leaseUntil')>now)||inbox.get('text')!==j.text||inbox.get('messageId')!==j.messageId||
+   inbox.get('conversationId')!==j.conversationId||inbox.get('customerId')!==j.customerId||inbox.get('sender')!==j.sender||!sameAttendanceSession(inbox.get('sessionEpoch'),epoch)||
+   !scopeMatch(binding.data() as AttendanceJob,j)||binding.get('status')!=='CONNECTED'||binding.get('instanceName')!==j.instanceName||
+   !sameAttendanceSession(binding.get('sessionEpoch'),epoch)||!inVerifiedSession(j.occurredAt,binding.get('sessionStartedAt'))||
+   evolutionReconciliationPending(binding.get('reconciliationRequired'))||!(binding.get('leaseUntil')<=now)||
+   (phase==='STAGE'?!!binding.get('outboundLeaseId'):binding.get('outboundLeaseId')!==j.claimId||!(binding.get('outboundLeaseUntil')>now)))fail();
+  const draftReceiptId=receiptId(s,'core_draft_'+source);
+  const [oldJob,oldOut,oldReceipt,profileRow,catRow,capRow]=await Promise.all([
+   tx.get(ref('evolutionInboundInbox',source)),tx.get(ref('evolutionAttendanceOutbox',source)),tx.get(ref('governanceToolReceipts',draftReceiptId)),
+   tx.get(profileRoot.collection('versions').doc(String(order.businessProfileVersion))),tx.get(catalogRoot.collection('versions').doc(String(order.catalogVersion))),
+   tx.get(capRoot.collection('versions').doc(String(capVersion)))]);
+  const original=oldJob.data() as AttendanceJob|undefined,draftReceipt=oldReceipt.data() as ToolReceipt|undefined,
+   profile=profileRow.data() as BusinessProfileRevision|undefined,catalog=catRow.data() as UnitCatalogRevision|undefined,cap=capRow.data() as CapabilityAssignment|undefined;
+  const external=oldOut.get('externalMessageId'),sent=oldOut.get('updatedAt'),meta=oldOut.get('coreDraft');
+  if(!original||!scopeMatch(original,j)||oldJob.get('provider')!=='EVOLUTION'||original.id!==source||original.state!=='SENT'||original.customerId!==j.customerId||
+   original.conversationId!==j.conversationId||original.sender!==j.sender||original.instanceName!==j.instanceName||!sameAttendanceSession(original.sessionEpoch,epoch)||
+   !inVerifiedSession(original.occurredAt,binding.get('sessionStartedAt'))||!recentAttendance(original,now)||
+   !scopeMatch(oldOut.data() as AttendanceJob,j)||oldOut.get('jobId')!==source||oldOut.get('claimId')!==original.claimId||oldOut.get('conversationId')!==j.conversationId||
+   oldOut.get('customerId')!==j.customerId||oldOut.get('recipient')!==j.sender||oldOut.get('status')!=='SENT'||oldOut.get('source')!=='APPROVED_CATALOG'||
+   !sameAttendanceSession(oldOut.get('sessionEpoch'),epoch)||oldOut.get('text')!==coreDraftText(order)||oldOut.get('payloadHash')!==attendanceHash(source,j.sender,coreDraftText(order))||
+   typeof external!=='string'||! /^[A-Za-z0-9_-]{1,200}$/.test(external)||typeof sent!=='string'||!Number.isFinite(Date.parse(sent))||
+   oldJob.get('finishedAt')!==sent||Date.parse(j.occurredAt)<=Date.parse(sent)||Date.parse(j.receivedAt)<Date.parse(sent)||
+   !meta||meta.orderId!==order.id||meta.receiptId!==draftReceiptId||meta.orderVersion!==1||
+   !draftReceipt||!scopeMatch(draftReceipt,j)||draftReceipt.id!==draftReceiptId||draftReceipt.actorId!==actor||draftReceipt.actorKind!=='SERVICE'||draftReceipt.servicePrincipal!==this.principal||
+   draftReceipt.sourceEventId!==source||draftReceipt.sessionEpoch!==epoch||draftReceipt.tool!=='ORDER_DRAFT'||draftReceipt.status!=='COMPLETED'||
+   draftReceipt.idempotencyKey!=='core_draft_'+source||draftReceipt.policyVersion!==meta.policyVersion||draftReceipt.result?.orderId!==order.id||
+   draftReceipt.result?.version!==1||draftReceipt.result?.totalMinor!==order.totalMinor||draftReceipt.result?.status!=='DRAFT'||
+   draftReceipt.createdAt!==order.createdAt||!Number.isFinite(Date.parse(draftReceipt.createdAt))||Date.parse(sent)<Date.parse(draftReceipt.createdAt)||
+   (phase==='STAGE'&&(order.updatedAt!==draftReceipt.createdAt||order.customerConfirmation!==undefined)))fail();
+  assertAttendanceJob(original);
+  const outboundId=attendanceHash(j.tenantId,j.unitId,'out',external);
+  const outbound=await tx.get(ref('messages','evo_'+outboundId));
+  if(outbound.get('id')!=='evo_'+outboundId||outbound.get('tenantId')!==j.tenantId||outbound.get('customerId')!==j.customerId||
+   outbound.get('conversationId')!==j.conversationId||outbound.get('senderType')!=='AI'||outbound.get('direction')!=='OUTBOUND'||outbound.get('type')!=='TEXT'||
+   outbound.get('externalMessageId')!==outboundId||outbound.get('idempotencyKey')!==source||outbound.get('occurredAt')!==sent||outbound.get('text')!==oldOut.get('text'))fail();
+  if(!profile||!catalog||!currentVersion(profilePointer,j,order.businessProfileVersion)||!currentVersion(catPointer,j,order.catalogVersion)||
+   !currentVersion(capPointer,j,capVersion)||!liveRevision(profile,j,order.businessProfileVersion,at)||!liveRevision(catalog,j,order.catalogVersion,at)||
+   profile.policy.prohibitUnverifiedClaims!==true||!profile.capabilityRegistry.capabilities.includes('FOOD_SERVICE')||profile.capabilityRegistry.operationMode!==order.operationMode||
+   oldOut.get('profileVersion')!==profile.version||oldOut.get('catalogVersion')!==catalog.version||
+   !cap||!scopeMatch(cap,j)||cap.schemaVersion!==1||cap.version!==capVersion||cap.profileVersion!==profile.version||cap.templateId!=='FOOD_SERVICE_STD'||
+   cap.templateVersion!==1||cap.vertical!=='FOOD_SERVICE'||cap.state!=='ENABLED_INTERNAL'||cap.operationMode!==order.operationMode||
+   !['CORE_AI_ASSIST','CORE_CUSTOMERS','CORE_KNOWLEDGE','FOOD_ORDERING'].every(x=>cap.enabledCapabilities.includes(x as CapabilityAssignment['enabledCapabilities'][number])))fail();
+  let settings:UnitFulfillmentSettings|undefined;
+  if(order.fulfillment.kind==='DELIVERY'){
+   settings=(await tx.get(ref('unitFulfillmentSettings',key))).data() as UnitFulfillmentSettings|undefined;
+   if(!cap.enabledCapabilities.includes('FOOD_DELIVERY')||!foodFulfillmentInScope(profile,settings)||settings.version!==oldOut.get('fulfillmentVersion'))fail();
+  }else if(order.fulfillment.kind!=='PICKUP'||oldOut.get('fulfillmentVersion')!==undefined)fail();
+  const canonical=foodOrderPreview(original.text,catalog,profile,settings,at);
+  if(!canonical||canonical.priced.totalMinor!==order.totalMinor||canonical.priced.subtotalMinor!==order.subtotalMinor||
+   canonical.priced.discountMinor!==order.discountMinor||canonical.priced.deliveryFeeMinor!==order.deliveryFeeMinor||
+   coreDraftText({...order,...canonical.priced})!==coreDraftText(order))fail();
+  const originalCommand=validateToolRequest({tool:'ORDER_DRAFT',idempotencyKey:'core_draft_'+source,payload:{customerId:j.customerId,expectedCatalogVersion:catalog.version,lines:canonical.lines,fulfillment:canonical.fulfillment}});
+  if(draftReceipt.requestHash!==hashRequest(s,originalCommand)||(await evolutionCommercialRiskSignals(db,j,tx)).length)fail();
+  const evidenceRef='conversation:'+j.conversationId+':'+j.messageId;
+  const confirmedAt=phase==='STAGE'?at:order.customerConfirmation?.at;
+  if(!confirmedAt||!Number.isFinite(Date.parse(confirmedAt))||Date.parse(confirmedAt)<Date.parse(j.receivedAt))fail();
+  if(phase==='SEND'&&(order.updatedAt!==confirmedAt||order.customerConfirmation?.kind!=='CUSTOMER_MESSAGE'||order.customerConfirmation?.evidenceRef!==evidenceRef||
+   order.customerConfirmation?.totalMinor!==order.totalMinor||order.customerConfirmation?.verifiedBy!==actor))fail();
+  const before:Order={...order,status:'DRAFT',version:1,updatedAt:draftReceipt.createdAt};
+  const next:Order={...order,status:'CONFIRMED',version:2,updatedAt:confirmedAt,customerConfirmation:{kind:'CUSTOMER_MESSAGE',evidenceRef,totalMinor:order.totalMinor,at:confirmedAt,verifiedBy:actor}};
+  const command=validateToolRequest({tool:'ORDER_CONFIRM',idempotencyKey:'core_confirm_'+j.id,payload:{orderId:order.id,expectedVersion:1,confirmation:{kind:'CUSTOMER_MESSAGE',evidenceRef,totalMinor:order.totalMinor}}});
+  return {before,next,source,policy:policy!,command,actor,fulfillmentVersion:settings?.version};
+ }
+ async stageConfirm(db:Firestore,tx:Transaction,j:AttendanceJob,reply:AttendanceReply,auth:AttendanceAuthorization,now:number):Promise<AttendanceReply>{
+  if(reply.source!=='CORE_CONFIRM'||reply.text!==''||!auth.foodCatalog||reply.catalogVersion!==auth.foodCatalog.version)fail();
+  const v=await this.confirmationSnapshot(db,tx,j,now,'STAGE',auth.capabilityVersion);
+  if(v.before.catalogVersion!==reply.catalogVersion||v.before.businessProfileVersion!==auth.profile.version||reply.profileVersion!==auth.profile.version)fail();
+  const s={tenantId:j.tenantId,unitId:j.unitId},id=receiptId(s,v.command.idempotencyKey),receipt=db.collection('governanceToolReceipts').doc(id);
+  if((await tx.get(receipt)).exists)fail();
+  const order=await stageOrderUpdate(db,tx,v.next,1);
+  const record:ToolReceipt={...s,id,actorId:v.actor,actorKind:'SERVICE',servicePrincipal:this.principal,sourceEventId:j.id,sessionEpoch:j.sessionEpoch,
+   tool:'ORDER_CONFIRM',requestHash:hashRequest(s,v.command),idempotencyKey:v.command.idempotencyKey,policyVersion:v.policy.version,
+   status:'COMPLETED',createdAt:order.updatedAt,updatedAt:order.updatedAt,result:{orderId:order.id,version:order.version,totalMinor:order.totalMinor,status:'CONFIRMED'}};
+  tx.create(receipt,record);
+  return {...reply,text:coreConfirmedText(order),...(v.fulfillmentVersion===undefined?{}:{fulfillmentVersion:v.fulfillmentVersion}),
+   coreConfirm:{orderId:order.id,receiptId:id,orderVersion:order.version,policyVersion:v.policy.version,draftEventId:v.source,capabilityVersion:auth.capabilityVersion}};
+ }
+ async verifyConfirmSend(db:Firestore,j:AttendanceJob,raw:unknown,text:string,now:number):Promise<void>{
+  if(!raw||typeof raw!=='object')fail();
+  const m=raw as CoreConfirmationReservation,s={tenantId:j.tenantId,unitId:j.unitId};
+  if(!Number.isSafeInteger(m.capabilityVersion)||m.capabilityVersion<1||m.orderVersion!==2||m.receiptId!==receiptId(s,'core_confirm_'+j.id))fail();
+  await db.runTransaction(async tx=>{
+   const v=await this.confirmationSnapshot(db,tx,j,now,'SEND',m.capabilityVersion);
+   if(m.orderId!==v.next.id||m.draftEventId!==v.source||m.policyVersion!==v.policy.version||text!==coreConfirmedText(v.next))fail();
+   const rec=(await tx.get(db.collection('governanceToolReceipts').doc(m.receiptId))).data() as ToolReceipt|undefined;
+   if(!rec||!scopeMatch(rec,j)||rec.id!==m.receiptId||rec.actorId!==v.actor||rec.actorKind!=='SERVICE'||rec.servicePrincipal!==this.principal||
+    rec.sourceEventId!==j.id||rec.sessionEpoch!==j.sessionEpoch||rec.tool!=='ORDER_CONFIRM'||rec.idempotencyKey!==v.command.idempotencyKey||
+    rec.requestHash!==hashRequest(s,v.command)||rec.status!=='COMPLETED'||rec.policyVersion!==m.policyVersion||rec.createdAt!==v.next.updatedAt||
+    rec.result?.orderId!==v.next.id||rec.result?.version!==2||rec.result?.totalMinor!==v.next.totalMinor||rec.result?.status!=='CONFIRMED')fail();
+   await requireEvolutionConfirmation(tx,db,v.before,v.next);
+  });
  }
  async verifySend(db:Firestore,j:AttendanceJob,raw:unknown,text:string,now:number):Promise<void>{
   if(!configured(this.env,j)||!raw||typeof raw!=='object'||!validSessionEpoch(j.sessionEpoch))fail();

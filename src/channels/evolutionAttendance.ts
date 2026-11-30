@@ -21,7 +21,13 @@ export interface AttendanceJob extends AttendanceScope,AttendanceEvent {
  /** Legacy jobs omit the epoch; they may not cross into a newly verified session. */
  sessionEpoch?:string;
 }
-export interface AttendanceReply {text:string;source:'APPROVED_FACT'|'APPROVED_CATALOG'|'GREETING'|'HANDOFF';profileVersion:number;catalogVersion?:number;memoryVersion?:number;fulfillmentVersion?:number;coreDraft?:{orderId:string;receiptId:string;orderVersion:number;policyVersion:number};}
+export interface CoreConfirmationReservation {orderId:string;receiptId:string;orderVersion:number;policyVersion:number;draftEventId:string;capabilityVersion:number;}
+export interface AttendanceReply {text:string;source:'APPROVED_FACT'|'APPROVED_CATALOG'|'CORE_CONFIRM'|'GREETING'|'HANDOFF';profileVersion:number;catalogVersion?:number;memoryVersion?:number;fulfillmentVersion?:number;coreDraft?:{orderId:string;receiptId:string;orderVersion:number;policyVersion:number};coreConfirm?:CoreConfirmationReservation;}
+/** A command is an untrusted candidate, never authority. */
+export function coreConfirmationCommand(text:string):{orderId:string;totalMinor:number}|null{
+ const m=/^CONFIRMO PEDIDO (order_[a-f0-9]{64}) TOTAL ([1-9][0-9]{0,8}) CENTAVOS$/i.exec(text.trim());
+ return m?{orderId:m[1].toLowerCase(),totalMinor:Number(m[2])}:null;
+}
 export interface AttendanceContext extends AttendanceScope {customerId:string;sessionEpoch:string;previousTurns:string[];memory?:{version:number;summary:string;interests:string[];preferences:string[]};}
 export interface AttendanceAuthorization {profile:BusinessProfileRevision;capabilityVersion:number;foodCatalog?:UnitCatalogRevision;context?:AttendanceContext;foodFulfillment?:UnitFulfillmentSettings;}
 export const attendanceHash=(...pieces:string[])=>createHash('sha256').update(JSON.stringify(pieces)).digest('hex');
@@ -72,6 +78,7 @@ export async function attendanceReply(j:AttendanceJob,profile:BusinessProfileRev
  const q=normalizedQuestion(j.text);
  if(hasInjectionMarkers(j.text)||j.text.length>500||classifyCommercialRisks(j.text).length)return result(fallback,'HANDOFF');
  if(catalog&&catalog.tenantId===j.tenantId&&catalog.unitId===j.unitId&&profile.capabilityRegistry.vertical==='FOOD_SERVICE'){
+  if(coreConfirmationCommand(j.text))return {...result('','CORE_CONFIRM'),catalogVersion:catalog.version};
   const text=foodCatalogReply(j.text,catalog);if(text)return {...result(text,'APPROVED_CATALOG'),catalogVersion:catalog.version};
   const proposal=foodOrderPreview(j.text,catalog,profile,fulfillment);
   if(proposal)return {...result(proposal.text,'APPROVED_CATALOG'),catalogVersion:proposal.catalogVersion,...(proposal.fulfillmentVersion===undefined?{}:{fulfillmentVersion:proposal.fulfillmentVersion})};
@@ -146,7 +153,7 @@ export class EvolutionAttendanceWorker {
     if(!fresh||!recentAttendance(job,this.now())){
      await this.store.finish(job,'SUPPRESSED',this.now());continue;
     }
-    if(fresh.profile.version!==auth.profile.version||fresh.capabilityVersion!==auth.capabilityVersion||reply.source==='APPROVED_CATALOG'&&fresh.foodCatalog?.version!==reply.catalogVersion||reply.memoryVersion!==undefined&&fresh.context?.memory?.version!==reply.memoryVersion||reply.fulfillmentVersion!==undefined&&fresh.foodFulfillment?.version!==reply.fulfillmentVersion){
+    if(fresh.profile.version!==auth.profile.version||fresh.capabilityVersion!==auth.capabilityVersion||reply.catalogVersion!==undefined&&fresh.foodCatalog?.version!==reply.catalogVersion||reply.memoryVersion!==undefined&&fresh.context?.memory?.version!==reply.memoryVersion||reply.fulfillmentVersion!==undefined&&fresh.foodFulfillment?.version!==reply.fulfillmentVersion){
      await this.store.defer(job,this.now());continue;
     }
     const decision=await this.store.reserve(job,reply,fresh,this.now());

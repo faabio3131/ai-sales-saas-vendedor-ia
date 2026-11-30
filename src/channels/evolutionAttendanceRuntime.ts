@@ -79,7 +79,7 @@ export function createEvolutionAttendanceRuntime(env:NodeJS.ProcessEnv=process.e
    if(!c||out.get('status')!=='RESERVED'||out.get('claimId')!==j.claimId||
     out.get('tenantId')!==j.tenantId||out.get('unitId')!==j.unitId||out.get('recipient')!==j.sender||!sameAttendanceSession(out.get('sessionEpoch'),j.sessionEpoch)||
     out.get('payloadHash')!==attendanceHash(j.id,j.sender,text))throw channelError('EVOLUTION_ATTENDANCE_RESERVATION_INVALID');
-   if(out.get('source')==='APPROVED_CATALOG'){
+   if(out.get('source')==='APPROVED_CATALOG'||out.get('source')==='CORE_CONFIRM'){
     const current=await catalogs.effective(j.tenantId,j.unitId,new Date().toISOString());
     if(!current||current.tenantId!==j.tenantId||current.unitId!==j.unitId||current.version!==out.get('catalogVersion'))throw channelError('EVOLUTION_ATTENDANCE_CATALOG_STALE');
    }
@@ -87,6 +87,10 @@ export function createEvolutionAttendanceRuntime(env:NodeJS.ProcessEnv=process.e
     const [settings,profile]=await Promise.all([fulfillments.get(j.tenantId,j.unitId),profiles.effective(j.tenantId,j.unitId,new Date().toISOString())]);
     if(!profile||profile.version!==out.get('profileVersion')||!foodFulfillmentInScope(profile,settings)||settings.version!==out.get('fulfillmentVersion'))
      throw channelError('EVOLUTION_ATTENDANCE_FULFILLMENT_STALE');
+   }
+   if(out.get('source')==='CORE_CONFIRM'||out.get('coreConfirm')!==undefined){
+    if(!coreDraft||out.get('source')!=='CORE_CONFIRM'||out.get('coreConfirm')===undefined)throw channelError('EVOLUTION_CORE_AUTHORITY_REQUIRED');
+    await coreDraft.verifyConfirmSend(db,j,out.get('coreConfirm'),text,Date.now());
    }
    if(out.get('coreDraft')!==undefined){
     if(!coreDraft)throw channelError('EVOLUTION_CORE_AUTHORITY_REQUIRED');

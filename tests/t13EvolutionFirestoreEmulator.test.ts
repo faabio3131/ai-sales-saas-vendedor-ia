@@ -457,7 +457,55 @@ describe.skipIf(!enabled)('Evolution real Firestore atomic inbound, CRM and outb
   expect((await db.collection('evolutionAttendanceOutbox').doc(risky.id).get()).exists).toBe(false);
   expect((await db.collection('orderPayments').where('tenantId','==',s.tenantId).get()).empty).toBe(true);
   expect((await db.collection('productionOperations').where('tenantId','==',s.tenantId).get()).empty).toBe(true);
- },60000);
+  // The preceding handoff was deliberate; reset only this isolated fixture.
+  const conv=db.collection('conversations').doc(j.conversationId);
+  await conv.update({handlingMode:'AI'});
+  const confirmation='CONFIRMO PEDIDO '+orderId+' TOTAL 5780 CENTAVOS';
+  const proposal={text:'',source:'CORE_CONFIRM' as const,profileVersion:1,catalogVersion:1};
+  const make=async(label:string,body=confirmation,phone=sender)=>claim(await event(label,phone,body));
+  const reject=async(label:string,body=confirmation,phone=sender)=>{
+   const c=await make(label,body,phone);
+   await expect(worker.reserve(c,proposal,auth,Date.now())).rejects.toMatchObject({code:'AUTONOMY_CORE_AUTHORITY_CHANGED'});
+   expect((await db.collection('evolutionAttendanceOutbox').doc(c.id).get()).exists).toBe(false);
+   expect((await db.collection('orders').doc(orderId).get()).get('status')).toBe('DRAFT');
+   await worker.finish(c,'SUPPRESSED',Date.now());
+  };
+  await reject('confirm_without_allowlist');
+  await pol.update({version:2,allowedTools:['ORDER_DRAFT','ORDER_CONFIRM']});
+  await sub.update({planCode:'BASIC'});await reject('confirm_basic');await sub.update({planCode:'PREMIUM'});
+  await reject('confirm_wrong_total',confirmation.replace('5780','5781'));
+  await reject('confirm_other_customer',confirmation,ownerPhone==='5511666666666'?'5511555555555':'5511666666666');
+  await out.update({status:'UNKNOWN'});await reject('confirm_uncertain_draft_send');await out.update({status:'SENT'});
+  await conf.update({version:2});await reject('confirm_changed_delivery');await conf.update({version:1});
+  const originalProof=db.collection('governanceToolReceipts').doc(id);
+  await originalProof.update({status:'REVIEW_REQUIRED'});await reject('confirm_unverified_receipt');await originalProof.update({status:'COMPLETED'});
+  const originalMessage=db.collection('messages').doc('evo_'+attendanceHash(s.tenantId,s.unitId,'out','core_synthetic'));
+  const originalText=(await originalMessage.get()).get('text');
+  await originalMessage.update({text:'forged'});await reject('confirm_unverified_outbound');await originalMessage.update({text:originalText});
+  // Distinct service policies and the provider-issued draft proof are both necessary.
+  const confirmed=await make('confirm_positive');
+  const decisions=await settleConcurrent('core-confirm-same-job',[worker.reserve(confirmed,proposal,auth,Date.now()),worker.reserve(confirmed,proposal,auth,Date.now())]);
+  const accepted=decisions.find(x=>typeof x==='object');
+  expect(decisions.filter(x=>x==='STALE')).toHaveLength(1);
+  if(!accepted||typeof accepted==='string')throw Error('missing confirmation reservation');
+  const confirmId=receiptId(s,'core_confirm_'+confirmed.id),confirmationOut=db.collection('evolutionAttendanceOutbox').doc(confirmed.id);
+  const final=(await db.collection('orders').doc(orderId).get()).data() as Order;
+  expect(final).toMatchObject({...s,id:orderId,status:'CONFIRMED',version:2,totalMinor:5780,customerConfirmation:{kind:'CUSTOMER_MESSAGE',evidenceRef:'conversation:'+confirmed.conversationId+':'+confirmed.messageId,totalMinor:5780,verifiedBy:order.createdBy},paymentState:'NOT_REQUESTED',productionState:'NOT_DISPATCHED'});
+  expect((await db.collection('governanceToolReceipts').doc(confirmId).get()).data()).toMatchObject({tool:'ORDER_CONFIRM',actorKind:'SERVICE',sourceEventId:confirmed.id,status:'COMPLETED',result:{orderId,version:2,status:'CONFIRMED',totalMinor:5780}});
+  expect((await confirmationOut.get()).data()).toMatchObject({status:'RESERVED',text:accepted.text,coreConfirm:{orderId,receiptId:confirmId,orderVersion:2,policyVersion:2,draftEventId:j.id,capabilityVersion:1}});
+  expect(accepted.text).toContain('confirmado');
+  await authority.verifyConfirmSend(db,confirmed,(await confirmationOut.get()).get('coreConfirm'),accepted.text,Date.now());
+  await pol.update({version:3});
+  await expect(authority.verifyConfirmSend(db,confirmed,(await confirmationOut.get()).get('coreConfirm'),accepted.text,Date.now())).rejects.toMatchObject({code:'AUTONOMY_CORE_AUTHORITY_CHANGED'});
+  await pol.update({version:2});
+  await worker.finish(confirmed,'SENT',Date.now(),'confirm_synthetic');
+  const replay=await make('confirm_replay');
+  await expect(worker.reserve(replay,proposal,auth,Date.now())).rejects.toMatchObject({code:'AUTONOMY_CORE_AUTHORITY_CHANGED'});
+  await worker.finish(replay,'SUPPRESSED',Date.now());
+  expect((await orders()).size).toBe(1);expect((await receipts()).size).toBe(2);
+  expect((await db.collection('orderPayments').where('tenantId','==',s.tenantId).get()).empty).toBe(true);
+  expect((await db.collection('productionOperations').where('tenantId','==',s.tenantId).get()).empty).toBe(true);
+ },90000);
  it('binds inbound work to the verified session and suppresses old jobs after a new pairing',async()=>{
   const db=getFirestore(ensureFirebaseAdminApp()),s={tenantId:'evo_epoch_'+randomUUID().replace(/-/g,''),unitId:'main'};
   const binding=db.collection('merchantEvolutionConnections').doc(channelDocId(s.tenantId,s.unitId));

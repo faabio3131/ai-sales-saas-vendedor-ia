@@ -45,6 +45,27 @@ export async function stageOrderCreation(database:Firestore,tx:Transaction,draft
       tx.set(counterRef,{tenantId:draft.tenantId,unitId:draft.unitId,lastNumber:next});
       return created;
 }
+/** Shared T03 CAS; authority reads must precede this write. */
+export async function stageOrderUpdate(database:Firestore,tx:Transaction,next:Order,expectedVersion:number):Promise<Order>{
+    const ref=database.collection('orders').doc(next.id);
+      const prior=await tx.get(ref);
+      const current=prior.data() as Order|undefined;
+      if(!current||current.tenantId!==next.tenantId||current.unitId!==next.unitId)
+        conflict('ORDER_NOT_CURRENT');
+      if(current.version!==expectedVersion||next.version!==expectedVersion+1)
+        conflict('ORDER_VERSION_CONFLICT');
+      if(current.orderNumber!==next.orderNumber||current.customerId!==next.customerId||
+        current.currency!==next.currency||current.operationMode!==next.operationMode||
+        current.createdBy!==next.createdBy||current.createdAt!==next.createdAt)
+        conflict('ORDER_IMMUTABLE_SCOPE');
+      if(current.status==='CANCELLED'||(current.status==='CONFIRMED'&&next.status!=='CANCELLED')||
+        (current.status==='DRAFT'&&!['DRAFT','CONFIRMED','CANCELLED'].includes(next.status)))
+        conflict('ORDER_TRANSITION_INVALID');
+      if(next.status!=='CANCELLED')await requireEvolutionCustomer(tx,database,current);
+      await requireEvolutionConfirmation(tx,database,current,next);
+      tx.set(ref,next);
+      return next;
+}
 export class FirestoreOrderRepository implements OrderRepository {
   async listByScope(tenantId:string,unitId:string):Promise<Order[]>{
     const snapshot=await db().collection('orders').where('tenantId','==',tenantId)
@@ -73,25 +94,7 @@ export class FirestoreOrderRepository implements OrderRepository {
     return database.runTransaction(tx=>stageOrderCreation(database,tx,draft,idempotencyKey,fingerprint));
   }
   async updateAtomic(next:Order,expectedVersion:number):Promise<Order>{
-    const ref=db().collection('orders').doc(next.id);
-    return db().runTransaction(async tx=>{
-      const prior=await tx.get(ref);
-      const current=prior.data() as Order|undefined;
-      if(!current||current.tenantId!==next.tenantId||current.unitId!==next.unitId)
-        conflict('ORDER_NOT_CURRENT');
-      if(current.version!==expectedVersion||next.version!==expectedVersion+1)
-        conflict('ORDER_VERSION_CONFLICT');
-      if(current.orderNumber!==next.orderNumber||current.customerId!==next.customerId||
-        current.currency!==next.currency||current.operationMode!==next.operationMode||
-        current.createdBy!==next.createdBy||current.createdAt!==next.createdAt)
-        conflict('ORDER_IMMUTABLE_SCOPE');
-      if(current.status==='CANCELLED'||(current.status==='CONFIRMED'&&next.status!=='CANCELLED')||
-        (current.status==='DRAFT'&&!['DRAFT','CONFIRMED','CANCELLED'].includes(next.status)))
-        conflict('ORDER_TRANSITION_INVALID');
-      if(next.status!=='CANCELLED')await requireEvolutionCustomer(tx,db(),current);
-      await requireEvolutionConfirmation(tx,db(),current,next);
-      tx.set(ref,next);
-      return next;
-    });
+    const database=db();
+    return database.runTransaction(tx=>stageOrderUpdate(database,tx,next,expectedVersion));
   }
 }

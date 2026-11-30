@@ -6,11 +6,13 @@ import type {AutonomyPolicy,GovernanceRepository,GovernedToolPorts,HumanApproval
  ToolReceipt,ToolRequest} from './model';
 /** T07 service execution never borrows human roles or grants. Policy and
  * amount are rechecked by the private adapter inside the write transaction. */
-export function machineDraftAllowed(policy:AutonomyPolicy|undefined,s:{tenantId:string;unitId:string},amount:number):boolean{
+function machineOrderAllowed(policy:AutonomyPolicy|undefined,s:{tenantId:string;unitId:string},amount:number,tool:'ORDER_DRAFT'|'ORDER_CONFIRM'):boolean{
  return !!policy&&policy.tenantId===s.tenantId&&policy.unitId===s.unitId&&Number.isSafeInteger(policy.version)&&policy.version>0&&
-  policy.mode==='AUTONOMOUS_GOVERNED'&&Array.isArray(policy.allowedTools)&&policy.allowedTools.includes('ORDER_DRAFT')&&
+  policy.mode==='AUTONOMOUS_GOVERNED'&&Array.isArray(policy.allowedTools)&&policy.allowedTools.includes(tool)&&
   Number.isSafeInteger(policy.maxOrderMinor)&&policy.maxOrderMinor>0&&policy.maxOrderMinor<=100_000_000&&Number.isSafeInteger(amount)&&amount>0&&amount<=policy.maxOrderMinor;
 }
+export const machineDraftAllowed=(policy:AutonomyPolicy|undefined,s:{tenantId:string;unitId:string},amount:number)=>machineOrderAllowed(policy,s,amount,'ORDER_DRAFT');
+export const machineConfirmAllowed=(policy:AutonomyPolicy|undefined,s:{tenantId:string;unitId:string},amount:number)=>machineOrderAllowed(policy,s,amount,'ORDER_CONFIRM');
 export class GovernedAutonomyService{
  constructor(private readonly store:GovernanceRepository,private readonly ports:GovernedToolPorts,
   private readonly clock:()=>Date=()=>new Date()){}

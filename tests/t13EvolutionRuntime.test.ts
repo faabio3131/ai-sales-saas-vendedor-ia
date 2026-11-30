@@ -101,6 +101,12 @@ describe('Evolution composed runtime (isolated ports)',()=>{
   }
   expect(f.send).not.toHaveBeenCalled();
  });
+ it('routes explicit confirmation to the guarded store and refuses an unproven outbound reservation',async()=>{
+  const f=fixture(false,true,'CONFIRMO PEDIDO order_'+'a'.repeat(64)+' TOTAL 2590 CENTAVOS');
+  const result=await createEvolutionAttendanceRuntime(env).runOnce();
+  expect(f.reserve).toHaveBeenCalledWith(expect.objectContaining(s),expect.objectContaining({source:'CORE_CONFIRM',text:'',catalogVersion:1}),expect.anything(),expect.any(Number));
+  expect(f.send).not.toHaveBeenCalled();expect(result.uncertain).toBe(1);
+ });
  it('uses the authorized unit catalog across classification, reservation and final send',async()=>{
   const f=fixture(false,true,'cardápio');
   const r=await createEvolutionAttendanceRuntime(env).runOnce();
