@@ -376,3 +376,7 @@ FH-01 CI #774 SUCCESS 47/47. Candidata FH-02: identidade PSP única entre os qua
 ### FH-03 — continuidade técnica
 
 FH-02 CI #776 SUCCESS 47/47. Candidata FH-03: reconstrução horizontal paralela e paridade T05 de recebimentos, API administrativa, painel, consulta determinística e testes. Sem cutover. FH-04 permanece etapa de escala, rollback e validação cumulativa; Claude Code reservado à certificação integral V1.0.
+
+### FH-04 — escala, paridade e rollback
+
+FH-03 CI #777 tentativa 2 SUCCESS 47/47; #41 segue aberta. Candidata FH-04 implementa leitura paginada/orçamento, diferenças T05, rollback de leitura horizontal independente de T05/T12 e testes de escala interna/HTTP/browser. Runbook FH04_HORIZONTAL_FINANCE_RUNBOOK.md. Não marcar fechamento técnico antes da CI verde do SHA exato; materialização para volumes superiores ao envelope documentado e atribuição histórica comprovada não estão certificadas. Sem troca de autoridade ou alteração de produção. Certificação Claude Code ao final.

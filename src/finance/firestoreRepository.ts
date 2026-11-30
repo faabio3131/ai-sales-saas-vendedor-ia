@@ -83,11 +83,11 @@ export function assertFinanceSourceCompleteness(tenantId:string,unitId:string,or
 }
 export async function readCanonicalFoodSources(database:Firestore,tx:Transaction,tenantId:string,unitId:string,budget?:HorizontalReadBudget){
    if(budget){
-    async function paged<T extends {id:string;tenantId:string;unitId:string}>(collection:string){
-     const page=await readBoundedPages(tx,database.collection(collection).where('tenantId','==',tenantId).where('unitId','==',unitId),HORIZONTAL_READ_LIMITS.sourceRows,budget!);
+    async function paged<T extends {id:string;tenantId:string;unitId:string}>(collection:string,maxRows:number=HORIZONTAL_READ_LIMITS.sourceRows){
+     const page=await readBoundedPages(tx,database.collection(collection).where('tenantId','==',tenantId).where('unitId','==',unitId),maxRows,budget!);
      return page.docs.map(d=>{const row=d.data() as T;if(row.id!==d.id||row.tenantId!==tenantId||row.unitId!==unitId)failed('FINANCE_SCOPE_VIOLATION');return row;});
     }
-    const orders=await paged<Order>('orders'),events=await paged<OutboxRecord>('orderPaymentOutbox'),payments=await paged<OrderPayment>('orderPayments');
+    const orders=await paged<Order>('orders'),events=await paged<OutboxRecord>('orderPaymentOutbox',HORIZONTAL_READ_LIMITS.foodEvents),payments=await paged<OrderPayment>('orderPayments');
     assertFinanceSourceCompleteness(tenantId,unitId,orders,events,payments);return {orders,events,payments};
    }
    const [orders,events,payments]=await Promise.all([

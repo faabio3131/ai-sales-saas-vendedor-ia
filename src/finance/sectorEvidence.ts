@@ -191,7 +191,7 @@ export async function readSectorHistories(db:Firestore,tx:Transaction,s:Scope,bu
     remaining-=current.version;return {doc,current};
    });
    return mapReadBatches(prepared,async({doc,current})=>{
-    const chain=await readBoundedPages(trx,doc.ref.collection('versions'),current.version,budget);
+    const chain=await readBoundedPages(trx,doc.ref.collection('versions'),current.version,budget,HORIZONTAL_READ_LIMITS.pageSize,'FINANCE_HISTORY_VERSION_MISMATCH');
     if(chain.size!==current.version||chain.docs.some(v=>v.id!==String(v.get('version'))))fail('FINANCE_HISTORY_VERSION_MISMATCH');
     return {current,versions:chain.docs.map(d=>d.data() as T)};
    });

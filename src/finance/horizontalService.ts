@@ -108,7 +108,7 @@ export class HorizontalFinanceService{
    // Read the full unit quote history and fiscal transaction events; no
    // legacy unit inference and no amount from the current status alone.
    const paymentRows=await readBoundedPages(tx,db.collection('payments').where('tenantId','==',s.tenantId).where('unitId','==',s.unitId),MAX_RECORDS,readBudget);
-   const allFiscal=await readBoundedPages(tx,db.collection('fiscalPaymentEvents').where('tenantId','==',s.tenantId),MAX_RECORDS,readBudget);
+   const allFiscal=await readBoundedPages(tx,db.collection('fiscalPaymentEvents').where('tenantId','==',s.tenantId),HORIZONTAL_READ_LIMITS.fiscalEvents,readBudget);
    const fiscal=new Map<string,Record<string,unknown>[]>();
    for(const doc of allFiscal.docs){
     const row=doc.data();
@@ -120,7 +120,7 @@ export class HorizontalFinanceService{
    async function chain<T extends {version?:number}>(t:Transaction,doc:QueryDocumentSnapshot,current:T){
     if(!Number.isSafeInteger(current.version)||current.version!<1||current.version!>budget)fail('HORIZONTAL_HISTORY_LIMIT_OR_VERSION');
     budget-=current.version!;
-    const rows=await readBoundedPages(t,doc.ref.collection('versions'),current.version!,readBudget);
+    const rows=await readBoundedPages(t,doc.ref.collection('versions'),current.version!,readBudget,HORIZONTAL_READ_LIMITS.pageSize,'HORIZONTAL_HISTORY_VERSION_INVALID');
     if(rows.size!==current.version||rows.docs.some(d=>d.id!==String(d.get('version'))))fail('HORIZONTAL_HISTORY_VERSION_INVALID');
     return rows.docs.map(d=>d.data() as T).sort((a,b)=>a.version!-b.version!);
    }
@@ -130,7 +130,7 @@ export class HorizontalFinanceService{
     readBudget.beforeRead();const qdoc=await tx.get(db.collection('quotes').doc(p.quoteId)),q=qdoc.data() as Quote|undefined;readBudget.afterRead(1);
     if(!qdoc.exists||!q||q.id!==qdoc.id||!scoped(q,s))fail('HORIZONTAL_QUOTE_HISTORY_INVALID');
     const pv=await chain(tx,doc,p),qv=await chain(tx,qdoc as QueryDocumentSnapshot,q);
-    const items=await readBoundedPages(tx,db.collection('quoteItems').where('tenantId','==',s.tenantId).where('quoteId','==',q.id),100,readBudget);
+    const items=await readBoundedPages(tx,db.collection('quoteItems').where('tenantId','==',s.tenantId).where('quoteId','==',q.id),100,readBudget,HORIZONTAL_READ_LIMITS.pageSize,'HORIZONTAL_QUOTE_ITEMS_INVALID');
     const itemRows=items.docs.map(d=>{const i=d.data() as QuoteItem;if(i.id!==d.id)fail('HORIZONTAL_QUOTE_ITEMS_INVALID');return i;});
     assertQuoteChain(s,q,qv,itemRows);
     return {id:p.id,facts:reconstructQuoteFacts(s,{quote:q,payment:{current:p,versions:pv},fiscalEvents:fiscal.get(p.id)??[]})};
