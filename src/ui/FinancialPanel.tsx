@@ -2,23 +2,12 @@ import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {BarChart3,LockKeyhole,CalendarDays,RefreshCw,Send,Wallet} from 'lucide-react';
 import {financeFailureMessage} from './commercialWorkspaceApi';
 import {CohortFinancialPanel} from './CohortFinancialPanel';
-import {financialScopeMessage,parseFinanceProfile,parseFoodLedgerAccess,readFinanceSource,type FinanceProfile} from './financeWorkspace';
+import {financialScopeMessage,parseFinanceProfile,parseFoodLedgerAccess,readFinanceSource,parseFoodLedgerSnapshot,parseFinancePreferences,parseFinancialAnswer,type FinanceProfile} from './financeWorkspace';
+import type {FinanceSnapshot,FinancialAnswer,FinanceUnitSettings} from '../finance/model';
 type Period='day'|'week'|'month';
-interface FinanceData {
- tenantId:string;unitId:string;generatedAt:string;
- coverage:string;source:string;
- window:{period:Period;timezone:string;startLocalDate:string;endLocalDate:string;startInclusive:string;endExclusive:string;asOf:string};
- metrics:{
-  orderCount:number;grossSalesMinor:number;discountsMinor:number;netSalesMinor:number;
-  confirmedReceiptsMinor:number;refundsMinor:number;netReceiptsMinor:number;
-  pendingReceivablesMinor:number;averageTicketMinor:number;
-  processingFeesMinor:number|null;feeCoverage:string;platformAICostsIncluded:boolean;
-  ranking:Array<{catalogItemId:string;name:string;quantity:number;grossItemSalesMinor:number}>;
- };
- reconciliation:{orders:number;events:number;distinctPayments:number;verifiedEvents:number;errors:number};
-}
-interface Answer {answer:string;source:'DETERMINISTIC_LEDGER';metric:string;snapshot:FinanceData;}
-interface FinancePrefs {tenantId:string;unitId:string;version:number;weekStartsOn:number;}
+type FinanceData=FinanceSnapshot;
+type Answer=FinancialAnswer;
+type FinancePrefs=FinanceUnitSettings;
 const money=(minor:number)=>new Intl.NumberFormat('pt-BR',{
  style:'currency',currency:'BRL',
 }).format(minor/100);
@@ -29,7 +18,8 @@ function api(tenantId:string,unitId:string,suffix:string,init?:RequestInit){
   headers:{'x-tenant-id':tenantId,...(init?.headers??{})},
  });
 }
-function FoodLedgerPanel({tenantId,unitId,role}:{tenantId:string;unitId:string;role:string}){
+function FoodLedgerPanel({profile,role}:{profile:FinanceProfile;role:string}){
+ const {tenantId,unitId}=profile;
  const [period,setPeriod]=useState<Period>('day');
  const [snapshot,setSnapshot]=useState<FinanceData|null>(null);
  const [prefs,setPrefs]=useState<FinancePrefs|null>(null);
@@ -56,11 +46,9 @@ function FoodLedgerPanel({tenantId,unitId,role}:{tenantId:string;unitId:string;r
    const sp=await settings.json() as {ok:boolean;data:FinancePrefs;error?:{code?:string}};
    if(!report.ok||!rp.ok)throw new Error(financeFailureMessage(rp.error?.code));
    if(!settings.ok||!sp.ok)throw new Error(financeFailureMessage(sp.error?.code));
-   if(rp.data?.tenantId!==tenantId||rp.data.unitId!==unitId||rp.data.source!=='CANONICAL_ORDERS_AND_TRANSACTIONAL_PAYMENT_OUTBOX'||rp.data.coverage!=='T03_T04_ORDER_PAYMENTS_ONLY'||rp.data.window?.period!==period||
-      sp.data?.tenantId!==tenantId||sp.data.unitId!==unitId||!Number.isSafeInteger(sp.data.version)||sp.data.version<0||!Number.isInteger(sp.data.weekStartsOn)||sp.data.weekStartsOn<0||sp.data.weekStartsOn>6)
-    throw new Error(financeFailureMessage('FINANCE_SCOPE_VIOLATION'));
+   const preferences=parseFinancePreferences(sp.data,profile),verified=parseFoodLedgerSnapshot(rp.data,profile,period,preferences.weekStartsOn);
    if(ctrl.signal.aborted)return;
-   setSnapshot(rp.data);setPrefs(sp.data);
+   setSnapshot(verified);setPrefs(preferences);
   }).catch((e:unknown)=>{
    if(!ctrl.signal.aborted){
     const safeCodes=['CAPABILITY_EXECUTION_NOT_AUTHORIZED','FINANCE_BUSINESS_PROFILE_REQUIRED','FINANCE_SOURCE_LIMIT_EXCEEDED','FINANCE_SCOPE_VIOLATION','TENANT_ACCESS_DENIED'];
@@ -69,23 +57,23 @@ function FoodLedgerPanel({tenantId,unitId,role}:{tenantId:string;unitId:string;r
    }
   }).finally(()=>{if(!ctrl.signal.aborted)setPending(false);});
   return ()=>ctrl.abort();
- },[admin,tenantId,unitId,period,reload]);
+ },[admin,profile,tenantId,unitId,period,reload]);
  if(!admin)return null;
  async function sendQuestion(e:FormEvent){
   e.preventDefault();
-  if(!validUnit(unitId)||!snapshot||pending||settingsPending||question.trim().length<4||queryPending||questionController.current)return;
-  const epoch=++queryEpoch.current,ctrl=new AbortController();questionController.current=ctrl;
+  if(!validUnit(unitId)||!snapshot||!prefs||pending||settingsPending||question.trim().length<4||queryPending||questionController.current)return;
+  const epoch=++queryEpoch.current,ctrl=new AbortController(),submitted=question;questionController.current=ctrl;
   setAnswer(null);setQueryPending(true);setError(null);
   try{
    const response=await api(tenantId,unitId,'/ask',{
     method:'POST',signal:ctrl.signal,headers:{'content-type':'application/json'},
-    body:JSON.stringify({question,period}),
+    body:JSON.stringify({question:submitted,period}),
    });
    if(!response.ok)throw new Error('Consulta indisponível.');
    const result=await response.json() as {ok:boolean;data:Answer};
-   if(!result.ok||result.data?.source!=='DETERMINISTIC_LEDGER'||result.data.snapshot?.tenantId!==tenantId||result.data.snapshot.unitId!==unitId||result.data.snapshot.source!=='CANONICAL_ORDERS_AND_TRANSACTIONAL_PAYMENT_OUTBOX'||result.data.snapshot.coverage!=='T03_T04_ORDER_PAYMENTS_ONLY')
-    throw new Error('Resultado sem evidência financeira.');
-   if(!ctrl.signal.aborted&&queryEpoch.current===epoch)setAnswer(result.data);
+   if(!result.ok)throw new Error('Resultado sem evidência financeira.');
+   const verified=parseFinancialAnswer(result.data,profile,submitted,prefs.weekStartsOn);
+   if(!ctrl.signal.aborted&&queryEpoch.current===epoch)setAnswer(verified);
   }catch{
    if(!ctrl.signal.aborted&&queryEpoch.current===epoch)setError('Não foi possível responder com dados financeiros verificados.');
   }finally{
@@ -129,7 +117,7 @@ function FoodLedgerPanel({tenantId,unitId,role}:{tenantId:string;unitId:string;r
    <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
     <div className="flex gap-2">
      {(['day','week','month'] as Period[]).map(p=>
-      <button type="button" key={p} disabled={settingsPending} onClick={()=>{if(period!==p){setSnapshot(null);setPrefs(null);setAnswer(null);setPeriod(p);}else{setSnapshot(null);setReload(n=>n+1);}}}
+      <button type="button" key={p} disabled={settingsPending} onClick={()=>{queryEpoch.current++;questionController.current?.abort();setAnswer(null);if(period!==p){setSnapshot(null);setPrefs(null);setPeriod(p);}else{setSnapshot(null);setReload(n=>n+1);}}}
        aria-pressed={p===period}
        className={'rounded-lg px-3 py-2 text-sm '+(p===period?
         'bg-emerald-500 text-slate-950 font-semibold':'bg-slate-800 text-slate-300')}>
@@ -237,7 +225,7 @@ function FinancialUnit({tenantId,unitId,role}:{tenantId:string;unitId:string;rol
    {profile&&<p className="text-sm text-slate-300">Segmento: {sectors[profile.vertical]} · {profile.mode==='NATIVE_OPERATIONS'?'Operação nativa':'Operação integrada'}</p>}</div>
   {pending&&<p role="status" className="text-sm text-slate-300">Verificando perfil e permissões da unidade...</p>}
   {error&&<p role="alert" className="rounded-lg border border-rose-700 p-3 text-sm text-rose-200">{error}</p>}
-  {profile&&<>{profile.vertical==='FOOD_SERVICE'&&(foodAccess?<FoodLedgerPanel tenantId={tenantId} unitId={unitId} role={role}/>:<p className="rounded-lg border border-amber-700 p-3 text-sm text-amber-200">O ledger T05 não está autorizado para esta unidade. Confira os módulos e a assinatura. Os indicadores T12 abaixo não substituem o ledger de recebimentos.</p>)}
+  {profile&&<>{profile.vertical==='FOOD_SERVICE'&&(foodAccess?<FoodLedgerPanel profile={profile} role={role}/>:<p className="rounded-lg border border-amber-700 p-3 text-sm text-amber-200">O ledger T05 não está autorizado para esta unidade. Confira os módulos e a assinatura. Os indicadores T12 abaixo não substituem o ledger de recebimentos.</p>)}
    <CohortFinancialPanel profile={profile}/></>}
  </div>;
 }

@@ -1,5 +1,6 @@
 import {BUSINESS_VERTICALS,type BusinessVertical,type OperationMode} from '../business/model';
-import type {FinancePeriod,FinancialWindow} from '../finance/model';
+import type {FinancePeriod,FinancialWindow,FinanceSnapshot,FinancialAnswer,FinanceUnitSettings} from '../finance/model';
+import {resolveWindow} from '../finance/calendar';
 import type {MultiSectorMetrics} from '../onboarding/report';
 
 export interface FinanceScope{tenantId:string;unitId:string}
@@ -19,6 +20,52 @@ function scoped(value:unknown,scope:FinanceScope){
  return row;
 }
 function nonnegative(value:unknown){return typeof value==='number'&&Number.isSafeInteger(value)&&value>=0;}
+function instant(v:unknown):v is string{return typeof v==='string'&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v;}
+function signed(v:unknown):v is number{return typeof v==='number'&&Number.isSafeInteger(v);}
+function windowMatches(value:unknown,profile:FinanceProfile,period:FinancePeriod,weekStartsOn?:number):FinancialWindow{
+ const w=object(value);
+ if(w.period!==period||w.timezone!==profile.timezone||!instant(w.asOf)||typeof w.anchor!=='string'||
+    typeof w.weekStartsOn!=='number'||!Number.isInteger(w.weekStartsOn)||w.weekStartsOn<0||w.weekStartsOn>6||
+    weekStartsOn!==undefined&&w.weekStartsOn!==weekStartsOn)throw Error('FINANCE_REPORT_CONTEXT_CHANGED');
+ let expected:FinancialWindow;
+ try{expected=resolveWindow({period,anchor:w.anchor,timezone:profile.timezone,weekStartsOn:w.weekStartsOn,now:new Date(w.asOf)});}
+ catch{throw Error('FINANCE_REPORT_CONTEXT_CHANGED');}
+ if(Object.keys(expected).some(k=>w[k]!==expected[k as keyof FinancialWindow]))throw Error('FINANCE_REPORT_CONTEXT_CHANGED');
+ return expected;
+}
+export function parseFinancePreferences(value:unknown,scope:FinanceScope):FinanceUnitSettings{
+ const row=scoped(value,scope);
+ if(!nonnegative(row.version)||!nonnegative(row.weekStartsOn)||Number(row.weekStartsOn)>6)throw Error('FINANCE_RESPONSE_INVALID');
+ return value as FinanceUnitSettings;
+}
+const foodMetricKeys=['orderCount','grossSalesMinor','discountsMinor','netSalesMinor','confirmedReceiptsMinor','refundsMinor','pendingReceivablesMinor','averageTicketMinor'] as const;
+export function parseFoodLedgerSnapshot(value:unknown,profile:FinanceProfile,period:FinancePeriod,weekStartsOn?:number):FinanceSnapshot{
+ const row=scoped(value,profile),m=object(row.metrics),rec=object(row.reconciliation),w=windowMatches(row.window,profile,period,weekStartsOn);
+ if(profile.vertical!=='FOOD_SERVICE'||row.source!=='CANONICAL_ORDERS_AND_TRANSACTIONAL_PAYMENT_OUTBOX'||row.coverage!=='T03_T04_ORDER_PAYMENTS_ONLY'||row.generatedAt!==w.asOf||
+  m.currency!=='BRL'||!foodMetricKeys.every(k=>nonnegative(m[k]))||!signed(m.netReceiptsMinor)||m.processingFeesMinor!==null||
+  m.netAfterProcessingFeesMinor!==null||m.feeCoverage!=='NOT_REPORTED_BY_VERIFIED_PSP_FEED'||m.platformAICostsIncluded!==false||
+  !['orders','events','distinctPayments','verifiedEvents','errors'].every(k=>nonnegative(rec[k]))||rec.errors!==0||!Array.isArray(m.ranking)||m.ranking.length>20)
+   throw Error('FINANCE_RESPONSE_INVALID');
+ const snap=value as FinanceSnapshot,v=snap.metrics,n=snap.reconciliation;
+ if(v.discountsMinor>v.grossSalesMinor||v.netSalesMinor!==v.grossSalesMinor-v.discountsMinor||v.netReceiptsMinor!==v.confirmedReceiptsMinor-v.refundsMinor||
+  v.pendingReceivablesMinor>v.netSalesMinor||v.averageTicketMinor!==(v.orderCount?Math.round(v.netSalesMinor/v.orderCount):0)||
+  !v.orderCount&&(v.netSalesMinor!==0||v.grossSalesMinor!==0||v.ranking.length!==0)||
+  n.orders<v.orderCount||n.distinctPayments>n.orders||n.distinctPayments>n.events||n.verifiedEvents>n.events)
+   throw Error('FINANCE_RESPONSE_INVALID');
+ const ids=new Set<string>();
+ for(const raw of m.ranking){const item=object(raw);if(typeof item.catalogItemId!=='string'||!item.catalogItemId||ids.has(item.catalogItemId)||
+  typeof item.name!=='string'||!item.name.trim()||!nonnegative(item.quantity)||Number(item.quantity)<1||!nonnegative(item.grossItemSalesMinor))
+   throw Error('FINANCE_RESPONSE_INVALID');ids.add(item.catalogItemId);}
+ return snap;
+}
+export function parseFinancialAnswer(value:unknown,profile:FinanceProfile,question:string,weekStartsOn:number):FinancialAnswer{
+ const row=object(value),snapshot=object(row.snapshot),window=object(snapshot.window);
+ if(row.source!=='DETERMINISTIC_LEDGER'||row.question!==question||typeof row.answer!=='string'||!row.answer.trim()||
+  !['grossSales','netSales','confirmedReceipts','netReceipts','refunds','discounts','pendingReceivables','averageTicket','orderCount','topProducts','processingFees'].includes(String(row.metric))||
+  !['day','week','month'].includes(String(window.period)))throw Error('FINANCE_RESPONSE_INVALID');
+ parseFoodLedgerSnapshot(snapshot,profile,window.period as FinancePeriod,weekStartsOn);
+ return value as FinancialAnswer;
+}
 function vertical(value:unknown):value is BusinessVertical{return BUSINESS_VERTICALS.some(v=>v===value);}
 function mode(value:unknown):value is OperationMode{return value==='NATIVE_OPERATIONS'||value==='INTEGRATED_OPERATIONS';}
 export function parseFinanceProfile(value:unknown,scope:FinanceScope):FinanceProfile|null{
@@ -42,10 +89,10 @@ const metricFields={
  services:['appointments','confirmed','completed','noShows','cancelled','completedPricedValueMinor','completedWithoutPrice'],
 } as const;
 export function parseCohortReport(value:unknown,profile:FinanceProfile,period:FinancePeriod):CohortReport{
- const row=scoped(value,profile),window=object(row.window),metrics=object(row.metrics);
+ const row=scoped(value,profile),metrics=object(row.metrics);
+ windowMatches(row.window,profile,period,1);
  if(row.source!=='CANONICAL_CURRENT_STATE_COHORT'||row.vertical!==profile.vertical||row.profileVersion!==profile.version||
-  row.mode!==profile.mode||row.commercialGoLiveAuthorized!==false||window.period!==period||window.timezone!==profile.timezone||
-  !['startLocalDate','endLocalDate','startInclusive','endExclusive','asOf'].every(k=>typeof window[k]==='string'))
+  row.mode!==profile.mode||row.commercialGoLiveAuthorized!==false)
   throw Error('FINANCE_REPORT_CONTEXT_CHANGED');
  const plan=row.plan;
  if(plan!==null){const p=object(plan);if(!['BASIC','STANDARD','PRO','PREMIUM'].includes(String(p.code))||!Array.isArray(p.features)||!p.features.every(x=>typeof x==='string'))throw Error('FINANCE_RESPONSE_INVALID');}
@@ -66,6 +113,7 @@ export function financialScopeMessage(error:unknown):string{
  if(code==='FINANCE_REPORT_CONTEXT_CHANGED')return 'O contexto do relatório mudou. Atualize a unidade antes de consultar novamente.';
  if(code==='REPORT_CAPACITY_SELECT_SHORTER_PERIOD')return 'O limite seguro de registros foi excedido. Selecione um período menor.';
  if(code==='REPORT_PROFILE_REQUIRED')return 'Cadastre um perfil vigente antes de consultar o relatório.';
+ if(code==='REPORT_SOURCE_VERSION_MISMATCH'||code==='REPORT_FINANCIAL_INTEGRITY'||code==='REPORT_SCOPE_CORRUPT')return 'Os registros da unidade precisam de reconciliação. Nenhum total foi apresentado.';
  if(code==='FINANCE_AUTH_DENIED')return 'Acesso não autorizado para esta unidade.';
  return 'Não foi possível verificar a fonte financeira. Nenhum total será estimado.';
 }
@@ -78,7 +126,10 @@ export async function readFinanceSource(scope:FinanceScope,source:'profile'|'foo
  const response=await fetch(url,{credentials:'same-origin',signal,headers:{'x-tenant-id':scope.tenantId}});
  if(response.status===401||response.status===403)throw Error('FINANCE_AUTH_DENIED');
  const body=await response.json() as {ok?:boolean;data?:unknown;error?:{code?:string}};
- if(!response.ok||body?.ok!==true)throw Error(body?.error?.code==='REPORT_CAPACITY_SELECT_SHORTER_PERIOD'?'REPORT_CAPACITY_SELECT_SHORTER_PERIOD':body?.error?.code==='REPORT_PROFILE_REQUIRED'?'REPORT_PROFILE_REQUIRED':'FINANCE_RESPONSE_INVALID');
+ if(!response.ok||body?.ok!==true){
+  const code=body?.error?.code;
+  throw Error(typeof code==='string'&&['REPORT_CAPACITY_SELECT_SHORTER_PERIOD','REPORT_PROFILE_REQUIRED','REPORT_SOURCE_VERSION_MISMATCH','REPORT_FINANCIAL_INTEGRITY','REPORT_SCOPE_CORRUPT'].includes(code)?code:'FINANCE_RESPONSE_INVALID');
+ }
  return body.data;
 }
 interface MetricItem{label:string;value:number;kind:'money'|'count'}

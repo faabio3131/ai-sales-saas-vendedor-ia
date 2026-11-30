@@ -25,9 +25,12 @@ export class FinancialService {
  }
  async getSettings(ctx:TenantContext,unitId:string):Promise<FinanceUnitSettings>{
   const s=this.scope(ctx,unitId);
-  return (await this.settings.get(s.tenantId,s.unitId))??{
-   ...s,version:0,weekStartsOn:1,updatedAt:'',updatedBy:'',
-  };
+  const current=await this.settings.get(s.tenantId,s.unitId);
+  if(!current)return {...s,version:0,weekStartsOn:1,updatedAt:'',updatedBy:''};
+  if(current.tenantId!==s.tenantId||current.unitId!==s.unitId||!Number.isSafeInteger(current.version)||current.version<1||
+   !Number.isInteger(current.weekStartsOn)||current.weekStartsOn<0||current.weekStartsOn>6)
+   fail('FINANCE_SETTINGS_INTEGRITY','CONFLICT');
+  return current;
  }
  async setSettings(ctx:TenantContext,unitId:string,input:unknown):Promise<FinanceUnitSettings>{
   const s=this.scope(ctx,unitId);

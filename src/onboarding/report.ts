@@ -106,7 +106,7 @@ export async function multisectorReport(ctx:TenantContext,u:string,raw:unknown){
   const valid=grant&&ap.get('tenantId')===s.tenantId&&ap.get('unitId')===s.unitId&&
    Number.isSafeInteger(grant.version)&&grant.version>0&&grant.version===ap.get('latestVersion')&&grant.schemaVersion===1&&grant.templateVersion===1&&
    grant.tenantId===s.tenantId&&grant.unitId===s.unitId&&grant.vertical===profile.capabilityRegistry.vertical&&grant.operationMode===profile.capabilityRegistry.operationMode&&grant.state==='ENABLED_INTERNAL'&&
-   template?.vertical===grant.vertical&&Array.isArray(grant.enabledCapabilities)&&grant.enabledCapabilities.every(c=>template.capabilities.includes(c)&&capabilityManifest(c)?.maturity==='READY_INTERNAL');
+   !!template&&template.vertical===grant.vertical&&Array.isArray(grant.enabledCapabilities)&&grant.enabledCapabilities.every(c=>template.capabilities.includes(c)&&capabilityManifest(c)?.maturity==='READY_INTERNAL');
   const retailRoot=db.collection('retailUnits').doc(k),scheduleRoot=db.collection('schedulingUnits').doc(k);
   const [retailFence,scheduleFence]=await Promise.all([tx.get(retailRoot),tx.get(scheduleRoot)]);
   for(const fence of [retailFence,scheduleFence])if(fence.exists&&(fence.get('tenantId')!==s.tenantId||fence.get('unitId')!==s.unitId))return reject('REPORT_SCOPE_CORRUPT','INTERNAL');

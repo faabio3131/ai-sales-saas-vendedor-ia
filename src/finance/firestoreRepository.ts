@@ -100,7 +100,8 @@ export class FirestoreFinanceSettingsRepository implements FinanceSettingsReposi
  async get(t:string,u:string):Promise<FinanceUnitSettings|null>{
   const doc=await db().collection('financeUnitSettings').doc(key(t,u)).get();
   const entry=doc.data() as FinanceUnitSettings|undefined;
-  return entry?.tenantId===t&&entry.unitId===u?entry:null;
+  if(doc.exists&&(!entry||entry.tenantId!==t||entry.unitId!==u))failed('FINANCE_SETTINGS_INTEGRITY');
+  return entry??null;
  }
  async update(next:FinanceUnitSettings,expectedVersion:number):Promise<FinanceUnitSettings>{
   const ref=db().collection('financeUnitSettings').doc(key(next.tenantId,next.unitId));
