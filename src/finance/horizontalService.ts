@@ -129,9 +129,8 @@ export class HorizontalFinanceService{
     if(!scoped(p,s)||p.id!==doc.id||!p.quoteId||p.quoteId.includes('/'))fail('HORIZONTAL_SCOPE_MISMATCH');
     const qdoc=await tx.get(db.collection('quotes').doc(p.quoteId)),q=qdoc.data() as Quote|undefined;
     if(!qdoc.exists||!q||q.id!==qdoc.id||!scoped(q,s))fail('HORIZONTAL_QUOTE_HISTORY_INVALID');
-    const [pv,qv,items]=await Promise.all([chain(tx,doc,p),
-     chain(tx,qdoc as QueryDocumentSnapshot,q),
-     tx.get(db.collection('quoteItems').where('tenantId','==',s.tenantId).where('quoteId','==',q.id).limit(101))]);
+    const pv=await chain(tx,doc,p),qv=await chain(tx,qdoc as QueryDocumentSnapshot,q);
+    const items=await tx.get(db.collection('quoteItems').where('tenantId','==',s.tenantId).where('quoteId','==',q.id).limit(101));
     const itemRows=items.docs.map(d=>{const i=d.data() as QuoteItem;if(i.id!==d.id)fail('HORIZONTAL_QUOTE_ITEMS_INVALID');return i;});
     assertQuoteChain(s,q,qv,itemRows);
     facts.push(...reconstructQuoteFacts(s,{quote:q,payment:{current:p,versions:pv},fiscalEvents:fiscal.get(p.id)??[]}));

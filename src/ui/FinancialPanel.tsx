@@ -2,6 +2,7 @@ import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {BarChart3,LockKeyhole,CalendarDays,RefreshCw,Send,Wallet} from 'lucide-react';
 import {financeFailureMessage} from './commercialWorkspaceApi';
 import {CohortFinancialPanel} from './CohortFinancialPanel';
+import {HorizontalFinancialPanel} from './HorizontalFinancialPanel';
 import {financialScopeMessage,parseFinanceProfile,parseFoodLedgerAccess,readFinanceSource,parseFoodLedgerSnapshot,parseFinancePreferences,parseFinancialAnswer,type FinanceProfile} from './financeWorkspace';
 import type {FinanceSnapshot,FinancialAnswer,FinanceUnitSettings} from '../finance/model';
 type Period='day'|'week'|'month';
@@ -226,6 +227,7 @@ function FinancialUnit({tenantId,unitId,role}:{tenantId:string;unitId:string;rol
   {pending&&<p role="status" className="text-sm text-slate-300">Verificando perfil e permissões da unidade...</p>}
   {error&&<p role="alert" className="rounded-lg border border-rose-700 p-3 text-sm text-rose-200">{error}</p>}
   {profile&&<>{profile.vertical==='FOOD_SERVICE'&&(foodAccess?<FoodLedgerPanel profile={profile} role={role}/>:<p className="rounded-lg border border-amber-700 p-3 text-sm text-amber-200">O ledger T05 não está autorizado para esta unidade. Confira os módulos e a assinatura. Os indicadores T12 abaixo não substituem o ledger de recebimentos.</p>)}
+   <HorizontalFinancialPanel key={JSON.stringify([profile.tenantId,profile.unitId,profile.version])} profile={profile}/>
    <CohortFinancialPanel profile={profile}/></>}
  </div>;
 }

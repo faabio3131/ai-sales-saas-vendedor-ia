@@ -2,6 +2,7 @@ import {BUSINESS_VERTICALS,type BusinessVertical,type OperationMode} from '../bu
 import type {FinancePeriod,FinancialWindow,FinanceSnapshot,FinancialAnswer,FinanceUnitSettings} from '../finance/model';
 import {resolveWindow} from '../finance/calendar';
 import type {MultiSectorMetrics} from '../onboarding/report';
+import {HORIZONTAL_DOMAINS,HORIZONTAL_METRICS,type HorizontalReport,type LedgerAmounts,type HorizontalAnswer} from '../finance/horizontalModel';
 
 export interface FinanceScope{tenantId:string;unitId:string}
 export interface FinanceProfile extends FinanceScope{version:number;vertical:BusinessVertical;mode:OperationMode;timezone:string}
@@ -147,4 +148,63 @@ export function cohortSections(report:CohortReport):CohortSection[]{
  if(['SERVICES','BEAUTY','HEALTH_SERVICE'].includes(v)||services.appointments>0)sections.push({id:'services',title:'Serviços — atendimentos',description:'Agendamentos cujo início está no período, no estado atual. Preço do serviço não comprova recebimento.',
   items:[count('Atendimentos concluídos',services.completed),count('Faltas',services.noShows),amount('Valor dos atendimentos precificados',services.completedPricedValueMinor),count('Concluídos sem preço registrado',services.completedWithoutPrice)]});
  return sections;
+}
+
+const ledgerKeys=['pspReceiptsMinor','manualReceiptsMinor','refundsMinor','netReceiptsMinor'] as const;
+function validLedgerAmounts(value:unknown):LedgerAmounts{
+ const v=object(value);
+ if(!['pspReceiptsMinor','manualReceiptsMinor','refundsMinor'].every(k=>nonnegative(v[k]))||!signed(v.netReceiptsMinor)||
+  !Number.isSafeInteger(Number(v.pspReceiptsMinor)+Number(v.manualReceiptsMinor))||
+  Number(v.pspReceiptsMinor)+Number(v.manualReceiptsMinor)-Number(v.refundsMinor)!==v.netReceiptsMinor)throw Error('FINANCE_RESPONSE_INVALID');
+ return value as LedgerAmounts;
+}
+export function parseHorizontalReport(value:unknown,profile:FinanceProfile,period:FinancePeriod):HorizontalReport{
+ const row=scoped(value,profile);
+ windowMatches(row.window,profile,period);
+ if(row.source!=='HORIZONTAL_CANONICAL_RECONSTRUCTION'||row.authority!=='PARALLEL_INTERNAL_NOT_CUTOVER'||
+  row.externalCoverage!=='NOT_VERIFIED'||row.legacyAttribution!=='EXCLUDED_UNTIL_PROVEN'||row.commercialGoLiveAuthorized!==false||
+  row.currency!=='BRL'||row.profileVersion!==profile.version||row.vertical!==profile.vertical||row.mode!==profile.mode||
+  !nonnegative(row.legacyPaymentsExcluded)||!nonnegative(row.unitReviewCount)||row.processingFeesMinor!==null||
+  !['MATCH','NOT_APPLICABLE','REVIEW_REQUIRED'].includes(String(row.foodParity))||!Array.isArray(row.domains)||row.domains.length!==HORIZONTAL_DOMAINS.length)
+  throw Error('FINANCE_RESPONSE_INVALID');
+ const seen=new Set<string>(),sum:LedgerAmounts={pspReceiptsMinor:0,manualReceiptsMinor:0,refundsMinor:0,netReceiptsMinor:0};
+ let verified=0,review=false;
+ for(const value of row.domains){
+  const d=object(value),domain=String(d.domain);
+  if(!HORIZONTAL_DOMAINS.some(k=>k===domain)||seen.has(domain)||!['VERIFIED_INTERNAL','REVIEW_REQUIRED','NOT_ENABLED'].includes(String(d.status)))throw Error('FINANCE_RESPONSE_INVALID');
+  seen.add(domain);
+  if(d.status==='VERIFIED_INTERNAL'){
+   const a=validLedgerAmounts(d.amounts);
+   if(!nonnegative(d.eventCount)||domain==='ORDER_PAYMENT'&&row.foodParity!=='MATCH'||!d.eventCount&&ledgerKeys.some(k=>a[k]!==0))throw Error('FINANCE_RESPONSE_INVALID');
+   verified++;
+   for(const k of ledgerKeys){sum[k]+=a[k];if(!Number.isSafeInteger(sum[k]))throw Error('FINANCE_RESPONSE_INVALID');}
+  }else{
+   if(d.amounts!==null||d.eventCount!==null)throw Error('FINANCE_RESPONSE_INVALID');
+   if(d.status==='REVIEW_REQUIRED')review=true;
+   if(domain==='ORDER_PAYMENT'&&row.foodParity!==(d.status==='REVIEW_REQUIRED'?'REVIEW_REQUIRED':'NOT_APPLICABLE'))throw Error('FINANCE_RESPONSE_INVALID');
+  }
+ }
+ if(row.totals!==null){
+  const a=validLedgerAmounts(row.totals);
+  if(!verified||review||ledgerKeys.some(k=>a[k]!==sum[k]))throw Error('FINANCE_RESPONSE_INVALID');
+ }
+ return value as HorizontalReport;
+}
+export function parseHorizontalAnswer(value:unknown,profile:FinanceProfile,question:string):HorizontalAnswer{
+ const row=object(value),report=object(row.report),window=object(report.window);
+ if(row.question!==question||!HORIZONTAL_METRICS.some(m=>m===row.metric)||!['day','week','month'].includes(String(window.period)))throw Error('FINANCE_RESPONSE_INVALID');
+ const verified=parseHorizontalReport(report,profile,window.period as FinancePeriod);
+ const metric=row.metric;
+ const expected=metric==='processingFees'||!verified.totals?null:verified.totals[metric==='pspReceipts'?'pspReceiptsMinor':metric==='manualReceipts'?'manualReceiptsMinor':metric==='refunds'?'refundsMinor':'netReceiptsMinor'];
+ if(row.valueMinor!==expected)throw Error('FINANCE_RESPONSE_INVALID');
+ return value as HorizontalAnswer;
+}
+export async function readHorizontal(scope:FinanceScope,signal:AbortSignal,period:FinancePeriod,question?:string){
+ const url='/api/finance-horizontal/units/'+encodeURIComponent(scope.unitId)+(question===undefined?'/report?period='+period:'/ask');
+ const response=await fetch(url,{credentials:'same-origin',signal,headers:{'x-tenant-id':scope.tenantId,...(question===undefined?{}:{'content-type':'application/json'})},
+  ...(question===undefined?{}:{method:'POST',body:JSON.stringify({question,period})})});
+ if(response.status===401||response.status===403)throw Error('FINANCE_AUTH_DENIED');
+ const body=await response.json() as {ok?:boolean;data?:unknown};
+ if(!response.ok||body?.ok!==true)throw Error('FINANCE_RESPONSE_INVALID');
+ return body.data;
 }
