@@ -73,7 +73,18 @@ export function buildSalesPreparation(source:FiscalSourceSnapshot,facts:SaleComm
  new Date(review.issuedAt).toISOString()!==review.issuedAt||Date.parse(review.issuedAt)>Date.now()||
  !Array.isArray(review.lineMappings)||review.lineMappings.length!==facts.lines.length)
   return fail('NFCORE_SALE_REVIEW_INVALID');
- const mappings=review.lineMappings;
+ const items=allocateSaleLines(source,facts,review.lineMappings);
+ return {contract_version:SALES_PREPARATION_CONTRACT,
+  source:{tenant_id:source.tenantId,unit_id:source.unitId,snapshot_id:source.id,fingerprint:source.sourceFingerprint,amount_minor:source.amountMinor,currency:'BRL'},
+  document_kind:kind,issued_at:review.issuedAt,jurisdiction:{state_code:review.stateCode,municipality_ibge_code:review.municipalityIbgeCode},
+  policy_sha256:review.policySha256,recipient:recipient(review.recipient,kind),items,payments:[{method:'pix',amount:cents(source.amountMinor)}],change_amount:'0.00'};
+}
+/** Shared exact monetary allocation; no tax or recipient inference. */
+export function allocateSaleLines(source:FiscalSourceSnapshot,facts:SaleCommercialFacts,lineMappings:unknown):SaleLine[]{
+ if(!amount(source.amountMinor)||source.amountMinor===0||!amount(facts.discountMinor)||!amount(facts.freightMinor)||
+  !Array.isArray(facts.lines)||facts.lines.length<1||facts.lines.length>500||
+  !Array.isArray(lineMappings)||lineMappings.length!==facts.lines.length)return fail('NFCORE_SALE_AMOUNT_INVALID');
+ const mappings=lineMappings;
  const discounts:number[]=[],freights:number[]=[],gross:number[]=[];
  const items:SaleLine[]=facts.lines.map((line,i)=>{
   const m=mappings[i];
@@ -90,10 +101,7 @@ export function buildSalesPreparation(source:FiscalSourceSnapshot,facts:SaleComm
  if(sum(discounts)!==facts.discountMinor||sum(freights)!==facts.freightMinor||
  sum(gross)-facts.discountMinor+facts.freightMinor!==source.amountMinor)
   return fail('NFCORE_SALE_AMOUNT_INVALID','CONFLICT');
- return {contract_version:SALES_PREPARATION_CONTRACT,
-  source:{tenant_id:source.tenantId,unit_id:source.unitId,snapshot_id:source.id,fingerprint:source.sourceFingerprint,amount_minor:source.amountMinor,currency:'BRL'},
-  document_kind:kind,issued_at:review.issuedAt,jurisdiction:{state_code:review.stateCode,municipality_ibge_code:review.municipalityIbgeCode},
-  policy_sha256:review.policySha256,recipient:recipient(review.recipient,kind),items,payments:[{method:'pix',amount:cents(source.amountMinor)}],change_amount:'0.00'};
+ return items;
 }
 const statuses=['ready_to_transmit','transmitting','authorized','rejected','contingency','contingency_pending','cancel_requested','cancelled','error'];
 export function parseSalesPreparationReceipt(raw:unknown,request:SalesPreparationRequest,correlationId:string):SalesPreparationReceipt{

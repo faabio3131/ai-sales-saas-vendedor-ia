@@ -106,3 +106,20 @@ export function parseGovernedPreparation(v:unknown,c:GovernedPreparationCommand,
   {source:expected.request.source,document_kind:expected.documentKind} as Parameters<typeof parseSalesPreparationReceipt>[1],correlationId);
  return {...result,review:reference};
 }
+
+/** Current NFCore policy metadata, not authorization to prepare or issue. */
+export type GovernedPolicy={
+ contract_version:typeof GOVERNANCE_CONTRACT;kind:'policy';document_kind:'nfe'|'nfce'|'nfse';
+ policy_id:string;version:number;policy_sha256:string;
+ issuer_profile_id?:string;issuer_profile_version?:number;products?:Record<string,{version:number}>;
+};
+export function parseGovernedPolicy(v:unknown,kind:GovernedPolicy['document_kind']):GovernedPolicy{
+ const base=['contract_version','kind','document_kind','policy_id','version','policy_sha256'];
+ if(!object(v)||!fields(v,kind==='nfse'?base:[...base,'issuer_profile_id','issuer_profile_version','products'])||
+  v.contract_version!==GOVERNANCE_CONTRACT||v.kind!=='policy'||v.document_kind!==kind||!text(v.policy_id,512)||
+  !version(v.version)||!hex(v.policy_sha256))return fail('NFCORE_GOVERNED_POLICY_INVALID','PROVIDER');
+ if(kind!=='nfse'&&(!text(v.issuer_profile_id,512)||!version(v.issuer_profile_version)||!object(v.products)||
+  Object.entries(v.products).some(([k,val])=>!id(k)||!object(val)||!fields(val,['version'])||!version(val.version))))
+  return fail('NFCORE_GOVERNED_POLICY_INVALID','PROVIDER');
+ return v as unknown as GovernedPolicy;
+}

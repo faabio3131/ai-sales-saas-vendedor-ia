@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {ApplicationError} from '../infrastructure/errors';
 import {SALES_PREPARATION_CONTRACT,parseSalesPreparationReceipt,type SalesPreparationRequest,type SalesPreparationReceipt} from './nfcoreSaleContract';
 
-import {GOVERNANCE_CONTRACT,governedSource,parseGovernedRecord,parseGovernedPreparation,requireApprovedReview,validateGovernedCommand,validateGovernedProposal,type RegistryKind,type GovernedRecord,type GovernedProposal,type GovernedPreparationCommand,type GovernedPreparationReceipt} from './nfcoreGovernanceContract';
+import {GOVERNANCE_CONTRACT,governedSource,parseGovernedRecord,parseGovernedPreparation,requireApprovedReview,validateGovernedCommand,validateGovernedProposal,type RegistryKind,type GovernedRecord,type GovernedProposal,type GovernedPreparationCommand,type GovernedPreparationReceipt,parseGovernedPolicy,type GovernedPolicy} from './nfcoreGovernanceContract';
 
 /** NFCore Bridge 1.1.0 transport; capability payload version 1.0.0.
  * Provider runtime at 3b13071e accepts prepared references, not neutral issuance
@@ -146,6 +146,12 @@ export class NFCoreBridge {
    fiscalError('NFCORE_SALE_REVIEW_BINDING_INVALID','CONFLICT');
   const r=await this.post('/v1/sales/preparations',request,200,key);
   return parseSalesPreparationReceipt(r.raw,request,r.correlationId);
+ }
+ async governedPolicy(scope:BridgeScope,kind:FiscalKind):Promise<GovernedPolicy>{
+  this.assertGovernedSales(scope);
+  if(!['nfe','nfce','nfse'].includes(kind))fiscalError('NFCORE_GOVERNED_QUERY_INVALID');
+  const r=await this.post('/v1/fiscal-registry/records/query',{contract_version:GOVERNANCE_CONTRACT,kind:'policy',external_id:kind},200);
+  return parseGovernedPolicy(r.raw,kind);
  }
  async governedRecord(scope:BridgeScope,kind:RegistryKind,externalId:string):Promise<GovernedRecord>{
   this.assertGovernedSales(scope);

@@ -1,7 +1,7 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {ApplicationError} from '../infrastructure/errors';
 import {buildSalesPreparation,type SaleCommercialFacts,type SalesPreparationRequest,type SalesPreparationReceipt} from './nfcoreSaleContract';
-import {buildGovernedPreparation,sameGovernedRef,type GovernedPreparationCommand,type GovernedPreparationReceipt} from './nfcoreGovernanceContract';
+import {buildGovernedPreparation,sameGovernedRef,type GovernedPreparationCommand,type GovernedPreparationReceipt,type GovernedRecord,type GovernedRef} from './nfcoreGovernanceContract';
 import type {Firestore,Transaction} from 'firebase-admin/firestore';
 import type {OrderPayment} from '../orderPayments/model';
 import type {Order} from '../orders/model';
@@ -19,6 +19,14 @@ export interface FiscalSourceSelector extends BridgeScope{domain:FiscalSourceDom
 export interface FiscalCapabilityObservation extends BridgeScope {
  id:string;sourceSnapshotId:string;sourceFingerprint:string;environment:'homologation';jurisdiction:FiscalJurisdiction;
  receipt:CapabilityReceipt;observedAt:string;automaticIssuanceAuthorized:false;externalFiscalDocumentId:null;
+}
+/** Read-only commercial facts; service price is not proof of full settlement. */
+export interface FiscalReviewSource {
+ snapshot:FiscalSourceSnapshot;facts:SaleCommercialFacts|null;serviceId:string|null;
+}
+export interface FiscalReviewLink extends BridgeScope{
+ sourceSnapshotId:string;sourceFingerprint:string;documentKind:'nfe'|'nfce'|'nfse';
+ draft:GovernedRef;actorId:string;proposalDigest:string;
 }
 export interface FiscalSourceJournal {
  capture(selector:FiscalSourceSelector):Promise<FiscalSourceSnapshot>;
@@ -51,7 +59,7 @@ function requireSame(a:FiscalSourceSnapshot,b:FiscalSourceSnapshot):void{
  * status or provider credentials. The active rules deny direct client access. */
 export class FirestoreNFCoreJournal implements FiscalSourceJournal{
  constructor(private readonly db:Firestore){}
- private async read(tx:Transaction,s:FiscalSourceSelector,sale?:{facts?:SaleCommercialFacts}):Promise<FiscalSourceSnapshot>{
+ private async read(tx:Transaction,s:FiscalSourceSelector,sale?:{facts?:SaleCommercialFacts;serviceId?:string}):Promise<FiscalSourceSnapshot>{
   validateSourceSelector(s);
   if(s.domain==='QUOTE_SALE'){
    const h=(await tx.get(this.db.collection('salesFiscalHandoffs').doc(s.recordId))).data() as SalesFiscalHandoff|undefined;
@@ -113,6 +121,7 @@ export class FirestoreNFCoreJournal implements FiscalSourceJournal{
    const derived=bookingFiscalIntent(b);
    if(derived.id!==i.id||derived.classificationState!==i.classificationState||derived.settlementEvidence!==i.settlementEvidence)
     return fiscalError('NFCORE_SOURCE_CHANGED','CONFLICT');
+   if(sale&&validId(b.serviceId))sale.serviceId=b.serviceId;
    return {...multisectorSource(i),sourceFingerprint:fiscalSourceDigest([i.sourceFingerprint,b.serviceId,b.pack??null,b.deposit,b.updatedAt])};
   }
  }
@@ -122,6 +131,43 @@ export class FirestoreNFCoreJournal implements FiscalSourceJournal{
    const old=(await tx.get(ref)).data() as FiscalSourceSnapshot|undefined;
    if(old)requireSame(old,current);else tx.create(ref,current);
    return current;
+  });
+ }
+ /** Read the source and freeze the same immutable snapshot used by preparation.
+  * The browser never supplies quantity, price, settlement or fingerprint authority. */
+ async captureReviewSource(s:FiscalSourceSelector):Promise<FiscalReviewSource>{
+  return this.db.runTransaction(async tx=>{
+   const detail:{facts?:SaleCommercialFacts;serviceId?:string}={};
+   const snapshot=await this.read(tx,s,detail),ref=this.db.collection('nfcoreSourceSnapshots').doc(snapshot.id);
+   const old=(await tx.get(ref)).data() as FiscalSourceSnapshot|undefined;
+   if(old)requireSame(old,snapshot);else tx.create(ref,snapshot);
+   return {snapshot,facts:detail.facts??null,serviceId:detail.serviceId??null};
+  });
+ }
+ async saveReviewLink(s:FiscalSourceSelector,expected:FiscalSourceSnapshot,link:FiscalReviewLink):Promise<void>{
+  await this.db.runTransaction(async tx=>{
+   const current=await this.read(tx,s);requireSame(current,expected);
+   if(link.tenantId!==s.tenantId||link.unitId!==s.unitId||link.sourceSnapshotId!==current.id||
+    link.sourceFingerprint!==current.sourceFingerprint||link.draft.external_id!==current.id||
+    !validId(link.actorId)||!current.eligibleKinds.includes(link.documentKind))return fiscalError('NFCORE_REVIEW_LINK_INVALID','CONFLICT');
+   const ref=this.db.collection('nfcoreSourceSnapshots').doc(current.id).collection('governedReviewLinks').doc(String(link.draft.version));
+   const prior=(await tx.get(ref)).data() as FiscalReviewLink|undefined;
+   if(prior&&fiscalSourceDigest(prior)!==fiscalSourceDigest(link))return fiscalError('NFCORE_REVIEW_LINK_CONFLICT','CONFLICT');
+   if(!prior)tx.create(ref,link);
+  });
+ }
+ async approvedReviewLink(s:FiscalSourceSelector,expected:FiscalSourceSnapshot,record:GovernedRecord):Promise<FiscalReviewLink>{
+  return this.db.runTransaction(async tx=>{
+   const current=await this.read(tx,s);requireSame(current,expected);
+   if(record.kind!=='review'||record.external_id!==current.id||record.state!=='approved'||record.version<2||
+    Date.parse(record.expires_at)<=Date.now())return fiscalError('NFCORE_GOVERNED_REVIEW_UNAVAILABLE','CONFLICT');
+   const ref=this.db.collection('nfcoreSourceSnapshots').doc(current.id).collection('governedReviewLinks').doc(String(record.version-1));
+   const link=(await tx.get(ref)).data() as FiscalReviewLink|undefined;
+   if(!link||link.tenantId!==s.tenantId||link.unitId!==s.unitId||link.sourceSnapshotId!==current.id||
+    link.sourceFingerprint!==current.sourceFingerprint||link.draft.external_id!==current.id||
+    link.draft.version+1!==record.version||link.draft.pin!==record.previous_pin||
+    !current.eligibleKinds.includes(link.documentKind))return fiscalError('NFCORE_REVIEW_LINK_REQUIRED','CONFLICT');
+   return link;
   });
  }
  /** Reserve the immutable reviewed payload before HTTP. An ambiguous preparation
