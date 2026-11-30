@@ -19,7 +19,8 @@ import {machineDraftAllowed,machineConfirmAllowed} from './service';
 import {deny,receiptId,hashRequest,validateToolRequest} from './validation';
 import type {AutonomyPolicy,ToolReceipt} from './model';
 import {pilotLiveFeatureEnabled} from '../operations/pilotFlags';
-import {coreConfirmationPaymentText,prepareCorePayment,verifyCorePaymentReply} from './evolutionCorePayment';
+import {coreConfirmationPaymentText,prepareCorePayment,verifyCorePaymentReply,runCoreProductionRelease,releaseCoreProduction} from './evolutionCorePayment';
+import type {ProductionAdapterRegistry} from '../fulfillment/model';
 import type {OrderPaymentService} from '../orderPayments/service';
 
 function fail():never{return deny('AUTONOMY_CORE_AUTHORITY_CHANGED','CONFLICT');}
@@ -249,6 +250,13 @@ export class EvolutionCoreDraftAuthority{
   * The T04 service, not the conversational model, owns PSP IO. */
  async preparePayment(db:Firestore,j:AttendanceJob,reply:AttendanceReply,auth:AttendanceAuthorization,payments:Pick<OrderPaymentService,'createForService'>,now:number):Promise<AttendanceReply>{
   return prepareCorePayment(db,j,reply,auth,payments,this.principal,this.env,now);
+ }
+ /** Only the same private service can consume a scheduled release. */
+ async releaseProduction(db:Firestore,id:string,adapters:ProductionAdapterRegistry,now:number){
+  return releaseCoreProduction(db,id,adapters,this.principal,this.env,now);
+ }
+ async runProductionRelease(db:Firestore,adapters:ProductionAdapterRegistry,now:number,limit=10){
+  return runCoreProductionRelease(db,adapters,this.principal,this.env,now,limit);
  }
  async verifyPaymentReply(db:Firestore,tx:Transaction,j:AttendanceJob,raw:unknown,text:string,now:number,phase:'REPLY'|'SEND'):Promise<void>{
   return verifyCorePaymentReply(db,tx,j,raw,text,this.principal,this.env,now,phase);

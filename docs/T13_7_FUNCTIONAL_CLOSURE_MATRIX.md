@@ -113,3 +113,7 @@ ORDER_CONFIRM: base 2a4e2032, CI #765 SUCCESS (47/47, 733 testes principais, 114
 ### Correção de regressão de cobertura — CI #766
 
 CI 46336238831 no HEAD b4a3435e: build, typecheck, Semgrep e 228 testes da suíte de autoridade passaram; gate de branches do runtime Evolution reprovou (81,52% / mínimo 82%). Adicionados testes de composição do runtime: delegação a autoridade privada, revalidação do binding, verificação transacional antes de enviar, metadados ausentes/adulterados, falha de verificação/Firestore e rejeição de prova inserida em resposta não financeira. Nenhum gate ou regra de produção alterado. Nova CI integral obrigatória, sem certificação antecipada.
+
+## T13.7 — PRODUCTION_RELEASE (candidata)
+
+CI #767 / b2d07bf3 SUCCESS 47/47, 856 testes principais (55 condicionais), branches global 56,17%, runtime 87,26% (mínimo 82%), 15/15 Firestore Evolution, corrida PAYMENT_CREATE uma vitória/uma rejeição de autoridade, SDK 24/24 e zero rejeições terminais; 104 avisos de contenção #41. Gate PAYMENT_CREATE superado. Incremento autorizado: scheduler privado em recibo T07 concluído, liberação após prova financeira e de atendimento, espera limitada, T06 compartilhado e transação de produção + recibo + outbox, nativo/ACK integrado, testes sintéticos e corrida Firestore. Registros anteriores sem agendamento ficam para revisão, sem backfill automático. Nenhuma cobrança/deploy/IAM/flag alterada. PR44 continua Draft. RECOVERY_PREPARE somente após gate técnico do novo HEAD.

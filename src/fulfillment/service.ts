@@ -27,6 +27,49 @@ function event(op:OperationRecord,name:OperationEventName,actorId:string):Operat
    occurredAt:op.updatedAt,actorId,
  };
 }
+/** Shared T06 rules, no actor impersonation or provider side effect. */
+export function prepareProductionRelease(s:{tenantId:string;unitId:string},order:import('../orders/model').Order|null,profile:import('../business/model').BusinessProfileRevision|null,policy:import('./model').UnitFulfillmentSettings|null,catalog:import('../commerce/model').UnitCatalogRevision|null,payment:import('../orderPayments/model').OrderPayment|null,actorId:string,now:string){
+  if(!order||order.status!=='CONFIRMED'||!order.customerConfirmation||
+    order.productionState!=='NOT_DISPATCHED'||order.totalMinor<=0)
+    rejected('FULFILLMENT_ORDER_NOT_CONFIRMED');
+  if(!profile||!profile.capabilityRegistry.capabilities.includes('PRODUCTION')||
+    (order.fulfillment.kind==='DELIVERY'&&!profile.capabilityRegistry.capabilities.includes('DELIVERY')))
+    rejected('FULFILLMENT_CAPABILITY_DISABLED');
+  if(!policy||!catalog||policy.operationMode!==order.operationMode||
+    profile.capabilityRegistry.operationMode!==order.operationMode)
+    rejected('FULFILLMENT_MODE_CHANGED');
+  if(!payment||payment.tenantId!==order.tenantId||payment.unitId!==order.unitId||
+    payment.orderId!==order.id||payment.customerId!==order.customerId||
+    payment.amountMinor!==order.totalMinor)
+    rejected('FULFILLMENT_PAYMENT_REQUIRED');
+  const paid=payment.status==='CONFIRMED'&&order.paymentState==='CONFIRMED'&&
+    ['PSP_GET','OPERATOR_COD'].includes(payment.verificationSource??'');
+  const cod=payment.status==='PENDING'&&order.paymentState==='PENDING'&&
+    ['CASH_ON_DELIVERY','CARD_ON_DELIVERY'].includes(payment.method);
+  if(!paid&&!cod)rejected('FULFILLMENT_PAYMENT_NOT_SETTLED_OR_AUTHORIZED');
+  if(order.fulfillment.kind==='DELIVERY'&&profile.capabilityRegistry.capabilities.includes('DELIVERY')!==true)
+    rejected('FULFILLMENT_DELIVERY_DISABLED');
+  const assessment=assessDelivery(order,policy,catalog);
+  if(order.fulfillment.kind==='DELIVERY'&&assessment.kind!=='DELIVERY')
+    rejected('FULFILLMENT_DELIVERY_NOT_VERIFIED');
+  const operationState:OperationState=policy.operationMode==='NATIVE_OPERATIONS'?
+    'QUEUED':'AWAITING_ACK';
+  const projection=stateProjection(operationState,order.fulfillment.kind);
+  const operation:OperationRecord={
+    ...s,orderId:order.id,customerId:order.customerId,
+    orderNumber:order.orderNumber,version:1,operationMode:order.operationMode,
+    settingsVersion:policy.version,state:operationState,...projection,
+    assessment,fulfillment:order.fulfillment,lines:order.lines,
+    correlationId:id('correlation',order.tenantId,order.unitId,order.id),
+    dispatchIdempotencyKey:id('kitchen-dispatch',order.tenantId,order.unitId,order.id),
+    createdBy:actorId,createdAt:now,updatedAt:now,
+    ...(policy.connectorId?{connectorId:policy.connectorId}:{}),
+  };
+  const initial=event(operation,
+    operationState==='QUEUED'?'OrderReleasedToProduction':'ProductionDispatchRequested',
+    actorId);
+  return {operation,initial,work:operationState==='AWAITING_ACK'?'DISPATCH' as const:'CUSTOMER_NOTICE' as const};
+}
 export class FulfillmentService {
  constructor(private readonly dep:OperationDependencies,
    private readonly clock:()=>Date=()=>new Date()){}
@@ -85,53 +128,14 @@ export class FulfillmentService {
    this.dep.catalog.effective(s.tenantId,s.unitId,now),
    this.dep.payments.byOrder(s.tenantId,s.unitId,orderId),
   ]);
-  if(!order||order.status!=='CONFIRMED'||!order.customerConfirmation||
-    order.productionState!=='NOT_DISPATCHED'||order.totalMinor<=0)
-    rejected('FULFILLMENT_ORDER_NOT_CONFIRMED');
-  if(!profile||!profile.capabilityRegistry.capabilities.includes('PRODUCTION')||
-    (order.fulfillment.kind==='DELIVERY'&&!profile.capabilityRegistry.capabilities.includes('DELIVERY')))
-    rejected('FULFILLMENT_CAPABILITY_DISABLED');
-  if(!policy||!catalog||policy.operationMode!==order.operationMode||
-    profile.capabilityRegistry.operationMode!==order.operationMode)
-    rejected('FULFILLMENT_MODE_CHANGED');
-  if(!payment||payment.tenantId!==order.tenantId||payment.unitId!==order.unitId||
-    payment.orderId!==order.id||payment.customerId!==order.customerId||
-    payment.amountMinor!==order.totalMinor)
-    rejected('FULFILLMENT_PAYMENT_REQUIRED');
-  const paid=payment.status==='CONFIRMED'&&order.paymentState==='CONFIRMED'&&
-    ['PSP_GET','OPERATOR_COD'].includes(payment.verificationSource??'');
-  const cod=payment.status==='PENDING'&&order.paymentState==='PENDING'&&
-    ['CASH_ON_DELIVERY','CARD_ON_DELIVERY'].includes(payment.method);
-  if(!paid&&!cod)rejected('FULFILLMENT_PAYMENT_NOT_SETTLED_OR_AUTHORIZED');
-  if(order.fulfillment.kind==='DELIVERY'&&profile.capabilityRegistry.capabilities.includes('DELIVERY')!==true)
-    rejected('FULFILLMENT_DELIVERY_DISABLED');
-  const assessment=assessDelivery(order,policy,catalog);
-  if(order.fulfillment.kind==='DELIVERY'&&assessment.kind!=='DELIVERY')
-    rejected('FULFILLMENT_DELIVERY_NOT_VERIFIED');
-  if(policy.operationMode==='INTEGRATED_OPERATIONS'){
-    const adapter=policy.connectorId?this.dep.adapters.get(policy.connectorId):null;
+  const prepared=prepareProductionRelease(s,order,profile,policy,catalog,payment,ctx.userId!,now);
+  if(prepared.operation.operationMode==='INTEGRATED_OPERATIONS'){
+    const adapter=prepared.operation.connectorId?this.dep.adapters.get(prepared.operation.connectorId):null;
     if(!adapter||adapter.schemaVersion!==1||
       !await adapter.readiness(s.tenantId,s.unitId))
       rejected('FULFILLMENT_CONNECTOR_NOT_VERIFIED','PROVIDER');
   }
-  const operationState:OperationState=policy.operationMode==='NATIVE_OPERATIONS'?
-    'QUEUED':'AWAITING_ACK';
-  const projection=stateProjection(operationState,order.fulfillment.kind);
-  const operation:OperationRecord={
-    ...s,orderId:order.id,customerId:order.customerId,
-    orderNumber:order.orderNumber,version:1,operationMode:order.operationMode,
-    settingsVersion:policy.version,state:operationState,...projection,
-    assessment,fulfillment:order.fulfillment,lines:order.lines,
-    correlationId:id('correlation',order.tenantId,order.unitId,order.id),
-    dispatchIdempotencyKey:id('kitchen-dispatch',order.tenantId,order.unitId,order.id),
-    createdBy:ctx.userId!,createdAt:now,updatedAt:now,
-    ...(policy.connectorId?{connectorId:policy.connectorId}:{}),
-  };
-  const initial=event(operation,
-    operationState==='QUEUED'?'OrderReleasedToProduction':'ProductionDispatchRequested',
-    ctx.userId!);
-  return this.dep.operations.start(operation,initial,
-    operationState==='AWAITING_ACK'?'DISPATCH':'CUSTOMER_NOTICE');
+  return this.dep.operations.start(prepared.operation,prepared.initial,prepared.work);
  }
  async advanceNative(ctx:TenantContext,unitId:string,orderId:string,input:unknown){
   keys(input,['expectedVersion','action']);

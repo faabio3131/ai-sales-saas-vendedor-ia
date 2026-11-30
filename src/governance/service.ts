@@ -6,7 +6,7 @@ import type {AutonomyPolicy,GovernanceRepository,GovernedToolPorts,HumanApproval
  ToolReceipt,ToolRequest} from './model';
 /** T07 service execution never borrows human roles or grants. Policy and
  * amount are rechecked by the private adapter inside the write transaction. */
-function machineOrderAllowed(policy:AutonomyPolicy|undefined,s:{tenantId:string;unitId:string},amount:number,tool:'ORDER_DRAFT'|'ORDER_CONFIRM'|'PAYMENT_CREATE'):boolean{
+function machineOrderAllowed(policy:AutonomyPolicy|undefined,s:{tenantId:string;unitId:string},amount:number,tool:'ORDER_DRAFT'|'ORDER_CONFIRM'|'PAYMENT_CREATE'|'PRODUCTION_RELEASE'):boolean{
  const limit=tool==='PAYMENT_CREATE'?policy?.maxPaymentMinor:policy?.maxOrderMinor;
  return !!policy&&policy.tenantId===s.tenantId&&policy.unitId===s.unitId&&Number.isSafeInteger(policy.version)&&policy.version>0&&
   policy.mode==='AUTONOMOUS_GOVERNED'&&Array.isArray(policy.allowedTools)&&policy.allowedTools.includes(tool)&&
@@ -15,6 +15,7 @@ function machineOrderAllowed(policy:AutonomyPolicy|undefined,s:{tenantId:string;
 export const machineDraftAllowed=(policy:AutonomyPolicy|undefined,s:{tenantId:string;unitId:string},amount:number)=>machineOrderAllowed(policy,s,amount,'ORDER_DRAFT');
 export const machineConfirmAllowed=(policy:AutonomyPolicy|undefined,s:{tenantId:string;unitId:string},amount:number)=>machineOrderAllowed(policy,s,amount,'ORDER_CONFIRM');
 export const machinePaymentAllowed=(policy:AutonomyPolicy|undefined,s:{tenantId:string;unitId:string},amount:number)=>machineOrderAllowed(policy,s,amount,'PAYMENT_CREATE')&&Number.isSafeInteger(policy!.maxOrderMinor)&&policy!.maxOrderMinor<=100_000_000&&policy!.maxPaymentMinor<=policy!.maxOrderMinor;
+export const machineProductionAllowed=(policy:AutonomyPolicy|undefined,s:{tenantId:string;unitId:string},amount:number)=>machineOrderAllowed(policy,s,amount,'PRODUCTION_RELEASE');
 export class GovernedAutonomyService{
  constructor(private readonly store:GovernanceRepository,private readonly ports:GovernedToolPorts,
   private readonly clock:()=>Date=()=>new Date()){}

@@ -23,7 +23,10 @@ import {merchantConnectionBindingHash} from '../payments/resolver';
 import type {MerchantProviderConnection} from '../payments/connections';
 import {providerDescriptor} from '../payments/providerCatalog';
 import type {PaymentMethodsConfig} from '../payments/methods';
-import {machinePaymentAllowed} from './service';
+import {machinePaymentAllowed,machineProductionAllowed} from './service';
+import {prepareProductionRelease} from '../fulfillment/service';
+import {stageProductionRelease} from '../fulfillment/firestoreRepository';
+import type {ProductionAdapterRegistry} from '../fulfillment/model';
 import {deny,hashRequest,receiptId,validateToolRequest} from './validation';
 import type {AutonomyPolicy,ToolReceipt} from './model';
 
@@ -95,7 +98,7 @@ function paymentText(order:Order,p:OrderPayment,b:MethodBinding,now:number):stri
  return header+'\nForma selecionada: '+(p.method==='CARD_ON_DELIVERY'?'cartão na entrega':'dinheiro na entrega')+'.'+pending;
 }
 
-type Phase='NEW'|'RESERVED'|'REPLY'|'SEND';
+type Phase='NEW'|'RESERVED'|'REPLY'|'SEND'|'RELEASE';
 /** Fresh reads under the same transaction as reservation; repeated before PSP
  * dispatch and before outbound reservation/send. No provider network IO here. */
 async function snapshot(db:Firestore,tx:Transaction,j:AttendanceJob,principal:string,env:NodeJS.ProcessEnv,now:number,phase:Phase,capVersion:number){
@@ -112,15 +115,15 @@ async function snapshot(db:Firestore,tx:Transaction,j:AttendanceJob,principal:st
  const order=row.data() as Order|undefined,policy=pol.data() as AutonomyPolicy|undefined;
  const o=order!,p=policy!,cmd=command!,confirmation=o?.customerConfirmation;
  const version=phase==='NEW'?2:phase==='RESERVED'?3:4;
- if(!o||!scoped(o,j)||o.id!==cmd.orderId||o.customerId!==j.customerId||o.createdBy!==actor||o.status!=='CONFIRMED'||o.version!==version||
+ if(!o||!scoped(o,j)||o.id!==cmd.orderId||o.customerId!==j.customerId||o.createdBy!==actor||o.status!=='CONFIRMED'||(phase==='RELEASE'?o.version<4||!Number.isSafeInteger(o.version):o.version!==version)||
   o.currency!=='BRL'||o.totalMinor!==cmd.totalMinor||o.productionState!=='NOT_DISPATCHED'||o.deliveryState!=='NOT_STARTED'||
   (phase==='NEW'?o.paymentState!=='NOT_REQUESTED':phase==='RESERVED'?o.paymentState!=='PENDING':!['PENDING','CONFIRMED'].includes(o.paymentState))||
   !confirmation||confirmation.kind!=='CUSTOMER_MESSAGE'||confirmation.totalMinor!==o.totalMinor||confirmation.verifiedBy!==actor||
-  !machinePaymentAllowed(policy,j,o.totalMinor)||!planAllows(sub.data() as Subscription|undefined,j.tenantId,now,'AUTONOMOUS_SALES'))fail();
+  !(phase==='RELEASE'?machineProductionAllowed(policy,j,o.totalMinor):machinePaymentAllowed(policy,j,o.totalMinor))||!planAllows(sub.data() as Subscription|undefined,j.tenantId,now,'AUTONOMOUS_SALES'))fail();
  const live=verifiedEvolutionReceipt(inbox.data(),j,j.sessionEpoch!);
  if(!live||live.id!==j.id||live.instanceName!==j.instanceName||live.sender!==j.sender||live.externalMessageId!==j.externalMessageId||
   live.conversationId!==j.conversationId||live.messageId!==j.messageId||live.text!==j.text||live.occurredAt!==j.occurredAt||live.receivedAt!==j.receivedAt||
-  live.claimId!==j.claimId||!(Number(live.leaseUntil)>now)||live.state!==(phase==='SEND'?'RESERVED':'PROCESSING')||
+  live.claimId!==j.claimId||(phase==='RELEASE'?live.state!=='SENT':!(Number(live.leaseUntil)>now)||live.state!==(phase==='SEND'?'RESERVED':'PROCESSING'))||
   evolutionCustomerPhone(j,customer.data())!==j.sender||
   conv.get('id')!==j.conversationId||conv.get('tenantId')!==j.tenantId||conv.get('customerId')!==j.customerId||conv.get('channel')!=='WHATSAPP'||
   conv.get('externalConversationId')!==j.conversationId||conv.get('status')!=='OPEN'||conv.get('handlingMode')!=='AI'||
@@ -196,7 +199,7 @@ async function snapshot(db:Firestore,tx:Transaction,j:AttendanceJob,principal:st
  if(b.provider==='MERCADOPAGO'&&(typeof email!=='string'||email.length>254||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)))fail();
  const payerEmail=typeof email==='string'?email:undefined;
  const request=validateToolRequest({tool:'PAYMENT_CREATE',idempotencyKey:'core_pay_'+j.id,payload:{orderId:o.id,method:cmd.method,...(payerEmail?{payerEmail}:{})}});
- return {order:o,policy:p,binding:b,request,actor,confirmationEvent,capVersion,receiptId:receiptId(s,request.idempotencyKey),method:cmd.method,payerEmail};
+ return {order:o,policy:p,binding:b,request,actor,confirmationEvent,capVersion,receiptId:receiptId(s,request.idempotencyKey),method:cmd.method,payerEmail,profile:profile!,catalog:catalog!,capability:cap!,fulfillment:settings};
 }
 type PaymentSnapshot=Awaited<ReturnType<typeof snapshot>>;
 function resultOf(v:PaymentSnapshot,p:OrderPayment){
@@ -267,7 +270,7 @@ export async function prepareCorePayment(db:Firestore,j:AttendanceJob,reply:Atte
    checkReceipt(v,j,principal,prior,{...p,version:1,status:'CREATION_RESERVED'},'RESERVED');
    const text=paymentText(v.order,p,v.binding,Date.now());
    if(text.length>3500)fail();
-   tx.set(r,{...prior!,status:'COMPLETED',updatedAt:new Date().toISOString(),result:resultOf(v,p)});
+   tx.set(r,{...prior!,status:'COMPLETED',updatedAt:new Date().toISOString(),result:resultOf(v,p),productionReleaseState:'PENDING',productionReleaseDueAt:Date.now()});
    return {...reply,text,corePayment:{orderId:v.order.id,paymentId:p.id,receiptId:v.receiptId,paymentVersion:p.version,policyVersion:v.policy.version,capabilityVersion:v.capVersion}};
   });
  }catch{
@@ -291,4 +294,123 @@ export async function verifyCorePaymentReply(db:Firestore,tx:Transaction,j:Atten
  const p=checkPayment(v,(await tx.get(db.collection('orderPayments').doc(m.paymentId))).data() as OrderPayment|undefined,'FINAL');
  if(p.id!==m.paymentId||text!==paymentText(v.order,p,v.binding,now))fail();
  checkReceipt(v,j,principal,(await tx.get(db.collection('governanceToolReceipts').doc(m.receiptId))).data() as ToolReceipt|undefined,p,'COMPLETED');
+}
+
+const terminalDue=Number.MAX_SAFE_INTEGER;
+type ReleaseOutcome='RELEASED'|'WAITING'|'REVIEW'|'STALE';
+const releaseId=(s:{tenantId:string;unitId:string},event:string)=>receiptId(s,'core_release_'+event);
+function validReleaseSource(rec:ToolReceipt|undefined,id:string,principal:string):rec is ToolReceipt{
+ return !!rec&&rec.id===id&&rec.tool==='PAYMENT_CREATE'&&rec.status==='COMPLETED'&&rec.actorKind==='SERVICE'&&
+  rec.actorId==='service:'+principal&&rec.servicePrincipal===principal&&typeof rec.sourceEventId==='string'&&/^[a-f0-9]{64}$/.test(rec.sourceEventId)&&
+  rec.idempotencyKey==='core_pay_'+rec.sourceEventId&&receiptId({tenantId:rec.tenantId,unitId:rec.unitId},rec.idempotencyKey)===id&&validSessionEpoch(rec.sessionEpoch)&&
+  rec.productionReleaseState==='PENDING'&&Number.isSafeInteger(rec.productionReleaseDueAt)&&!!rec.result;
+}
+/** Consume the durable PAYMENT_CREATE receipt; no new client command or PSP IO.
+ * Any waiting state is bounded by the original authenticated service window.
+ * Existing T06 outbox exclusively owns the external dispatch and ACK. */
+export async function releaseCoreProduction(db:Firestore,id:string,adapters:ProductionAdapterRegistry,principal:string,env:NodeJS.ProcessEnv,now:number):Promise<ReleaseOutcome>{
+ if(!/^[a-f0-9]{64}$/.test(id)||env.EVOLUTION_CORE_AUTONOMY_ENABLED!=='true'||env.EVOLUTION_ATTENDANCE_ENABLED!=='true')return 'STALE';
+ const source=db.collection('governanceToolReceipts').doc(id);
+ const preliminary=(await source.get()).data() as ToolReceipt|undefined;
+ if(!validReleaseSource(preliminary,id,principal)||preliminary.productionReleaseDueAt!>now)return 'STALE';
+ // Read-only connector readiness occurs outside Firestore. Match the exact
+ // configuration again in the release transaction; never dispatch from here.
+ const config=(await db.collection('unitFulfillmentSettings').doc(channelDocId(preliminary.tenantId,preliminary.unitId)).get()).data() as UnitFulfillmentSettings|undefined;
+ let readyConnector:string|undefined;
+ if(config?.operationMode==='INTEGRATED_OPERATIONS'&&config.connectorId){
+  const adapter=adapters.get(config.connectorId);
+  if(adapter?.schemaVersion===1&&adapter.id===config.connectorId&&await adapter.readiness(preliminary.tenantId,preliminary.unitId))readyConnector=config.connectorId;
+ }
+ return db.runTransaction(async tx=>{
+  const rec=(await tx.get(source)).data() as ToolReceipt|undefined;
+  if(!validReleaseSource(rec,id,principal)||rec.productionReleaseDueAt!>now)return 'STALE';
+  const s={tenantId:rec.tenantId,unitId:rec.unitId},at=new Date(now).toISOString();
+  const review=():ReleaseOutcome=>{tx.update(source,{productionReleaseState:'REVIEW_REQUIRED',productionReleaseDueAt:terminalDue});return 'REVIEW';};
+  const wait=():ReleaseOutcome=>{tx.update(source,{productionReleaseDueAt:now+30000});return 'WAITING';};
+  const job=await tx.get(db.collection('evolutionInboundInbox').doc(rec.sourceEventId!));
+  const j=job.data() as AttendanceJob|undefined;
+  if(!j||j.tenantId!==s.tenantId||j.unitId!==s.unitId||j.id!==rec.sourceEventId||j.sessionEpoch!==rec.sessionEpoch||!recentAttendance(j,now)||!corePaymentCommand(j.text))return review();
+  if(j.state==='PROCESSING'||j.state==='RESERVED')return (j.leaseUntil??0)>now?wait():review();
+  if(j.state!=='SENT')return review();
+  const paymentId=rec.result?.paymentId,capVersion=rec.result?.capabilityVersion;
+  if(typeof paymentId!=='string'||!/^opay_[a-f0-9]{32}$/.test(paymentId)||!Number.isSafeInteger(capVersion)||Number(capVersion)<1)return review();
+  const p=(await tx.get(db.collection('orderPayments').doc(paymentId))).data() as OrderPayment|undefined;
+  if(!p||p.id!==paymentId||p.tenantId!==s.tenantId||p.unitId!==s.unitId||p.orderId!==rec.result?.orderId||
+   p.customerId!==j.customerId||p.createdBy!==rec.actorId||p.idempotencyKey!==rec.idempotencyKey||p.amountMinor!==rec.result?.totalMinor||
+   p.method!==rec.result?.method||p.currency!=='BRL'||!Number.isSafeInteger(p.version)||p.version<2)return review();
+  let v:PaymentSnapshot;
+  try{v=await snapshot(db,tx,j,principal,env,now,'RELEASE',Number(capVersion));}
+  catch(err){if((err as {code?:string})?.code==='AUTONOMY_CORE_PAYMENT_AUTHORITY_CHANGED'||(err as {code?:string})?.code==='ORDER_EVOLUTION_EVIDENCE_UNVERIFIED')return review();throw err;}
+  if(v.order.version!==p.version+2||v.order.paymentState!==p.status||p.provider!==v.binding.provider||
+   (online(v.method)?p.merchantBindingHash!==v.binding.hash:p.merchantBindingHash!==undefined)||
+   rec.policyVersion!==v.policy.version||rec.requestHash!==hashRequest(s,v.request)||
+   !['PENDING','CONFIRMED'].includes(String(rec.result?.status))||
+   !isDeepStrictEqual(rec.result,resultOf(v,{...p,version:2,status:rec.result!.status as OrderPayment['status']})))return review();
+  // Corroborate the exact payment reply and its committed outbound evidence.
+  const out=await tx.get(db.collection('evolutionAttendanceOutbox').doc(j.id));
+  const meta=out.get('corePayment'),external=out.get('externalMessageId'),sent=out.get('updatedAt'),body=out.get('text');
+  if(!scoped(out.data() as AttendanceJob,j)||out.get('status')!=='SENT'||out.get('source')!=='CORE_PAYMENT'||out.get('jobId')!==j.id||
+   out.get('claimId')!==j.claimId||out.get('conversationId')!==j.conversationId||out.get('customerId')!==j.customerId||out.get('recipient')!==j.sender||
+   !sameAttendanceSession(out.get('sessionEpoch'),j.sessionEpoch)||typeof body!=='string'||out.get('payloadHash')!==attendanceHash(j.id,j.sender,body)||
+   typeof external!=='string'||!/^[A-Za-z0-9_-]{1,200}$/.test(external)||typeof sent!=='string'||!Number.isFinite(Date.parse(sent))||job.get('finishedAt')!==sent||
+   !meta||meta.orderId!==p.orderId||meta.paymentId!==p.id||meta.receiptId!==id||meta.paymentVersion!==2||meta.policyVersion!==rec.policyVersion||meta.capabilityVersion!==capVersion)return review();
+  const externalId=attendanceHash(j.tenantId,j.unitId,'out',external),om=await tx.get(db.collection('messages').doc('evo_'+externalId));
+  if(om.get('id')!=='evo_'+externalId||om.get('tenantId')!==s.tenantId||om.get('customerId')!==j.customerId||
+   om.get('conversationId')!==j.conversationId||om.get('senderType')!=='AI'||om.get('direction')!=='OUTBOUND'||om.get('type')!=='TEXT'||
+   om.get('externalMessageId')!==externalId||om.get('idempotencyKey')!==j.id||om.get('occurredAt')!==sent||om.get('text')!==body)return review();
+  // Reconstruct the originally sent server-authored instrument, not a free-text claim.
+  const initialStatus=rec.result!.status as OrderPayment['status'];
+  try{if(paymentText(v.order,{...p,version:2,status:initialStatus},v.binding,Date.parse(sent))!==body)return review();}
+  catch(err){if((err as {code?:string})?.code==='AUTONOMY_CORE_PAYMENT_AUTHORITY_CHANGED')return review();throw err;}
+  // T04 verification must be backed by its immutable, version-specific outbox.
+  const financial=await tx.get(db.collection('orderPaymentOutbox').doc(attendanceHash(p.id,String(p.version))));
+  if(financial.get('id')!==attendanceHash(p.id,String(p.version))||financial.get('tenantId')!==s.tenantId||financial.get('unitId')!==s.unitId||
+   financial.get('orderId')!==p.orderId||financial.get('paymentId')!==p.id||financial.get('paymentVersion')!==p.version||
+   financial.get('amountMinor')!==p.amountMinor||financial.get('method')!==p.method||financial.get('provider')!==p.provider||financial.get('status')!==p.status)return review();
+  const cod=['CARD_ON_DELIVERY','CASH_ON_DELIVERY'].includes(p.method);
+  if(p.status==='PENDING'&&!cod)return p.expiresAt&&(!Number.isFinite(Date.parse(p.expiresAt))||Date.parse(p.expiresAt)<=now)?review():wait();
+  if(p.status==='CONFIRMED'){
+   if(online(p.method)?p.verificationSource!=='PSP_GET'||!p.providerPaymentId:p.verificationSource!=='OPERATOR_COD'||!p.verifiedBy||!p.receiptRef)return review();
+   if(financial.get('kind')!=='PAYMENT_CONFIRMED'||financial.get('verificationSource')!==p.verificationSource||!p.confirmedAt||!Number.isFinite(Date.parse(p.confirmedAt))||
+    Date.parse(p.confirmedAt)>now||financial.get('occurredAt')!==p.updatedAt)return review();
+   if(online(p.method)){
+    const index=await tx.get(db.collection('orderPaymentProviderIds').doc(attendanceHash(s.tenantId,p.provider,p.providerPaymentId!)));
+    if(index.get('tenantId')!==s.tenantId||index.get('provider')!==p.provider||index.get('providerPaymentId')!==p.providerPaymentId||index.get('paymentId')!==p.id)return review();
+   }else if(financial.get('receiptRef')!==p.receiptRef||financial.get('verifiedBy')!==p.verifiedBy)return review();
+  }else if(p.status!=='PENDING'||!cod||v.order.fulfillment.kind!=='DELIVERY'||financial.get('kind')!=='PAYMENT_AWAITING_VERIFICATION')return review();
+  const settings=(await tx.get(db.collection('unitFulfillmentSettings').doc(channelDocId(s.tenantId,s.unitId)))).data() as UnitFulfillmentSettings|undefined;
+  if(!settings||!scoped(settings,j)||settings.operationMode!==v.order.operationMode||!v.capability.enabledCapabilities.includes('FOOD_PRODUCTION')||
+   !v.profile.capabilityRegistry.capabilities.includes('PRODUCTION')||settings.version!==config?.version||
+   (settings.operationMode==='INTEGRATED_OPERATIONS'&&(!readyConnector||settings.connectorId!==readyConnector)))return review();
+  const request=validateToolRequest({tool:'PRODUCTION_RELEASE',idempotencyKey:'core_release_'+j.id,payload:{orderId:p.orderId}});
+  const target=db.collection('governanceToolReceipts').doc(releaseId(s,j.id));
+  if((await tx.get(target)).exists)return review();
+  let prepared:ReturnType<typeof prepareProductionRelease>;
+  try{prepared=prepareProductionRelease(s,v.order,v.profile,settings,v.catalog,p,v.actor,at);}
+  catch(err){if(typeof (err as {code?:string})?.code==='string'&&(err as {code:string}).code.startsWith('FULFILLMENT_'))return review();throw err;}
+  let operation:Awaited<ReturnType<typeof stageProductionRelease>>;
+  try{operation=await stageProductionRelease(db,tx,prepared.operation,prepared.initial,prepared.work);}
+  catch(err){if(typeof (err as {code?:string})?.code==='string'&&(err as {code:string}).code.startsWith('FULFILLMENT_'))return review();throw err;}
+  if(!isDeepStrictEqual(operation,prepared.operation))fail();
+  const record:ToolReceipt={...s,id:releaseId(s,j.id),actorId:v.actor,actorKind:'SERVICE',servicePrincipal:principal,sourceEventId:j.id,sessionEpoch:j.sessionEpoch,
+   tool:'PRODUCTION_RELEASE',requestHash:hashRequest(s,request),idempotencyKey:request.idempotencyKey,policyVersion:v.policy.version,
+   status:'COMPLETED',createdAt:at,updatedAt:at,result:{orderId:p.orderId,paymentId:p.id,paymentVersion:p.version,version:operation.version,state:operation.state,operationMode:operation.operationMode}};
+  tx.create(target,record);
+  tx.update(source,{productionReleaseState:'COMPLETED',productionReleaseDueAt:terminalDue});
+  return 'RELEASED';
+ });
+}
+export async function runCoreProductionRelease(db:Firestore,adapters:ProductionAdapterRegistry,principal:string,env:NodeJS.ProcessEnv,now:number,limit=10){
+ const result={scanned:0,released:0,waiting:0,review:0,failed:0};
+ if(env.EVOLUTION_CORE_AUTONOMY_ENABLED!=='true'||env.EVOLUTION_ATTENDANCE_ENABLED!=='true'||env.EVOLUTION_PAIRING_ENABLED!=='true'||env.EVOLUTION_INBOUND_ENABLED!=='true'||env.ATENDEVENDE_PILOT_LIVE_ENABLED!=='true'||env.ATENDEVENDE_PILOT_GO_LIVE_APPROVED!=='true')return result;
+ const rows=await db.collection('governanceToolReceipts').where('productionReleaseDueAt','<=',now).orderBy('productionReleaseDueAt').limit(Math.max(1,Math.min(25,Math.floor(limit)))).get();
+ for(const row of rows.docs){
+  result.scanned++;
+  try{const state=await releaseCoreProduction(db,row.id,adapters,principal,env,now);
+   if(state==='RELEASED')result.released++;
+   else if(state==='WAITING')result.waiting++;
+   else if(state==='REVIEW')result.review++;
+  }catch{result.failed++;}
+ }
+ return result;
 }

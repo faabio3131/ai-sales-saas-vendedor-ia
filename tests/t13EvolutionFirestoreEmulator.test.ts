@@ -401,10 +401,10 @@ describe.skipIf(!enabled)('Evolution real Firestore atomic inbound, CRM and outb
   await inbound.acquire(s,'core-connect',true,'connect');await inbound.finish(s,'core-connect','CONNECTED',ownerPhone);
   const at=new Date().toISOString(),key=channelDocId(s.tenantId,s.unitId);
   const startedAt=(await inbound.get(s))!.sessionStartedAt!;
-  const profile:BusinessProfileRevision={...s,version:1,effectiveFrom:at,createdAt:at,createdBy:'owner',identity:{assistantName:'Fixture',voiceStyle:'PROFESSIONAL'},capabilityRegistry:{vertical:'FOOD_SERVICE',capabilities:['FOOD_SERVICE','ORDERING','DELIVERY'],operationMode:'NATIVE_OPERATIONS',integrationStatus:'NOT_CONFIGURED'},policy:{timezone:'America/Sao_Paulo',locale:'pt-BR',memoryRetentionDays:90,personalMemoryDefault:'DENY',prohibitUnverifiedClaims:true},facts:[]};
+  const profile:BusinessProfileRevision={...s,version:1,effectiveFrom:at,createdAt:at,createdBy:'owner',identity:{assistantName:'Fixture',voiceStyle:'PROFESSIONAL'},capabilityRegistry:{vertical:'FOOD_SERVICE',capabilities:['FOOD_SERVICE','ORDERING','DELIVERY','PRODUCTION'],operationMode:'NATIVE_OPERATIONS',integrationStatus:'NOT_CONFIGURED'},policy:{timezone:'America/Sao_Paulo',locale:'pt-BR',memoryRetentionDays:90,personalMemoryDefault:'DENY',prohibitUnverifiedClaims:true},facts:[]};
   const catalog:import('../src/commerce/model').UnitCatalogRevision={...s,version:1,effectiveFrom:at,createdAt:at,createdBy:'owner',currency:'BRL',items:[{id:'meal',name:'Marmita',kind:'ITEM',active:true,priceMinor:2590}],deliveryZones:[{id:'centro',name:'Centro',active:true,feeMinor:600}],promotions:[]};
   const settings:import('../src/fulfillment/model').UnitFulfillmentSettings={...s,version:1,operationMode:'NATIVE_OPERATIONS',postalRanges:[{zoneId:'centro',fromCep:'01001000',toCep:'01001999'}],prepMinutes:20,deliveryMinutes:15,pickupMinutes:5,activeOperations:0,createdBy:'owner',updatedAt:at};
-  const cap:import('../src/capabilities/model').CapabilityAssignment={...s,schemaVersion:1,version:1,templateId:'FOOD_SERVICE_STD',templateVersion:1,vertical:'FOOD_SERVICE',state:'ENABLED_INTERNAL',enabledCapabilities:['CORE_AI_ASSIST','CORE_KNOWLEDGE','CORE_CUSTOMERS','FOOD_ORDERING','FOOD_DELIVERY'],pendingCapabilities:[],operationMode:'NATIVE_OPERATIONS',profileVersion:1,createdAt:at,createdBy:'owner',reason:'fixture autorizado'};
+  const cap:import('../src/capabilities/model').CapabilityAssignment={...s,schemaVersion:1,version:1,templateId:'FOOD_SERVICE_STD',templateVersion:1,vertical:'FOOD_SERVICE',state:'ENABLED_INTERNAL',enabledCapabilities:['CORE_AI_ASSIST','CORE_KNOWLEDGE','CORE_CUSTOMERS','FOOD_ORDERING','FOOD_DELIVERY','FOOD_PRODUCTION'],pendingCapabilities:[],operationMode:'NATIVE_OPERATIONS',profileVersion:1,createdAt:at,createdBy:'owner',reason:'fixture autorizado'};
   const policy:import('../src/governance/model').AutonomyPolicy={...s,version:1,mode:'AUTONOMOUS_GOVERNED',allowedTools:['ORDER_DRAFT'],maxOrderMinor:10000,maxPaymentMinor:0,updatedBy:'owner',updatedAt:at};
   const cat=db.collection('unitCommerceCatalogs').doc(key),business=db.collection('businessProfiles').doc(key),caps=db.collection('unitCapabilityAssignments').doc(key),conf=db.collection('unitFulfillmentSettings').doc(key),pol=db.collection('governanceUnitPolicies').doc(key),sub=db.collection('subscriptions').doc(s.tenantId);
   await Promise.all([business.create({...s,latestVersion:1}),business.collection('versions').doc('1').create(profile),caps.create({...s,latestVersion:1}),caps.collection('versions').doc('1').create(cap),
@@ -512,7 +512,7 @@ describe.skipIf(!enabled)('Evolution real Firestore atomic inbound, CRM and outb
   expect((await db.collection('orderPayments').where('tenantId','==',s.tenantId).get()).empty).toBe(true);
   expect((await db.collection('productionOperations').where('tenantId','==',s.tenantId).get()).empty).toBe(true);
   // Real emulator transaction race with a strictly local, synthetic PSP.
-  await pol.update({version:3,allowedTools:['ORDER_DRAFT','ORDER_CONFIRM','PAYMENT_CREATE'],maxPaymentMinor:10000});
+  await pol.update({version:3,allowedTools:['ORDER_DRAFT','ORDER_CONFIRM','PAYMENT_CREATE','PRODUCTION_RELEASE'],maxPaymentMinor:10000});
   const connection:MerchantProviderConnection={tenantId:s.tenantId,providerId:'ASAAS',status:'ACTIVE',recipientId:'fixture-recipient',credentialRef:'fixture-vault-reference',version:1};
   const psp=fixturePaymentProvider(s.tenantId);
   const connections=new InMemoryMerchantProviderConnectionRepository([connection]);await connections.setPreference(s.tenantId,'ASAAS');
@@ -544,7 +544,16 @@ describe.skipIf(!enabled)('Evolution real Firestore atomic inbound, CRM and outb
   expect(await paymentService.refreshVerified(record)).toMatchObject({status:'CONFIRMED',verificationSource:'PSP_GET'});
   expect((await db.collection('orders').doc(orderId).get()).data()).toMatchObject({paymentState:'CONFIRMED',productionState:'NOT_DISPATCHED'});
   expect((await db.collection('productionOperations').where('tenantId','==',s.tenantId).get()).empty).toBe(true);
- },90000);
+  const releaseSource=receiptId(s,'core_pay_'+payJob.id),releaseReceipt=receiptId(s,'core_release_'+payJob.id),adapters={get:()=>null};
+  const release=()=>authority.releaseProduction(db,releaseSource,adapters,Date.now());
+  const outcomes=await settleConcurrent('core-production-release-race',[release(),release()]);
+  expect(outcomes.sort()).toEqual(['RELEASED','STALE']);
+  expect((await db.collection('productionOperations').where('tenantId','==',s.tenantId).get()).size).toBe(1);
+  expect((await db.collection('productionOutbox').where('tenantId','==',s.tenantId).get()).size).toBe(1);
+  expect((await db.collection('orders').doc(orderId).get()).data()).toMatchObject({paymentState:'CONFIRMED',productionState:'QUEUED',version:6});
+  expect((await db.collection('governanceToolReceipts').doc(releaseReceipt).get()).data()).toMatchObject({tool:'PRODUCTION_RELEASE',status:'COMPLETED',actorKind:'SERVICE'});
+  expect((await conf.get()).get('activeOperations')).toBe(1);expect((await receipts()).size).toBe(4);expect(psp.creates()).toBe(1);
+ },120000);
  it('binds inbound work to the verified session and suppresses old jobs after a new pairing',async()=>{
   const db=getFirestore(ensureFirebaseAdminApp()),s={tenantId:'evo_epoch_'+randomUUID().replace(/-/g,''),unitId:'main'};
   const binding=db.collection('merchantEvolutionConnections').doc(channelDocId(s.tenantId,s.unitId));

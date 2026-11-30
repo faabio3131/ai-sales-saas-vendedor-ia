@@ -15,9 +15,12 @@ import {InMemoryMerchantProviderConnectionRepository,type MerchantProviderConnec
 import {TenantPaymentProviderResolver} from '../src/payments/resolver';
 import {PaymentMethodsService,type PaymentMethodsConfig} from '../src/payments/methods';
 import {fixturePaymentProvider} from './helpers/corePaymentProvider';
+import type {ProductionAdapterRegistry,ProductionDispatchPort} from '../src/fulfillment/model';
 
 type Snap={exists:boolean;data():DocumentData|undefined;get(k:string):unknown};
-type Ref={path:string;collection(name:string):{doc(id:string):Ref};get():Promise<Snap>};
+type Ref={path:string;collection(name:string):Collection;get():Promise<Snap>};
+type Query={path:string;filters:Array<[string,string,unknown]>;sort?:[string,string];max?:number;where(k:string,op:string,v:unknown):Query;orderBy(k:string,d?:string):Query;limit(n:number):Query;get():Promise<{docs:Array<Snap&{id:string}>}>};
+type Collection=Query&{doc(id:string):Ref};
 /** Synthetic, local transaction double. The emulator suite independently tests real contention. */
 function database(){
  const rows=new Map<string,DocumentData>();
@@ -25,12 +28,21 @@ function database(){
   const row=rows.get(path);
   return {exists:row!==undefined,data:()=>row===undefined?undefined:structuredClone(row),get:k=>row?.[k]};
  };
- const ref=(path:string):Ref=>({path,collection:name=>({doc:id=>ref(path+'/'+name+'/'+id)}),get:async()=>snapshot(path)});
- const db={collection:(name:string)=>({doc:(id:string)=>ref(name+'/'+id)}),
+ const query=(path:string,filters:Query['filters']=[],sort?:Query['sort'],max?:number):Query=>{
+  const q:Query={path,filters,sort,max,where:(k,op,v)=>query(path,[...filters,[k,op,v]],sort,max),orderBy:(k,d='asc')=>query(path,filters,[k,d],max),limit:n=>query(path,filters,sort,n),
+   get:async()=>{
+    let found=[...rows.entries()].filter(([k,v])=>k.startsWith(path+'/')&&!k.slice(path.length+1).includes('/')&&filters.every(([field,op,value])=>op==='<='&&typeof v[field]===typeof value&&v[field]!==undefined&&v[field]<=(value as never)));
+    if(sort)found.sort((a,b)=>{const x=a[1][sort[0]],y=b[1][sort[0]];return (x===y?0:x<y?-1:1)*(sort[1]==='desc'?-1:1);});
+    return {docs:found.slice(0,max??found.length).map(([k])=>({...snapshot(k),id:k.slice(path.length+1)}))};
+   }};return q;
+ };
+ const collection=(path:string):Collection=>({...query(path),doc:id=>ref(path+'/'+id)});
+ const ref=(path:string):Ref=>({path,collection:name=>collection(path+'/'+name),get:async()=>snapshot(path)});
+ const db={collection,
   runTransaction:async<T>(callback:(tx:unknown)=>Promise<T>)=>{
    const staged:Array<(next:Map<string,DocumentData>)=>void>=[];
    const tx={
-    get:async(r:Ref)=>{if(staged.length)throw Error('read after write');return snapshot(r.path);},
+    get:async(r:Ref|Query)=>{if(staged.length)throw Error('read after write');return r.get();},
     create:(r:Ref,v:DocumentData)=>staged.push(next=>{if(next.has(r.path))throw Error('create conflict');next.set(r.path,structuredClone(v));}),
     set:(r:Ref,v:DocumentData,opt?:{merge?:boolean})=>staged.push(next=>next.set(r.path,structuredClone(opt?.merge?{...next.get(r.path),...v}:v))),
     update:(r:Ref,v:DocumentData)=>staged.push(next=>{if(!next.has(r.path))throw Error('missing update');next.set(r.path,structuredClone({...next.get(r.path),...v}));}),
@@ -51,13 +63,13 @@ beforeEach(()=>{
  vi.stubEnv('T10_FIRESTORE_EMULATOR','true');vi.stubEnv('FIRESTORE_EMULATOR_HOST','127.0.0.1:8089');vi.stubEnv('FIREBASE_PROJECT_ID','demo-atendevende-t10');vi.stubEnv('NODE_ENV','test');
 });
 afterEach(()=>{vi.useRealTimers();vi.unstubAllEnvs();});
-async function fixture(delivery=true){
+async function fixture(delivery=true,integrated=false){
  const {db,rows}=database(),authority=EvolutionCoreDraftAuthority.forEmulator(env),store=new FirestoreEvolutionAttendanceStore(db,authority);
  const key=channelDocId(s.tenantId,s.unitId),at=iso(start-60000),instanceName=evolutionInstance(s.tenantId,s.unitId);
- const profile:AttendanceAuthorization['profile']={...s,version:1,effectiveFrom:at,createdAt:at,createdBy:'owner',identity:{assistantName:'Fixture',voiceStyle:'PROFESSIONAL'},capabilityRegistry:{vertical:'FOOD_SERVICE',capabilities:['FOOD_SERVICE','ORDERING','DELIVERY'],operationMode:'NATIVE_OPERATIONS',integrationStatus:'NOT_CONFIGURED'},policy:{timezone:'America/Sao_Paulo',locale:'pt-BR',memoryRetentionDays:90,personalMemoryDefault:'DENY',prohibitUnverifiedClaims:true},facts:[]};
+ const profile:AttendanceAuthorization['profile']={...s,version:1,effectiveFrom:at,createdAt:at,createdBy:'owner',identity:{assistantName:'Fixture',voiceStyle:'PROFESSIONAL'},capabilityRegistry:{vertical:'FOOD_SERVICE',capabilities:['FOOD_SERVICE','ORDERING','DELIVERY','PRODUCTION'],operationMode:integrated?'INTEGRATED_OPERATIONS':'NATIVE_OPERATIONS',integrationStatus:'NOT_CONFIGURED'},policy:{timezone:'America/Sao_Paulo',locale:'pt-BR',memoryRetentionDays:90,personalMemoryDefault:'DENY',prohibitUnverifiedClaims:true},facts:[]};
  const catalog:NonNullable<AttendanceAuthorization['foodCatalog']>={...s,version:1,effectiveFrom:at,createdAt:at,createdBy:'owner',currency:'BRL',items:[{id:'meal',name:'Marmita',kind:'ITEM',active:true,priceMinor:2590}],deliveryZones:[{id:'centro',name:'Centro',active:true,feeMinor:600}],promotions:[]};
- const settings:NonNullable<AttendanceAuthorization['foodFulfillment']>={...s,version:1,operationMode:'NATIVE_OPERATIONS',postalRanges:[{zoneId:'centro',fromCep:'01001000',toCep:'01001999'}],prepMinutes:20,deliveryMinutes:15,pickupMinutes:5,activeOperations:0,createdBy:'owner',updatedAt:at};
- const cap={...s,schemaVersion:1,version:1,templateId:'FOOD_SERVICE_STD',templateVersion:1,vertical:'FOOD_SERVICE',state:'ENABLED_INTERNAL',enabledCapabilities:['CORE_AI_ASSIST','CORE_KNOWLEDGE','CORE_CUSTOMERS','FOOD_ORDERING','FOOD_DELIVERY'],pendingCapabilities:[],operationMode:'NATIVE_OPERATIONS',profileVersion:1,createdAt:at,createdBy:'owner',reason:'fixture'};
+ const settings:NonNullable<AttendanceAuthorization['foodFulfillment']>={...s,version:1,operationMode:profile.capabilityRegistry.operationMode,...(integrated?{connectorId:'fixture-kitchen'}:{}),postalRanges:[{zoneId:'centro',fromCep:'01001000',toCep:'01001999'}],prepMinutes:20,deliveryMinutes:15,pickupMinutes:5,activeOperations:0,createdBy:'owner',updatedAt:at};
+ const cap={...s,schemaVersion:1,version:1,templateId:'FOOD_SERVICE_STD',templateVersion:1,vertical:'FOOD_SERVICE',state:'ENABLED_INTERNAL',enabledCapabilities:['CORE_AI_ASSIST','CORE_KNOWLEDGE','CORE_CUSTOMERS','FOOD_ORDERING','FOOD_DELIVERY','FOOD_PRODUCTION'],pendingCapabilities:[],operationMode:profile.capabilityRegistry.operationMode,profileVersion:1,createdAt:at,createdBy:'owner',reason:'fixture'};
  const policy={...s,version:1,mode:'AUTONOMOUS_GOVERNED',allowedTools:['ORDER_DRAFT','ORDER_CONFIRM'],maxOrderMinor:10000,maxPaymentMinor:0,updatedBy:'owner',updatedAt:at};
  for(const [name,record] of [['businessProfiles',profile],['unitCommerceCatalogs',catalog],['unitCapabilityAssignments',cap]] as const){
   rows.set(name+'/'+key,{...s,latestVersion:1});rows.set(name+'/'+key+'/versions/1',record);
@@ -156,8 +168,8 @@ describe('ORDER_CONFIRM — private authority, canonical source and transactiona
  });
 });
 
-async function paymentFixture(method:OrderPaymentMethod='PIX',delivery=true,providerId:'ASAAS'|'MERCADOPAGO'='ASAAS'){
- const f=await fixture(delivery),{db,rows,store,authority,auth,order}=f;
+async function paymentFixture(method:OrderPaymentMethod='PIX',delivery=true,providerId:'ASAAS'|'MERCADOPAGO'='ASAAS',integrated=false){
+ const f=await fixture(delivery,integrated),{db,rows,store,authority,auth,order}=f;
  const confirmed=await store.reserve(f.job,f.proposal,auth,Date.now());
  if(typeof confirmed==='string')throw Error('confirmation fixture failed');
  vi.setSystemTime(start+6000);await store.finish(f.job,'SENT',Date.now(),'confirm_sent');
@@ -318,5 +330,86 @@ describe('PAYMENT_CREATE — T07/T04 authenticated service saga',()=>{
   const id='order_'+'a'.repeat(64),base='PAGAR PEDIDO '+id+' TOTAL 5780 CENTAVOS VIA PIX';
   expect(corePaymentCommand(base.toLowerCase())).toEqual({orderId:id,totalMinor:5780,method:'PIX'});
   for(const x of ['paguei',base+' EMAIL x@y.test',base+' ASAAS',base.replace('5780','0'),base.replace('PIX','REFUND'),base.replace(id,'order_other')])expect(corePaymentCommand(x)).toBeNull();
+ });
+});
+
+describe('PRODUCTION_RELEASE — durable payment-triggered private T06 release',()=>{
+ const empty:ProductionAdapterRegistry={get:()=>null};
+ async function productionFixture(method:OrderPaymentMethod='PIX',integrated=false,settle=true){
+  const f=await paymentFixture(method,true,'ASAAS',integrated);
+  f.mutate('policy','allowedTools',['ORDER_DRAFT','ORDER_CONFIRM','PAYMENT_CREATE','PRODUCTION_RELEASE']);
+  const reply=await f.prepare();
+  expect(await f.store.reserve(f.job,reply,f.auth,Date.now())).toBe('RESERVED');
+  await f.db.runTransaction(tx=>f.authority.verifyPaymentReply(f.db,tx,f.job,reply.corePayment,reply.text,Date.now(),'SEND'));
+  await f.store.finish(f.job,'SENT',Date.now(),'pay_sent');
+  const p=(await f.record())!;
+  if(settle&&method==='PIX'){f.psp.state.checked='CONFIRMED';await f.service.refreshVerified(p);}
+  const id=receiptId(s,'core_pay_'+f.job.id),release=receiptId(s,'core_release_'+f.job.id);
+  return {...f,id,release,payment:p,run:(adapters:ProductionAdapterRegistry=empty)=>f.authority.releaseProduction(f.db,id,adapters,Date.now())};
+ }
+ it('releases settled Pix once atomically with order, receipt, event, outbox and capacity',async()=>{
+  const f=await productionFixture();expect(await f.run()).toBe('RELEASED');
+  expect(f.rows.get(f.paths.order)).toMatchObject({productionState:'QUEUED',version:6,paymentState:'CONFIRMED'});
+  expect(f.rows.get(f.paths.settings)?.activeOperations).toBe(1);
+  const operations=[...f.rows.entries()].filter(([k])=>k.startsWith('productionOperations/'));
+  expect(operations).toHaveLength(1);expect(operations[0][1]).toMatchObject({state:'QUEUED',orderId:f.order.id,version:1,createdBy:f.order.createdBy});
+  expect([...f.rows.entries()].filter(([k])=>k.startsWith('productionEvents/'))).toHaveLength(1);
+  expect([...f.rows.entries()].filter(([k])=>k.startsWith('productionOutbox/')).map(([,v])=>v)).toMatchObject([{work:'CUSTOMER_NOTICE',deliveryStatus:'PENDING',name:'OrderReleasedToProduction'}]);
+  expect(f.rows.get('governanceToolReceipts/'+f.release)).toMatchObject({tool:'PRODUCTION_RELEASE',actorKind:'SERVICE',status:'COMPLETED',result:{state:'QUEUED',paymentVersion:3}});
+  expect(await f.run()).toBe('STALE');expect(f.psp.creates()).toBe(1);
+ });
+ it('waits for verified settlement without a new PSP create or customer command',async()=>{
+  const f=await productionFixture('PIX',false,false);expect(await f.run()).toBe('WAITING');
+  expect(f.rows.get(f.paths.order)?.productionState).toBe('NOT_DISPATCHED');expect(await f.run()).toBe('STALE');
+  f.psp.state.checked='CONFIRMED';await f.service.refreshVerified(f.payment);vi.setSystemTime(Date.now()+30001);
+  const cycle=await f.authority.runProductionRelease(f.db,empty,Date.now());
+  expect(cycle).toEqual({scanned:1,released:1,waiting:0,review:0,failed:0});
+  expect(f.psp.creates()).toBe(1);
+ });
+ it.each(['CARD_ON_DELIVERY','CASH_ON_DELIVERY'] as const)('releases explicitly enabled COD %s without marking it paid',async method=>{
+  const f=await productionFixture(method);expect(await f.run()).toBe('RELEASED');
+  expect(f.rows.get(f.paths.order)).toMatchObject({productionState:'QUEUED',paymentState:'PENDING'});
+  expect(f.psp.creates()).toBe(0);
+ });
+ it('leaves manual Pix pending, never infers payment from instructions',async()=>{
+  const f=await productionFixture('PIX_MANUAL');expect(await f.run()).toBe('WAITING');expect(f.rows.get(f.paths.order)?.productionState).toBe('NOT_DISPATCHED');
+ });
+ it('integrated operation persists AWAITING_ACK with dispatch outbox only',async()=>{
+  const f=await productionFixture('PIX',true);
+  const adapter:ProductionDispatchPort={id:'fixture-kitchen',schemaVersion:1,readiness:vi.fn(async()=>true),
+   dispatch:vi.fn(async()=>{throw Error('unexpected dispatch in release');}),verifyStatus:vi.fn(async()=>{throw Error('unexpected status');})};
+  expect(await f.run({get:()=>adapter})).toBe('RELEASED');expect(adapter.readiness).toHaveBeenCalledOnce();expect(adapter.dispatch).not.toHaveBeenCalled();
+  expect(f.rows.get(f.paths.order)).toMatchObject({productionState:'AWAITING_ACK',paymentState:'CONFIRMED'});
+  expect([...f.rows.entries()].filter(([k])=>k.startsWith('productionOutbox/')).map(([,v])=>v)).toMatchObject([{work:'DISPATCH',deliveryStatus:'PENDING',name:'ProductionDispatchRequested'}]);
+  expect(f.rows.get('governanceToolReceipts/'+f.release)?.result.state).toBe('AWAITING_ACK');
+ });
+ it('does not invent an integrated connector or ACK',async()=>{
+  const f=await productionFixture('PIX',true);expect(await f.run()).toBe('REVIEW');
+  expect(f.rows.get(f.paths.order)?.productionState).toBe('NOT_DISPATCHED');
+ });
+ const mutations=[
+  ['policy','allowedTools',['PAYMENT_CREATE']],['policy','version',3],['sub','planCode','BASIC'],['binding','sessionEpoch','foreign'],['conv','handlingMode','HUMAN'],
+  ['pref','preference','OPT_OUT'],['cap','enabledCapabilities',['FOOD_ORDERING']],['settings','version',2],['payOut','status','UNKNOWN'],['payOut','payloadHash','forged'],
+  ['order','totalMinor',1],['order','version',100],['merchant','version',2],['payReceipt','requestHash','forged']
+ ] as const;
+ it.each(mutations)('denies release on changed %s.%s',async(path,field,value)=>{
+  const f=await productionFixture();f.mutate(path,field,value);
+  expect(await f.run()).toBe('REVIEW');
+  expect(f.rows.get(f.paths.order)?.productionState).toBe('NOT_DISPATCHED');
+  expect(f.rows.has('governanceToolReceipts/'+f.release)).toBe(false);
+  expect([...f.rows.keys()].some(k=>k.startsWith('productionOperations/'))).toBe(false);
+ });
+ it.each(['verificationSource','kind','paymentVersion','amountMinor'] as const)('rejects inconsistent immutable financial event %s',async field=>{
+  const f=await productionFixture(),p=(await f.record())!,k='orderPaymentOutbox/'+attendanceHash(p.id,String(p.version));
+  f.rows.set(k,{...f.rows.get(k),[field]:'forged'});
+  expect(await f.run()).toBe('REVIEW');expect(f.rows.get(f.paths.order)?.productionState).toBe('NOT_DISPATCHED');
+ });
+ it('refuses COD if payment method was revoked',async()=>{
+  const f=await productionFixture('CASH_ON_DELIVERY');f.mutate('paySettings','cashOnDeliveryEnabled',false);
+  expect(await f.run()).toBe('REVIEW');expect(f.rows.get(f.paths.order)?.productionState).toBe('NOT_DISPATCHED');
+ });
+ it('stops waiting after the original service window',async()=>{
+  const f=await productionFixture('PIX',false,false);vi.setSystemTime(Date.now()+86400001);
+  expect(await f.run()).toBe('REVIEW');expect(f.rows.get(f.paths.order)?.productionState).toBe('NOT_DISPATCHED');
  });
 });

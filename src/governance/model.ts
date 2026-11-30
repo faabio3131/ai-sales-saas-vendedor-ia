@@ -27,6 +27,8 @@ export interface ToolReceipt {
   status:GovernedStatus;createdAt:string;updatedAt:string;
   result?:Record<string,unknown>;failureCode?:string;approvalId?:string;
   actorKind?:'SERVICE';servicePrincipal?:string;sourceEventId?:string;sessionEpoch?:string;
+  /** Private bounded release scheduler on a completed service PAYMENT_CREATE receipt. */
+  productionReleaseDueAt?:number;productionReleaseState?:'PENDING'|'COMPLETED'|'REVIEW_REQUIRED';
 }
 export interface HumanApproval {
   id:string;tenantId:string;unitId:string;tool:GovernedTool;requestHash:string;
