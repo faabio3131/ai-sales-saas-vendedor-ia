@@ -388,3 +388,7 @@ CI #778 SHA 48d1ea8c SUCCESS 47/47; FH-01 a FH-04 aprovadas nos gates internos, 
 ### CRM — gate de testes da candidata e autorização pendente
 
 CI #779 / 46436765988, HEAD `206105772baba688ac123861f4196e8b2960d443`: SUCCESS 47/47; 993 testes principais, 24/24 T12 (incluindo jornada HTTP CRM autenticada), 6/6 financeiro, 17/17 Evolution, 24/24 SDK; fixture Chromium CRM cumulativa aprovada. Campos comerciais e jornadas internas comprovados no escopo testado. A matriz de papéis da API segue pendente de decisão específica na proposta de ADR CRM RBAC. Não inferir aprovação da ADR pela CI nem encerrar CRM integralmente. AGENTS.md criado como entrada para as regras canônicas existentes, sem novas permissões. Command posterior conforme ordem; Claude Code somente ao final da V1.0. PR #44 Draft; nenhum merge/deploy.
+
+### CRM — decisão e candidata RBAC
+
+Diretor aprovou ADR CRM em 30/11/2026. Candidata aplica proteção server-side, consultas operacionais mínimas, administração OWNER/ADMIN, revisão obrigatória e regressões autenticadas por papel; preserva T02 e Core Cognitivo. Gate CI integral do SHA exato pendente. Nenhum merge/deploy, mudança de operação real ou certificação independente antecipada.

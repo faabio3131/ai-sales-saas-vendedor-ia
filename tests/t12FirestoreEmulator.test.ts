@@ -49,6 +49,9 @@ import {HorizontalFinanceService} from '../src/finance/horizontalService';
 import {createHorizontalFinanceRouter} from '../src/finance/horizontalRoutes';
 import {createCustomersRouter} from '../src/customers/routes';
 import {createLeadsRouter} from '../src/leads/routes';
+import {createDashboardRouter} from '../src/dashboard/routes';
+import {createSalesRouter} from '../src/sales/routes';
+import {attendanceHash} from '../src/channels/evolutionAttendance';
 import {PaymentService} from '../src/payments/service';
 import {FirestorePaymentMethodsRepository,PaymentMethodsService} from '../src/payments/methods';
 import type {PaymentProviderInterface} from '../src/payments/contracts';
@@ -384,15 +387,22 @@ describe.skipIf(!enabled)('T13.7 CRM real authenticated HTTP and Firestore journ
   await ownerDoc.create({authUserId:owner,tenantId:a.t,status:'ACTIVE',role:'OWNER'});
   await a.db.collection('users').doc('crm_member_'+randomUUID()).create({authUserId:admin,tenantId:a.t,status:'ACTIVE',role:'ADMIN'});
   await a.db.collection('users').doc('crm_member_'+randomUUID()).create({authUserId:staff,tenantId:b.t,status:'ACTIVE',role:'STAFF'});
+  const foreignAdmin='crm_foreign_'+randomUUID();
+  await a.db.collection('users').doc('crm_member_'+randomUUID()).create({authUserId:foreignAdmin,tenantId:b.t,status:'ACTIVE',role:'ADMIN'});
+  const roles=['MANAGER','ATTENDANT','OPERATOR','STAFF','CASHIER','VIEWER','DELIVERY','UNKNOWN'] as const;
+  const memberships=new Map<string,string>();
+  for(const role of roles){const principal='crm_'+role+'_'+randomUUID();memberships.set(role,principal);await a.db.collection('users').doc('crm_member_'+randomUUID()).create({authUserId:principal,tenantId:a.t,status:'ACTIVE',role});}
   const sessions=new SessionService(randomUUID()+randomUUID()),auth=createAuthenticationMiddleware(sessions),tenant=createTenantAuthorizationMiddleware(new FirestoreTenantMembershipRepository());
   const app=express();app.use(express.json());
   app.use('/api/customers',auth,tenant,createCustomersRouter());
-  app.use('/api/leads',auth,tenant,createLeadsRouter());app.use(errorHandler);
+  app.use('/api/leads',auth,tenant,createLeadsRouter());
+  app.use('/api/dashboard',auth,tenant,createDashboardRouter());
+  app.use('/api/sales',auth,tenant,createSalesRouter());app.use(errorHandler);
   const server=app.listen(0,'127.0.0.1');await once(server,'listening');
   try{
    const origin='http://127.0.0.1:'+(server.address() as AddressInfo).port;
    async function req(path:string,method='GET',data?:unknown,principal=owner,t=a.t){
-    const response=await fetch(origin+'/api'+path,{method,headers:{'x-tenant-id':t,...(principal?{cookie:SESSION_COOKIE_NAME+'='+sessions.create({authUserId:principal})}:{}),...(data===undefined?{}:{'content-type':'application/json'})},...(data===undefined?{}:{body:JSON.stringify(data)})});
+    const response=await fetch(origin+'/api'+path,{method,headers:{'x-tenant-id':t,'x-role':'OWNER',...(principal?{cookie:SESSION_COOKIE_NAME+'='+sessions.create({authUserId:principal})}:{}),...(data===undefined?{}:{'content-type':'application/json'})},...(data===undefined?{}:{body:JSON.stringify(data)})});
     return {status:response.status,body:await response.json() as {ok:boolean;data:any;error?:{code:string}}};
    }
    expect((await req('/customers','GET',undefined,'')).status).toBe(401);
@@ -402,7 +412,10 @@ describe.skipIf(!enabled)('T13.7 CRM real authenticated HTTP and Firestore journ
    expect(created.status).toBe(201);const c=created.body.data;
    expect(c).toMatchObject({tenantId:a.t,name:'Cliente CRM',status:'ACTIVE'});
    expect((await req('/customers/'+c.id,'GET',undefined,staff,b.t)).status).toBe(404);
-   expect((await req('/customers/'+c.id,'PATCH',{name:'Invasão'},staff,b.t)).status).toBe(404);
+   expect((await req('/customers/'+c.id,'PATCH',{name:'Invasão'},staff,b.t)).status).toBe(403);
+   expect((await req('/customers/'+c.id,'PATCH',{name:'Invasão',expectedUpdatedAt:c.updatedAt},foreignAdmin,b.t)).status).toBe(404);
+   expect((await req('/customers/'+c.id,'PATCH',{name:'Sem revisão'})).status).toBe(400);
+   expect((await req('/customers/'+c.id,'PATCH',{name:'Invasão',role:'OWNER',expectedUpdatedAt:c.updatedAt})).status).toBe(400);
    const changed=await req('/customers/'+c.id,'PATCH',{name:'Cliente revisado',email:null,expectedUpdatedAt:c.updatedAt},admin);
    expect(changed.status).toBe(200);expect(changed.body.data.name).toBe('Cliente revisado');expect(changed.body.data.email).toBeUndefined();
    expect((await req('/customers/'+c.id,'PATCH',{name:'Antigo',expectedUpdatedAt:c.updatedAt})).status).toBe(409);
@@ -421,14 +434,79 @@ describe.skipIf(!enabled)('T13.7 CRM real authenticated HTTP and Firestore journ
    const moved=await req('/leads/opportunities/'+o.id,'PATCH',{stage:'PERDIDO',lostReason:'Sem orçamento',estimatedValueMinor:null,expectedUpdatedAt:o.updatedAt},admin);
    expect(moved.status).toBe(200);expect(moved.body.data).toMatchObject({stage:'PERDIDO',lostReason:'Sem orçamento',title:'Proposta CRM',nextAction:'Enviar'});expect(moved.body.data.estimatedValueMinor).toBeUndefined();
    expect((await req('/leads/opportunities/'+o.id,'PATCH',{stage:'FECHADO',expectedUpdatedAt:o.updatedAt})).status).toBe(409);
-   expect((await req('/leads/opportunities/'+o.id,'GET',undefined,staff,b.t)).status).toBe(404);
-   expect((await req('/leads/opportunities','POST',{leadId:l.id},staff,b.t)).status).toBe(404);
-   expect((await req('/leads/opportunities/list','GET',undefined,staff,b.t)).body.data).toEqual([]);
+   expect((await req('/leads/opportunities/'+o.id,'GET',undefined,staff,b.t)).status).toBe(403);
+   expect((await req('/leads/opportunities/'+o.id,'GET',undefined,foreignAdmin,b.t)).status).toBe(404);
+   expect((await req('/leads/opportunities','POST',{leadId:l.id},staff,b.t)).status).toBe(403);
+   expect((await req('/leads/opportunities','POST',{leadId:l.id},foreignAdmin,b.t)).status).toBe(404);
+   expect((await req('/leads/opportunities/list','GET',undefined,staff,b.t)).status).toBe(403);
+   expect((await req('/leads/opportunities/list','GET',undefined,foreignAdmin,b.t)).body.data).toEqual([]);
    expect((await req('/leads/opportunities/list')).body.data).toEqual([moved.body.data]);
+   // Every approved role has a real same-tenant membership; attempts must
+   // fail before repository lookup even when a forged OWNER header is present.
+   const phone='5511990000001',foodId='evo_'+attendanceHash(a.t,'main',phone),otherId='evo_'+attendanceHash(a.t,'filial',phone);
+   for(const [id,unit] of [[foodId,'main'],[otherId,'filial']]){
+    await a.db.collection('customers').doc(id).create({id,tenantId:a.t,name:'Contato fixture',phone,email:'private@example.test',status:'ACTIVE',externalIdentities:[{source:'evolution',value:unit+':'+phone},{source:'private',value:'internal'}],createdAt:c.createdAt,updatedAt:c.updatedAt});
+   }
+   const expectedDirectory={id:c.id,tenantId:a.t,name:'Cliente revisado',status:'ACTIVE'};
+   for(const role of roles){
+    const actor=memberships.get(role)!;
+    const allowed=['MANAGER','ATTENDANT','OPERATOR','STAFF','CASHIER'].includes(role);
+    const directory=await req('/customers','GET',undefined,actor);
+    expect(directory.status,role).toBe(allowed?200:403);
+    const single=await req('/customers/'+c.id,'GET',undefined,actor);
+    expect(single.status,role).toBe(allowed?200:403);
+    if(allowed){
+     expect(directory.body.data).toContainEqual(expectedDirectory);
+     expect(single.body.data).toEqual(expectedDirectory);
+     for(const row of directory.body.data)expect(Object.keys(row).sort()).toEqual(['id','name','status','tenantId']);
+    }
+    const food=await req('/customers?view=food&unitId=main','GET',undefined,actor);
+    const foodAllowed=allowed&&role!=='CASHIER';
+    expect(food.status,role).toBe(foodAllowed?200:403);
+    if(foodAllowed)expect(food.body.data).toEqual([{id:foodId,tenantId:a.t,name:'Contato fixture',status:'ACTIVE',phone,externalIdentities:[{source:'evolution',value:'main:'+phone}]}]);
+    for(const [path,method,data] of [
+     ['/customers','POST',{name:'Forbidden'}],
+     ['/customers/'+c.id,'PATCH',{name:'Forbidden',expectedUpdatedAt:changed.body.data.updatedAt}],
+     ['/customers/'+c.id+'/memory','GET',undefined],
+     ['/customers/'+c.id+'/memory','PATCH',{summary:'Forbidden',expectedUpdatedAt:null}],
+     ['/leads','GET',undefined],['/leads','POST',{customerId:c.id}],['/leads/'+l.id,'GET',undefined],
+     ['/leads/'+l.id,'PATCH',{stage:'FECHADO',expectedUpdatedAt:edited.body.data.updatedAt}],
+     ['/leads/analyze/unknown','POST',{}],
+     ['/leads/opportunities/list','GET',undefined],['/leads/opportunities','POST',{leadId:l.id}],
+     ['/leads/opportunities/'+o.id,'GET',undefined],
+     ['/leads/opportunities/'+o.id,'PATCH',{stage:'FECHADO',expectedUpdatedAt:moved.body.data.updatedAt}],
+     ['/dashboard','GET',undefined],['/sales/decision','POST',{leadId:l.id}],
+    ] as const){const result=await req(path,method,data,actor);expect(result.status,role+' '+method+' '+path).toBe(403);expect(result.body.error?.code).toBe('CRM_ROLE_DENIED');}
+   }
+   expect((await req('/customers?view=directory','GET',undefined,admin)).body.data).toContainEqual(expectedDirectory);
+   expect((await req('/customers?view=full','GET',undefined,admin)).status).toBe(400);
+   expect((await req('/customers/'+foodId+'?view=food&unitId=filial','GET',undefined,admin)).status).toBe(404);
+   expect((await req('/leads/'+l.id,'PATCH',{stage:'FECHADO'})).status).toBe(400);
+   expect((await req('/leads/opportunities/'+o.id,'PATCH',{stage:'FECHADO'})).status).toBe(400);
+   expect((await req('/dashboard','GET',undefined,admin)).status).toBe(200);
+   const memoryPath='/customers/'+c.id+'/memory';
+   const blank=await req(memoryPath);
+   expect(blank.body).toMatchObject({ok:true,revision:null});
+   expect((await req(memoryPath,'PATCH',{summary:'Sem revisão'})).status).toBe(400);
+   const memory=await req(memoryPath,'PATCH',{summary:'Memória legada fixture',expectedUpdatedAt:null});
+   expect(memory.status).toBe(200);expect(memory.body.data.summary).toBe('Memória legada fixture');
+   expect((await req(memoryPath,'PATCH',{summary:'Stale',expectedUpdatedAt:null})).status).toBe(409);
+   const memory2=await req(memoryPath,'PATCH',{summary:'Revisada',expectedUpdatedAt:memory.body.data.updatedAt},admin);
+   expect(memory2.status).toBe(200);
+   expect((await req(memoryPath,'PATCH',{summary:'Stale',expectedUpdatedAt:memory.body.data.updatedAt})).status).toBe(409);
+   expect((await req(memoryPath,'GET',undefined,admin)).body.data.summary).toBe('Revisada');
+   expect((await a.db.collection('scopedCustomerMemories').where('tenantId','==',a.t).get()).empty).toBe(true);
+   // A still-valid cookie is insufficient after a role change or revocation.
+   await ownerDoc.update({role:'STAFF'});
+   expect((await req('/customers')).body.data).toContainEqual(expectedDirectory);
+   expect((await req('/leads')).status).toBe(403);
+   expect((await req('/customers/'+c.id,'PATCH',{name:'Downgrade',expectedUpdatedAt:changed.body.data.updatedAt})).status).toBe(403);
    await ownerDoc.update({status:'INACTIVE'});
    expect((await req('/customers')).status).toBe(403);
    expect((await req('/leads/'+l.id,'PATCH',{stage:'FECHADO'})).status).toBe(403);
    expect((await a.db.collection('opportunities').doc(o.id).get()).data()).toEqual(moved.body.data);
+   expect((await a.db.collection('customers').doc(c.id).get()).get('name')).toBe('Cliente revisado');
+   expect((await a.db.collection('leads').doc(l.id).get()).get('stage')).toBe('QUALIFICADO');
   }finally{await new Promise<void>((resolve,reject)=>server.close(e=>e?reject(e):resolve()));}
  },60000);
 });

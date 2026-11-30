@@ -1,4 +1,4 @@
-# Proposta — delimitação de papéis CRM T13.7 (PENDENTE de decisão)
+# Proposta — delimitação de papéis CRM T13.7 (APROVADA pelo Diretor em 30/11/2026)
 
 ## Achado interno
 
@@ -11,3 +11,7 @@ Preservar o cadastro horizontal por tenant, sem inferir unidade ou criar novos p
 ## Gate
 
 Após aprovação explícita da política, implementar guard server-side e matriz de testes de papéis com HTTP real emulador, manter jornadas operacionais, verificar UI e documentação. Este é um conflito interno de autorização, não dependência externa. A presente candidata avança nos campos, concorrência e provas autenticadas já autorizadas, sem declarar CRM integralmente encerrado. Certificação independente única no final da V1.0.
+
+## Decisão e contrato aprovado
+
+O Diretor aprovou expressamente a ADR e a execução integral em 30/11/2026. OWNER/ADMIN: administração e consulta; MANAGER/ATTENDANT/OPERATOR/STAFF/CASHIER: consulta operacional mínima; VIEWER/DELIVERY/desconhecido: negados. Sem novos privilégios, sem RBAC de unidade inventado. As rotas CRM, decisão comercial baseada em lead e dashboard administrativo usam membership vigente por requisição. Diretório operacional retorna somente id, tenantId, nome e situação; a visão explícita food por unidade retorna somente contatos ativos com identidade Evolution comprovada pelo predicado do Order Engine, telefone e vínculo necessário; CASHIER não utiliza a visão food. As rotas de memória legada são administrativas, com revisão ou null explícito para criação; não alteram consentimento/memória T02. PATCH cadastral, lead e oportunidade requerem revisão. Negação antecede consulta/mutação do domínio. As chamadas internas do Core mantêm suas autoridades próprias. Implementação candidata sujeita aos gates técnicos no SHA exato; não autoriza merge, produção ou certificação final.
