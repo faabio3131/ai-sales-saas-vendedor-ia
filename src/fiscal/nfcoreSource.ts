@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import type {Order} from '../orders/model';
 import type {OrderPayment} from '../orderPayments/model';
 import type {SalesFiscalHandoff} from './model';
+import type {Payment} from '../payments/model';
 import type {MultisectorFiscalIntent} from './multisectorIntents';
 import {assertBridgeScope,fiscalError,type BridgeScope,type FiscalKind} from './nfcoreBridge';
 
@@ -12,7 +13,13 @@ export interface FiscalSourceSnapshot extends BridgeScope {
  state:'CLASSIFICATION_REQUIRED'|'MANUAL_REVIEW'|'SERVICE_CONTRACT_REQUIRED'|'AMOUNT_REVIEW'|'SOURCE_REVIEW';
  occurredAt:string;automaticIssuanceAuthorized:false;externalFiscalDocumentId:null;
 }
-const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
+function canonical(value:unknown):unknown{
+ if(Array.isArray(value))return value.map(canonical);
+ if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([,v])=>v!==undefined).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,v])=>[k,canonical(v)]));
+ return value;
+}
+export const fiscalSourceDigest=(value:unknown)=>createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');
+const hash=fiscalSourceDigest;
 const amount=(n:unknown):n is number=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0;
 const iso=(s:unknown):s is string=>typeof s==='string'&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString()===s;
 const ref=(s:unknown):s is string=>typeof s==='string'&&s.length>0&&s.length<=256&&s.trim()===s&&!/[\/\x00-\x1f]/.test(s);
@@ -23,14 +30,19 @@ function snapshot(scope:BridgeScope,domain:FiscalSourceDomain,sourceId:string,so
  return {id:hash(['nfcore-source-v1',scope.tenantId,scope.unitId,domain,sourceId]),tenantId:scope.tenantId,unitId:scope.unitId,domain,sourceId,sourceFingerprint,amountMinor:gross,eligibleKinds:domain==='SERVICE_BOOKING'?['nfse']:['nfce','nfe'],
   settlement,state,occurredAt,automaticIssuanceAuthorized:false,externalFiscalDocumentId:null};
 }
-export function quoteSource(h:SalesFiscalHandoff):FiscalSourceSnapshot{
+export function quoteSource(h:SalesFiscalHandoff,p?:Payment):FiscalSourceSnapshot{
  if(h.hostNamespace!=='fm.vendedor-ia'||h.packId!=='sales'||h.operationKind!=='sale'||!h.unitId||!amount(h.amountMinor)||h.currency!=='BRL'||!h.items.length||
  !['PENDING_FISCAL_CLASSIFICATION','BLOCKED_UNSUPPORTED_SALE_CONTENT'].includes(h.state))fiscalError('NFCORE_SOURCE_INVALID','CONFLICT');
  if(h.items.some(i=>!amount(i.unitPriceMinor)||!amount(i.totalMinor)||!Number.isSafeInteger(i.quantity)||i.quantity<=0||
   i.unitPriceMinor*i.quantity!==i.totalMinor||!['PRODUCT','SERVICE'].includes(i.itemType)))fiscalError('NFCORE_SOURCE_INVALID','CONFLICT');
- // Historical handoff has no PSP verification provenance or explicit discount allocation.
- // Preserve the confirmed commercial fact, do not manufacture settlement or fiscal items.
- return snapshot({tenantId:h.tenantId,unitId:h.unitId},'QUOTE_SALE',h.id,hash([h.paymentId,h.quoteId,h.customerId,h.amountMinor,h.paymentConfirmedAt,h.items,h.state]),h.amountMinor,h.paymentConfirmedAt,'UNVERIFIED','SOURCE_REVIEW');
+ // Read current authoritative payment separately; legacy handoffs alone cannot
+ // prove the PSP provenance. No inferred tax recipient or discount allocation.
+ if(p&&(p.id!==h.paymentId||p.tenantId!==h.tenantId||p.unitId!==h.unitId||p.quoteId!==h.quoteId||p.customerId!==h.customerId||
+ p.status!=='CONFIRMED'||p.currency!=='BRL'||p.amountMinor!==h.amountMinor||p.confirmedAt!==h.paymentConfirmedAt))
+ fiscalError('NFCORE_SOURCE_INVALID','CONFLICT');
+ const verified=!!p&&p.verificationSource==='PSP_GET'&&iso(p.verifiedAt)&&!!p.providerPaymentId&&p.provider!=='OFFLINE'&&/^[a-f0-9]{64}$/.test(p.merchantBindingHash??'');
+ const eligible=verified&&h.state==='PENDING_FISCAL_CLASSIFICATION'&&h.items.every(i=>i.itemType==='PRODUCT'&&ref(i.productId));
+ return snapshot({tenantId:h.tenantId,unitId:h.unitId},'QUOTE_SALE',h.id,hash([h.paymentId,h.quoteId,h.customerId,h.amountMinor,h.paymentConfirmedAt,h.items,h.state,p?.version??null,p?.verificationSource??null,p?.merchantBindingHash??null]),h.amountMinor,h.paymentConfirmedAt,verified?'PSP_VERIFIED':'UNVERIFIED',eligible?'CLASSIFICATION_REQUIRED':'SOURCE_REVIEW');
 }
 export function multisectorSource(i:MultisectorFiscalIntent):FiscalSourceSnapshot{
  if(i.currency!=='BRL'||i.automaticIssuanceAuthorized!==false||i.externalFiscalDocumentId!==null||i.fiscalScopeBindingRequired!==true||i.nfcoreCapabilityCheckRequired!==true||
@@ -40,7 +52,7 @@ export function multisectorSource(i:MultisectorFiscalIntent):FiscalSourceSnapsho
  return snapshot(i,'RETAIL',i.id,i.sourceFingerprint,i.grossAmountMinor,i.sourceEventAt,i.settlementEvidence,verified?'CLASSIFICATION_REQUIRED':'MANUAL_REVIEW');
 }
 /** FOOD T03/T04 had no fiscal source handoff. Capture the exact commercial fact
- * in the existing payment transaction. No tax item mapping or document choice. */
+ * from a consistent read of the current order and payment. No tax item mapping or document choice. */
 export function foodSource(o:Order,p:OrderPayment):FiscalSourceSnapshot{
  if(o.id!==p.orderId||o.tenantId!==p.tenantId||o.unitId!==p.unitId||o.customerId!==p.customerId||o.status!=='CONFIRMED'||p.status!=='CONFIRMED'||
  o.currency!=='BRL'||p.currency!=='BRL'||!amount(o.totalMinor)||o.totalMinor!==p.amountMinor||!iso(p.confirmedAt)||
