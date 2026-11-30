@@ -478,7 +478,7 @@ describe('RECOVERY_PREPARE — private opt-in, long-term recovery and atomic pre
  });
  it('pages past ineligible opportunities, resumes from the cursor, and never duplicates preparation',async()=>{
   const f=await recoveryFixture();
-  f.rows.set('opportunities/aaa-closed-fixture',{...f.opportunity,id:'aaa-closed-fixture',stage:'FECHADO'});
+  f.rows.set('opportunities/a',{...f.opportunity,id:'a',stage:'FECHADO'});
   f.rows.set('opportunities/zzz-closed-fixture',{...f.opportunity,id:'zzz-closed-fixture',stage:'FECHADO'});
   const cycle=()=>f.authority.runRecovery(f.db,Date.now(),1);
   expect(await cycle()).toEqual({scanned:1,prepared:0,skipped:1,review:0,failed:0});

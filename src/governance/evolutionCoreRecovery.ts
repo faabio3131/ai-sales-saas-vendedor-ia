@@ -1,4 +1,4 @@
-import {FieldPath,type Firestore,type Transaction,type DocumentSnapshot} from 'firebase-admin/firestore';
+import {FieldPath,type Firestore,type DocumentSnapshot} from 'firebase-admin/firestore';
 import type {Opportunity,Lead} from '../leads/model';
 import {FUNNEL_STAGES} from '../leads/model';
 import type {RecoveryCandidate} from '../recovery/model';
@@ -182,7 +182,9 @@ export async function runCoreRecovery(db:Firestore,principal:string,env:NodeJS.P
  const prior=(await cursor.get()).get('afterId');
  const size=Number.isSafeInteger(limit)?Math.max(1,Math.min(25,limit)):10;
  const base=db.collection('opportunities').orderBy(FieldPath.documentId()).limit(size);
- const page=await (typeof prior==='string'&&ID.test(prior)?base.startAfter(prior):base).get();
+ // Cursor is a Firestore document ID, not a tool payload ID. Advance even past
+ // old or malformed opportunity IDs; those rows still fail the execution gate.
+ const page=await (typeof prior==='string'&&prior.length>0&&Buffer.byteLength(prior,'utf8')<=1500&&!prior.includes('/')?base.startAfter(prior):base).get();
  for(const row of page.docs){
   result.scanned++;
   try{const state=await prepareCoreRecovery(db,row.id,principal,env,now);
