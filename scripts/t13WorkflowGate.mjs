@@ -23,6 +23,11 @@ const validation=fs.readFileSync(path.join(dir,'blk010-validation.yml'),'utf8');
 if(!validation.includes('node scripts/t13FirestoreEmulatorIntegrity.mjs /tmp/firestore-emulator.jar')||
  !validation.includes('node scripts/t13FirestoreEmulatorIntegrity.mjs --self-test'))
  throw Error('FIRESTORE_EMULATOR_DIGEST_GATE_MISSING');
+if(!validation.includes('T13_FIRESTORE_JAVA_21_SELECTED')||
+ !validation.includes('JAVA_HOME_21_X64')||
+ !validation.includes('test "$sdk_status" = 0')||
+ !validation.includes('SDK_CELL_FAIL:'))
+ throw Error('FIRESTORE_RUNTIME_AND_STRICT_SDK_MATRIX_GATE_MISSING');
 const release=fs.readFileSync(path.join(dir,'t13-certified-release.yml'),'utf8');
 if(!release.includes('workflow_dispatch:')||
  !release.includes('environment: t13-release-signing')||

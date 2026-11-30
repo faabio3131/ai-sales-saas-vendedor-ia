@@ -3,6 +3,7 @@ import { AIRouterInterface } from '../ai/contracts';
 import { ConversationRepository } from '../conversations/contracts';
 import { CustomerRepository } from '../customers/contracts';
 import { ApplicationError } from '../infrastructure/errors';
+import {crmInput,crmId,definedFields,assertCrmRevision,nextCrmRevision} from '../infrastructure/crmWrites';
 import { TenantContext } from '../types/contracts';
 import { LeadRepository, OpportunityRepository } from './contracts';
 import { FUNNEL_STAGES, FunnelStage, Lead, LeadCandidate, Opportunity } from './model';
@@ -30,12 +31,12 @@ export function validateLeadCandidate(value: unknown): LeadCandidate {
     throw new ApplicationError({ category: 'VALIDATION', code: 'LEAD_AI_OUTPUT_INVALID', message: 'Lead intelligence output is invalid.' });
   }
   const raw = value as Record<string, unknown>;
-  const confidence = raw.confidence === undefined ? undefined : Number(raw.confidence);
-  if (confidence !== undefined && (!Number.isFinite(confidence) || confidence < 0 || confidence > 1)) {
+  const confidence = raw.confidence === undefined ? undefined : raw.confidence;
+  if (confidence !== undefined && (typeof confidence!=='number'||!Number.isFinite(confidence) || confidence < 0 || confidence > 1)) {
     throw new ApplicationError({ category: 'VALIDATION', code: 'LEAD_AI_OUTPUT_INVALID', message: 'Lead intelligence output is invalid.' });
   }
-  const budgetMinor = raw.budgetMinor === undefined ? undefined : Number(raw.budgetMinor);
-  if (budgetMinor !== undefined && (!Number.isInteger(budgetMinor) || budgetMinor < 0)) {
+  const budgetMinor = raw.budgetMinor === undefined ? undefined : raw.budgetMinor;
+  if (budgetMinor !== undefined && (typeof budgetMinor!=='number'||!Number.isSafeInteger(budgetMinor) || budgetMinor < 0)) {
     throw new ApplicationError({ category: 'VALIDATION', code: 'LEAD_AI_OUTPUT_INVALID', message: 'Lead intelligence output is invalid.' });
   }
   return {
@@ -50,6 +51,20 @@ export function validateLeadCandidate(value: unknown): LeadCandidate {
   };
 }
 
+const CANDIDATE_FIELDS=['interest','purchaseIntent','urgency','budgetMinor','objection','sentiment','nextAction','confidence'] as const;
+function opportunityText(value:unknown,max:number):string|undefined{
+ if(value===undefined||value==='')return undefined;
+ if(typeof value!=='string'||value.trim().length>max)throw new ApplicationError({category:'VALIDATION',code:'CRM_INPUT_INVALID',message:'Invalid opportunity field.'});
+ return value.trim()||undefined;
+}
+function opportunityTime(value:unknown):string|undefined{
+ if(value===undefined)return undefined;
+ if(typeof value!=='string'||!value.trim()||!Number.isFinite(Date.parse(value)))throw new ApplicationError({category:'VALIDATION',code:'OPPORTUNITY_NEXT_ACTION_AT_INVALID',message:'Opportunity next action timestamp is invalid.'});
+ return new Date(value).toISOString();
+}
+function validateValue(value:unknown):void{
+ if(value!==undefined&&(typeof value!=='number'||!Number.isSafeInteger(value)||value<0))throw new ApplicationError({category:'VALIDATION',code:'OPPORTUNITY_VALUE_INVALID',message:'Opportunity value is invalid.'});
+}
 export class LeadService {
   constructor(
     private readonly leads: LeadRepository,
@@ -68,40 +83,45 @@ export class LeadService {
   }
 
   async getLead(context: TenantContext, id: string): Promise<Lead> {
-    const lead = await this.leads.findById(tenantId(context), id.trim());
+    const lead = await this.leads.findById(tenantId(context), crmId(id));
     if (!lead) throw new ApplicationError({ category: 'NOT_FOUND', code: 'LEAD_NOT_FOUND', message: 'Lead not found.' });
     return lead;
   }
 
   async getOpportunity(context: TenantContext, id: string): Promise<Opportunity> {
-    const opportunity = await this.opportunities.findById(tenantId(context), id.trim());
+    const opportunity = await this.opportunities.findById(tenantId(context), crmId(id));
     if (!opportunity) throw new ApplicationError({ category: 'NOT_FOUND', code: 'OPPORTUNITY_NOT_FOUND', message: 'Opportunity not found.' });
     return opportunity;
   }
 
   async createLead(context: TenantContext, input: { customerId: string; conversationId?: string; stage?: FunnelStage; candidate?: LeadCandidate }): Promise<Lead> {
     const tenant = tenantId(context);
-    const customerId = input.customerId?.trim();
+    crmInput(input,['customerId','conversationId','stage','candidate']);
+    const customerId = crmId(input.customerId);
     if (!customerId || !(await this.customers.findById(tenant, customerId))) {
       throw new ApplicationError({ category: 'NOT_FOUND', code: 'CUSTOMER_NOT_FOUND', message: 'Customer not found.' });
     }
-    const conversationId = input.conversationId?.trim() || undefined;
+    const conversationId = input.conversationId===undefined||input.conversationId===''?undefined:crmId(input.conversationId);
     if (conversationId) {
       const conversation = await this.conversations.findById(tenant, conversationId);
       if (!conversation || conversation.customerId !== customerId) {
         throw new ApplicationError({ category: 'NOT_FOUND', code: 'CONVERSATION_NOT_FOUND', message: 'Conversation not found.' });
       }
     }
+    const stage = input.stage === undefined ? 'NOVO' : input.stage;
+    if (!validStage(stage)) throw new ApplicationError({ category: 'VALIDATION', code: 'LEAD_STAGE_INVALID', message: 'Lead stage is invalid.' });
+    if(input.candidate!==undefined)crmInput(input.candidate,CANDIDATE_FIELDS);
+    const candidate=input.candidate===undefined?{}:definedFields(validateLeadCandidate(input.candidate));
     const existing = await this.leads.findActiveByCustomer(tenant, customerId);
     if (existing) return existing;
-    const stage = input.stage ?? 'NOVO';
-    if (!validStage(stage)) throw new ApplicationError({ category: 'VALIDATION', code: 'LEAD_STAGE_INVALID', message: 'Lead stage is invalid.' });
     const now = new Date().toISOString();
-    return this.leads.create({ id: randomUUID(), tenantId: tenant, customerId, conversationId, stage, ...input.candidate, createdAt: now, updatedAt: now });
+    return this.leads.create(definedFields({ id: randomUUID(), tenantId: tenant, customerId, conversationId, stage, ...candidate, createdAt: now, updatedAt: now }));
   }
 
-  async updateLead(context: TenantContext, id: string, input: Partial<Omit<Lead, 'id'|'tenantId'|'customerId'|'conversationId'|'createdAt'|'updatedAt'>>): Promise<Lead> {
+  async updateLead(context: TenantContext, id: string, input: Partial<Omit<Lead, 'id'|'tenantId'|'customerId'|'conversationId'|'createdAt'|'updatedAt'|'budgetMinor'>> & {expectedUpdatedAt?:string;budgetMinor?:number|null}): Promise<Lead> {
+    crmInput(input,['stage','expectedUpdatedAt',...CANDIDATE_FIELDS]);
     const current = await this.getLead(context, id);
+    assertCrmRevision(current,input.expectedUpdatedAt);
     if (input.stage !== undefined && !validStage(input.stage)) {
       throw new ApplicationError({ category: 'VALIDATION', code: 'LEAD_STAGE_INVALID', message: 'Lead stage is invalid.' });
     }
@@ -109,13 +129,16 @@ export class LeadService {
       interest: input.interest,
       purchaseIntent: input.purchaseIntent,
       urgency: input.urgency,
-      budgetMinor: input.budgetMinor,
+      budgetMinor: input.budgetMinor===null?undefined:input.budgetMinor,
       objection: input.objection,
       sentiment: input.sentiment,
       nextAction: input.nextAction,
       confidence: input.confidence,
     });
-    return this.leads.update({ ...current, ...candidate, ...(input.stage ? { stage: input.stage } : {}), updatedAt: new Date().toISOString() });
+    // PATCH changes only supplied fields. A stage-only edit must not erase
+    // or resubmit commercial intelligence from an older browser snapshot.
+    const patch=Object.fromEntries(CANDIDATE_FIELDS.filter(k=>Object.prototype.hasOwnProperty.call(input,k)).map(k=>[k,candidate[k]]));
+    return this.leads.update(definedFields({ ...current, ...patch, ...(input.stage ? { stage: input.stage } : {}), updatedAt: nextCrmRevision(current) }),current);
   }
 
   async analyzeConversation(context: TenantContext, conversationId: string): Promise<LeadCandidate> {
@@ -138,33 +161,33 @@ export class LeadService {
   }
 
   async createOpportunity(context: TenantContext, input: { leadId: string; title?: string; estimatedValueMinor?: number; nextAction?: string; nextActionAt?: string }): Promise<Opportunity> {
+    crmInput(input,['leadId','title','estimatedValueMinor','nextAction','nextActionAt']);
     const lead = await this.getLead(context, input.leadId);
-    if (input.estimatedValueMinor !== undefined && (!Number.isInteger(input.estimatedValueMinor) || input.estimatedValueMinor < 0)) {
-      throw new ApplicationError({ category: 'VALIDATION', code: 'OPPORTUNITY_VALUE_INVALID', message: 'Opportunity value is invalid.' });
-    }
-    const nextActionAt = input.nextActionAt ? new Date(input.nextActionAt) : undefined;
-    if (nextActionAt && Number.isNaN(nextActionAt.getTime())) {
-      throw new ApplicationError({ category: 'VALIDATION', code: 'OPPORTUNITY_NEXT_ACTION_AT_INVALID', message: 'Opportunity next action timestamp is invalid.' });
-    }
+    validateValue(input.estimatedValueMinor);
+    const nextActionAt=opportunityTime(input.nextActionAt);
     const now = new Date().toISOString();
-    return this.opportunities.create({
+    return this.opportunities.create(definedFields({
       id: randomUUID(), tenantId: lead.tenantId, customerId: lead.customerId, leadId: lead.id,
-      stage: lead.stage, title: input.title?.trim() || undefined, estimatedValueMinor: input.estimatedValueMinor,
-      currency: 'BRL', nextAction: input.nextAction?.trim() || lead.nextAction,
-      nextActionAt: nextActionAt?.toISOString(), createdAt: now, updatedAt: now,
-    });
+      stage: lead.stage, title: opportunityText(input.title,160), estimatedValueMinor: input.estimatedValueMinor,
+      currency: 'BRL', nextAction: opportunityText(input.nextAction,500) || lead.nextAction,
+      nextActionAt, createdAt: now, updatedAt: now,
+    }));
   }
 
-  async updateOpportunity(context: TenantContext, id: string, input: { stage?: FunnelStage; title?: string; estimatedValueMinor?: number; nextAction?: string; nextActionAt?: string; lostReason?: string }): Promise<Opportunity> {
+  async updateOpportunity(context: TenantContext, id: string, input: { stage?: FunnelStage; title?: string|null; estimatedValueMinor?: number|null; nextAction?: string|null; nextActionAt?: string|null; lostReason?: string|null; expectedUpdatedAt?:string }): Promise<Opportunity> {
+    crmInput(input,['stage','title','estimatedValueMinor','nextAction','nextActionAt','lostReason','expectedUpdatedAt']);
     const current = await this.getOpportunity(context, id);
+    assertCrmRevision(current,input.expectedUpdatedAt);
     if (input.stage !== undefined && !validStage(input.stage)) throw new ApplicationError({ category: 'VALIDATION', code: 'OPPORTUNITY_STAGE_INVALID', message: 'Opportunity stage is invalid.' });
-    if (input.estimatedValueMinor !== undefined && (!Number.isInteger(input.estimatedValueMinor) || input.estimatedValueMinor < 0)) throw new ApplicationError({ category: 'VALIDATION', code: 'OPPORTUNITY_VALUE_INVALID', message: 'Opportunity value is invalid.' });
-    let nextActionAt = current.nextActionAt;
-    if (input.nextActionAt !== undefined) {
-      const parsed = new Date(input.nextActionAt);
-      if (Number.isNaN(parsed.getTime())) throw new ApplicationError({ category: 'VALIDATION', code: 'OPPORTUNITY_NEXT_ACTION_AT_INVALID', message: 'Opportunity next action timestamp is invalid.' });
-      nextActionAt = parsed.toISOString();
-    }
-    return this.opportunities.update({ ...current, ...input, nextActionAt, title: input.title?.trim() || current.title, nextAction: input.nextAction?.trim() || current.nextAction, lostReason: input.lostReason?.trim() || current.lostReason, updatedAt: new Date().toISOString() });
+    validateValue(input.estimatedValueMinor===null?undefined:input.estimatedValueMinor);
+    // Explicit null clears an optional administrative field. Omission and the
+    // historical empty-string behavior retain it; identity/currency stay fixed.
+    return this.opportunities.update(definedFields({
+      ...current,stage:input.stage??current.stage,estimatedValueMinor:input.estimatedValueMinor===null?undefined:input.estimatedValueMinor??current.estimatedValueMinor,
+      nextActionAt:input.nextActionAt===null?undefined:opportunityTime(input.nextActionAt)??current.nextActionAt,
+      title:input.title===null?undefined:opportunityText(input.title,160)??current.title,
+      nextAction:input.nextAction===null?undefined:opportunityText(input.nextAction,500)??current.nextAction,
+      lostReason:input.lostReason===null?undefined:opportunityText(input.lostReason,500)??current.lostReason,updatedAt:nextCrmRevision(current)
+    }),current);
   }
 }

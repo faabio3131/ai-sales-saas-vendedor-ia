@@ -1,4 +1,5 @@
-export type WorkspacePage = 'inicio' | 'financeiro' | 'empresa' | 'conexoes' | 'piloto';
+import {canAdministerCrm} from '../crm/access';
+export type WorkspacePage = 'inicio' | 'financeiro' | 'empresa' | 'conexoes' | 'piloto' | 'crm' | 'atendimentos';
 
 export interface WorkspacePageLink {
   id: WorkspacePage;
@@ -7,6 +8,8 @@ export interface WorkspacePageLink {
 
 const links: readonly WorkspacePageLink[] = [
   {id: 'inicio', label: 'Início'},
+  {id: 'atendimentos', label: 'Atendimentos'},
+  {id: 'crm', label: 'Clientes e CRM'},
   {id: 'empresa', label: 'Empresa e módulos'},
   {id: 'financeiro', label: 'Financeiro'},
   {id: 'conexoes', label: 'Conexões'},
@@ -19,7 +22,7 @@ export function workspacePageFromHash(hash: string): WorkspacePage {
 
 export function workspacePageLinks(role: string): WorkspacePageLink[] {
   return links.filter(({id}) => {
-    if (id === 'financeiro') return role === 'OWNER' || role === 'ADMIN';
+    if (id === 'financeiro' || id === 'crm' || id === 'atendimentos') return canAdministerCrm(role);
     if (id === 'conexoes' || id === 'piloto') return role === 'OWNER';
     return true;
   });

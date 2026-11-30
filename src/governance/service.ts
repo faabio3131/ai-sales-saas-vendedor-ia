@@ -4,6 +4,18 @@ import {requireBusinessAdmin,requireBusinessScope} from '../business/service';
 import {deny,hashRequest,receiptId,strict,validatePolicy,validateToolRequest,ID} from './validation';
 import type {AutonomyPolicy,GovernanceRepository,GovernedToolPorts,HumanApproval,
  ToolReceipt,ToolRequest} from './model';
+/** T07 service execution never borrows human roles or grants. Policy and
+ * amount are rechecked by the private adapter inside the write transaction. */
+function machineOrderAllowed(policy:AutonomyPolicy|undefined,s:{tenantId:string;unitId:string},amount:number,tool:'ORDER_DRAFT'|'ORDER_CONFIRM'|'PAYMENT_CREATE'|'PRODUCTION_RELEASE'):boolean{
+ const limit=tool==='PAYMENT_CREATE'?policy?.maxPaymentMinor:policy?.maxOrderMinor;
+ return !!policy&&policy.tenantId===s.tenantId&&policy.unitId===s.unitId&&Number.isSafeInteger(policy.version)&&policy.version>0&&
+  policy.mode==='AUTONOMOUS_GOVERNED'&&Array.isArray(policy.allowedTools)&&policy.allowedTools.includes(tool)&&
+  Number.isSafeInteger(limit)&&typeof limit==='number'&&limit>0&&limit<=100_000_000&&Number.isSafeInteger(amount)&&amount>0&&amount<=limit;
+}
+export const machineDraftAllowed=(policy:AutonomyPolicy|undefined,s:{tenantId:string;unitId:string},amount:number)=>machineOrderAllowed(policy,s,amount,'ORDER_DRAFT');
+export const machineConfirmAllowed=(policy:AutonomyPolicy|undefined,s:{tenantId:string;unitId:string},amount:number)=>machineOrderAllowed(policy,s,amount,'ORDER_CONFIRM');
+export const machinePaymentAllowed=(policy:AutonomyPolicy|undefined,s:{tenantId:string;unitId:string},amount:number)=>machineOrderAllowed(policy,s,amount,'PAYMENT_CREATE')&&Number.isSafeInteger(policy!.maxOrderMinor)&&policy!.maxOrderMinor<=100_000_000&&policy!.maxPaymentMinor<=policy!.maxOrderMinor;
+export const machineProductionAllowed=(policy:AutonomyPolicy|undefined,s:{tenantId:string;unitId:string},amount:number)=>machineOrderAllowed(policy,s,amount,'PRODUCTION_RELEASE');
 export class GovernedAutonomyService{
  constructor(private readonly store:GovernanceRepository,private readonly ports:GovernedToolPorts,
   private readonly clock:()=>Date=()=>new Date()){}
@@ -72,7 +84,7 @@ export class GovernedAutonomyService{
   // confirmed order or payment never creates a second operation.
   const previous=await this.store.getReceipt(s.tenantId,s.unitId,command.idempotencyKey);
   if(previous){
-   if(previous.requestHash!==hashRequest(s,command)||previous.actorId!==ctx.userId||
+   if(previous.actorKind==='SERVICE'||previous.requestHash!==hashRequest(s,command)||previous.actorId!==ctx.userId||
      previous.tool!==command.tool)deny('AUTONOMY_IDEMPOTENCY_CONFLICT','CONFLICT');
    if(previous.status!=='COMPLETED')deny('AUTONOMY_REPLAY_REQUIRES_HUMAN_REVIEW','CONFLICT');
    return previous;
@@ -146,6 +158,17 @@ export class GovernedAutonomyService{
    const current=await this.policy(ctx,unitId);
    if(current.version!==policy.version||!current.allowedTools.includes(command.tool))
     deny('AUTONOMY_POLICY_VERSION_CONFLICT','CONFLICT');
+   // Evolution authority can change while the tool receipt is being reserved.
+   // Recheck the exact order, authenticated proof and risk before dispatch.
+   if(canonical?.customerId.startsWith('evo_')&&command.tool!=='ORDER_STATUS'){
+    const fresh=await this.ports.orderStatus(s,orderId!);
+    if(fresh.tenantId!==s.tenantId||fresh.unitId!==s.unitId||fresh.customerId!==canonical.customerId||
+      fresh.version!==canonical.version||fresh.status!==canonical.status||fresh.totalMinor!==canonical.totalMinor)
+     deny('AUTONOMY_ORDER_VERSION_CONFLICT','CONFLICT');
+    const ref=command.tool==='ORDER_CONFIRM'?String((p.confirmation as Record<string,unknown>).evidenceRef):await this.confirmationRef(s,orderId!);
+    if(!await this.ports.verifyTrustedInbound(s.tenantId,s.unitId,orderId!,ref)|| (await this.ports.riskSignals(s.tenantId,s.unitId,orderId!)).length)
+     deny('AUTONOMY_EVOLUTION_AUTHORITY_CHANGED','CONFLICT');
+   }
    const result=await this.dispatch(ctx,unitId,command,canonical,policy);
    const finalized=await this.store.finish(receipt,'COMPLETED',this.clock().toISOString(),result);
    if(finalized.status!=='COMPLETED')deny('AUTONOMY_EXECUTION_UNCERTAIN','CONFLICT');

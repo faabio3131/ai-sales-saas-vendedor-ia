@@ -22,6 +22,8 @@ import {FirestoreTrustedInboundRepository,AutonomousInboundTrust} from './trust'
 import {GovernedAutonomyService} from './service';
 import type {GovernedToolPorts} from './model';
 import {deny} from './validation';
+import {isEvolutionCustomer} from '../orders/evolutionEvidence';
+import {verifyEvolutionCommercialConfirmation,evolutionCommercialRiskSignals} from './evolutionTrust';
 
 export function createGovernanceRuntime(){
  const store=new FirestoreGovernanceRepository();
@@ -93,9 +95,13 @@ export function createGovernanceRuntime(){
   },
   async verifyTrustedInbound(t,u,id,ref){
    const order=await orders.findById(t,u,id);
-   return !!order&&await trust.verify(order,ref);
+   if(!order)return false;
+   return isEvolutionCustomer(order.customerId)?verifyEvolutionCommercialConfirmation(getFirestore(ensureFirebaseAdminApp()),order,ref):trust.verify(order,ref);
   },
   async riskSignals(t,u,id){
+   const order=await orders.findById(t,u,id);
+   if(!order)return ['RISK_ASSESSMENT_NOT_VERIFIED'];
+   if(isEvolutionCustomer(order.customerId))return evolutionCommercialRiskSignals(getFirestore(ensureFirebaseAdminApp()),order);
    const key=createHash('sha256').update(JSON.stringify([t,u,id])).digest('hex');
    const doc=await getFirestore(ensureFirebaseAdminApp())
      .collection('governanceOrderRiskAssessments').doc(key).get();

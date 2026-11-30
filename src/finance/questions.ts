@@ -46,7 +46,7 @@ function subtractMonths(value:string):string{
  d.setUTCMonth(d.getUTCMonth()-1);
  return d.toISOString().slice(0,10);
 }
-function recognizePeriod(text:string,today:string,defaultPeriod:FinancePeriod):{
+export function recognizePeriod(text:string,today:string,defaultPeriod:FinancePeriod):{
  period:FinancePeriod;anchor?:string;
 }{
  if(/ontem/.test(text))return {period:'day',anchor:subtractDays(today,1)};

@@ -148,3 +148,11 @@ Frontend não executa chamadas sensíveis a provedores. Backend valida sessão, 
 
 ## Mudança de contrato
 Executor não altera assinatura canônica apenas para facilitar implementação. Mudanças com impacto em arquitetura, produto, segurança, custo ou escopo exigem revisão e aprovação.
+
+## Extensão Financeiro Horizontal — ADR aprovada em 30/11/2026
+
+Novos compromissos comerciais devem persistir tenantId, unitId explícito validado por membership, perfil vigente, capability e entitlement, com vínculo imutável e versão monotônica. Novas cotações e respectivos itens são atômicos; pagamentos herdam o vínculo da cotação aceita, nunca do corpo isoladamente. Legados sem unidade comprovada permanecem não atribuídos. Recebimentos PSP, registros manuais, estornos e valores comerciais têm semânticas distintas. A projeção horizontal não substitui T05 até paridade e verificação. Operação integrada não implica dados externos verificados. Regras de acesso e gates de release existentes preservados.
+
+## T13.7 — edição de campos CRM
+
+PATCH de lead e oportunidade mantém `expectedUpdatedAt` para concorrência otimista no painel, omissão preserva campos; `null` explícito limpa orçamento de lead e campos opcionais administrativos de oportunidade (título, valor estimado, próxima ação, data e motivo de perda), sem alterar identidade, moeda ou vínculo. Valores são centavos inteiros seguros BRL. O painel exige data com fuso explícito e não altera confiança da classificação de IA. A política aprovada em 30/11/2026 consta em `PROPOSTA_ADR_T13_7_CRM_RBAC.md`. OWNER/ADMIN administram CRM, incluindo dashboard e decisão baseada em lead. Os papéis operacionais aprovados recebem DTO mínimo em GET /api/customers (ou view=directory para todos os papéis autorizados); view=food&unitId=... retorna apenas contato ativo autenticado Evolution da unidade para os papéis existentes de operação alimentar. A unidade da consulta não representa grant RBAC novo. PATCH administrativo de cliente/lead/oportunidade requer expectedUpdatedAt; memória legada GET retorna revision (null se ausente), PATCH exige expectedUpdatedAt igual à revisão ou null para criação atômica. T02 mantém contrato e consentimento próprios. HTTP 403 antes de consulta/mutação de domínio para papel negado; 400 para revisão ausente/inválida e 409 para conflito de revisão.

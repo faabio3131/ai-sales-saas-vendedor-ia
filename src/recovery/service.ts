@@ -22,7 +22,7 @@ function tenant(context: TenantContext): string {
   return id;
 }
 
-function detect(opportunity: Opportunity, now: Date): { reason: string; evidence: string[]; strategy: string } | null {
+export function detectRecoverySignal(opportunity: Opportunity, now: Date): { reason: string; evidence: string[]; strategy: string } | null {
   if (opportunity.stage === 'FECHADO') return null;
   if (opportunity.stage === 'PERDIDO') {
     return {
@@ -47,6 +47,11 @@ function detect(opportunity: Opportunity, now: Date): { reason: string; evidence
   return null;
 }
 
+/** Shared preparation semantics. No sender or execution port exists here. */
+export function buildRecoveryAction(candidate:RecoveryCandidate,id:string,reasonCode:string,approval:boolean,at:string):RecoveryAction{
+ return {id,tenantId:candidate.tenantId,candidateId:candidate.id,customerId:candidate.customerId,opportunityId:candidate.opportunityId,
+  strategy:candidate.strategy,policyReasonCode:reasonCode,requiresHumanApproval:approval,status:approval?'APPROVAL_REQUIRED':'PREPARED',createdAt:at,updatedAt:at};
+}
 export class RecoveryService {
   constructor(
     private readonly opportunities: OpportunityRepository,
@@ -65,15 +70,17 @@ export class RecoveryService {
     const opportunities = await this.opportunities.listByTenant(tenantId);
     const created: RecoveryCandidate[] = [];
     for (const opportunity of opportunities) {
-      const signal = detect(opportunity, now);
+      const signal = detectRecoverySignal(opportunity, now);
       if (!signal) continue;
       if (await this.candidates.findOpenByOpportunity(tenantId, opportunity.id)) continue;
       const timestamp = now.toISOString();
-      created.push(await this.candidates.create({
+      const candidate: RecoveryCandidate = {
         id: randomUUID(), tenantId, customerId: opportunity.customerId, opportunityId: opportunity.id,
-        leadId: opportunity.leadId, reason: signal.reason, evidence: signal.evidence, strategy: signal.strategy,
+        ...(opportunity.leadId ? {leadId: opportunity.leadId} : {}), reason: signal.reason, evidence: signal.evidence, strategy: signal.strategy,
         status: 'OPEN', detectedAt: timestamp, createdAt: timestamp, updatedAt: timestamp,
-      }));
+      };
+      const saved = this.candidates.createOpenAtomic ? await this.candidates.createOpenAtomic(candidate) : await this.candidates.create(candidate);
+      if(saved)created.push(saved);
     }
     return created;
   }
@@ -97,15 +104,10 @@ export class RecoveryService {
       throw new ApplicationError({ category: 'FORBIDDEN', code: 'RECOVERY_POLICY_BLOCKED', message: 'Recovery action is not allowed by policy.' });
     }
     const timestamp = new Date().toISOString();
-    const action = await this.actions.create({
-      id: randomUUID(), tenantId, candidateId: candidate.id, customerId: candidate.customerId,
-      opportunityId: candidate.opportunityId, strategy: candidate.strategy,
-      policyReasonCode: evaluated.data.reasonCode,
-      requiresHumanApproval: evaluated.data.requiresHumanApproval,
-      status: evaluated.data.requiresHumanApproval ? 'APPROVAL_REQUIRED' : 'PREPARED',
-      createdAt: timestamp, updatedAt: timestamp,
-    });
+    const action = buildRecoveryAction(candidate, randomUUID(), evaluated.data.reasonCode, evaluated.data.requiresHumanApproval, timestamp);
+    if(this.actions.prepareAtomic)return this.actions.prepareAtomic(candidate,action);
+    const saved=await this.actions.create(action);
     await this.candidates.update({ ...candidate, status: 'ACTION_PREPARED', updatedAt: timestamp });
-    return action;
+    return saved;
   }
 }

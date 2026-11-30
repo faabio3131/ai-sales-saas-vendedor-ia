@@ -7,7 +7,7 @@ import {describe,it,expect,vi} from 'vitest';
 import {channelError,evolutionReconciliationPending} from '../src/channels/whatsappConnections';
 import {GoogleEvolutionVault,EvolutionV2Client,evolutionInstance,evolutionSecretId,evolutionOrigin,evolutionQr,validateEvolutionCredential,
  type EvolutionCredential} from '../src/channels/evolutionClient';
-import {EvolutionPairingService,parseEvolutionInbound,createEvolutionRouter,createEvolutionWebhookRouter,type EvolutionStore} from '../src/channels/evolutionPairing';
+import {EvolutionPairingService,parseEvolutionInbound,inVerifiedSession,createEvolutionRouter,createEvolutionWebhookRouter,type EvolutionStore} from '../src/channels/evolutionPairing';
 import type {TenantContext} from '../src/types/contracts';
 
 const t='tenant-evo-a',u='main',origin='https://evolution-app.atendevendeia.com.br';
@@ -19,7 +19,7 @@ const image='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwM
 const qr='data:image/png;base64,'+image;
 const callback='https://app.atendevendeia.com.br/api/channels/webhooks/evolution/'+t+'/'+u;
 const response=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status});
-function setup(){
+function setup(provisioning?:import('../src/channels/evolutionProvisioning').ProvisioningRequests){
  let binding:Awaited<ReturnType<EvolutionStore['get']>>=null;
  const seen=new Set<string>();
  const store:EvolutionStore={
@@ -40,13 +40,14 @@ function setup(){
   async persist(s,id){const key=evolutionInstance(s.tenantId,s.unitId)+id;if(seen.has(key))return false;seen.add(key);return true;},
  };
  const client={state:vi.fn<()=>Promise<'open'|'close'|'connecting'>>(async()=> 'close'),
-  configureWebhook:vi.fn(async()=>{}),verifyWebhook:vi.fn(async()=>{}),qr:vi.fn(async()=>qr),logout:vi.fn(async()=>{}),ownerPhone:vi.fn(async()=>c.expectedOwnerPhone)};
+  verifyPrivatePairingSettings:vi.fn(async()=>{}),configureWebhook:vi.fn(async()=>{}),verifyWebhook:vi.fn(async()=>{}),qr:vi.fn(async()=>qr),logout:vi.fn(async()=>{}),ownerPhone:vi.fn(async()=>c.expectedOwnerPhone)};
  const vault={load:vi.fn(async(tenantId:string,unitId:string)=>credentials(tenantId,unitId))};
  const pairingEnabled=vi.fn(()=>true),inboundEnabled=vi.fn(()=>false),metaActive=vi.fn(async()=>false);
  const authorizeUnit=vi.fn(async()=>{});
- const service=new EvolutionPairingService({store,vault,client,authorizeUnit,metaActive,pairingEnabled,inboundEnabled,
+ const selfServiceEnabled=vi.fn(()=>true);
+ const service=new EvolutionPairingService({store,vault,client,authorizeUnit,metaActive,pairingEnabled,inboundEnabled,provisioning,selfServiceEnabled,
   callback:s=>'https://app.atendevendeia.com.br/api/channels/webhooks/evolution/'+s.tenantId+'/'+s.unitId});
- return {service,client,vault,store,pairingEnabled,inboundEnabled,metaActive,authorizeUnit};
+ return {service,client,vault,store,pairingEnabled,inboundEnabled,metaActive,authorizeUnit,selfServiceEnabled};
 }
 function payload(instance=c.instanceName){return {event:'messages.upsert',instance,data:{
  key:{id:'inbound_1',fromMe:false,remoteJid:'5511999999999@s.whatsapp.net'},message:{conversation:'Olá'},messageTimestamp:Math.floor(Date.now()/1000)}};}
@@ -161,6 +162,59 @@ describe('Evolution primary channel — provider contract and isolated QR',()=>{
   await expect(x.service.connect(ctx(),u)).rejects.toMatchObject({code:'EVOLUTION_META_ACTIVE_CONFLICT'});
   expect(x.client.qr).not.toHaveBeenCalled();
  });
+ it('requests exclusive provisioning only for authorized OWNER, and gates QR until READY and verified privacy settings',async()=>{
+  type View=import('../src/channels/evolutionProvisioning').ProvisionView;
+  let state:View='REQUIRED';
+  const provisioning={status:vi.fn(async()=>state),request:vi.fn(async()=>{state='PENDING';return state;})};
+  const x=setup(provisioning);
+  await expect(x.service.status(ctx(),u)).resolves.toMatchObject({selfService:'REQUIRED',connected:false});
+  await expect(x.service.connect(ctx(t,'STAFF'),u,c.expectedOwnerPhone)).rejects.toMatchObject({code:'EVOLUTION_OWNER_REQUIRED'});
+  x.authorizeUnit.mockRejectedValueOnce(Error('plan'));
+  await expect(x.service.connect(ctx(),u,c.expectedOwnerPhone)).rejects.toThrow('plan');
+  expect(provisioning.request).not.toHaveBeenCalled();
+  await expect(x.service.connect(ctx(),u,c.expectedOwnerPhone)).resolves.toMatchObject({selfService:'PENDING',connected:false});
+  expect(provisioning.request).toHaveBeenCalledWith({tenantId:t,unitId:u},'owner',c.expectedOwnerPhone);
+  x.selfServiceEnabled.mockReturnValue(false);
+  await expect(x.service.connect(ctx(),u)).resolves.toMatchObject({selfService:'PENDING'});
+  await expect(x.service.confirm(ctx(),u)).resolves.toMatchObject({selfService:'PENDING'});
+  await expect(x.service.disconnect(ctx(),u)).resolves.toMatchObject({selfService:'PENDING'});
+  expect(x.vault.load).not.toHaveBeenCalled();
+  expect(x.client.qr).not.toHaveBeenCalled();
+  state='BLOCKED';await expect(x.service.connect(ctx(),u)).resolves.toMatchObject({selfService:'BLOCKED'});
+  state='READY';x.client.verifyPrivatePairingSettings.mockRejectedValueOnce(Error('unsafe settings'));
+  await expect(x.service.connect(ctx(),u)).rejects.toThrow('unsafe settings');
+  expect(x.client.configureWebhook).not.toHaveBeenCalled();
+  await expect(x.service.connect(ctx(),u)).resolves.toMatchObject({status:'PAIRING',qrCode:qr,commercialEnabled:false});
+  expect(x.client.verifyPrivatePairingSettings).toHaveBeenCalledTimes(2);
+  expect(x.client.verifyPrivatePairingSettings.mock.invocationCallOrder.at(-1)!).toBeLessThan(x.client.qr.mock.invocationCallOrder[0]);
+  x.client.state.mockResolvedValueOnce('open');
+  await expect(x.service.confirm(ctx(),u)).resolves.toMatchObject({status:'CONNECTED',commercialEnabled:false});
+ });
+ it('exposes an open-session confirmation hint only for a fresh self-service QR without changing the binding',async()=>{
+  const provisioning={status:vi.fn(async()=>'READY' as const),request:vi.fn(async()=>'READY' as const)};
+  const x=setup(provisioning);
+  await expect(x.service.connect(ctx(),u)).resolves.toMatchObject({status:'PAIRING',selfService:'READY',qrCode:qr,connected:false});
+  const binding=await x.store.get({tenantId:t,unitId:u});
+  expect(binding?.status).toBe('PAIRING');
+  expect(await x.service.status(ctx(),u)).toMatchObject({status:'PAIRING',selfService:'READY',connected:false});
+  expect((await x.service.status(ctx(),u)).confirmationAvailable).toBeUndefined();
+  x.client.state.mockResolvedValue('connecting');
+  expect((await x.service.status(ctx(),u)).confirmationAvailable).toBeUndefined();
+  x.client.state.mockResolvedValue('open');
+  expect(await x.service.status(ctx(),u)).toMatchObject({status:'PAIRING',selfService:'READY',confirmationAvailable:true,connected:false,commercialEnabled:false});
+  expect(await x.store.get({tenantId:t,unitId:u})).toEqual(binding);
+  expect(x.client.ownerPhone).not.toHaveBeenCalled();
+  x.client.ownerPhone.mockRejectedValueOnce(channelError('EVOLUTION_OWNER_UNVERIFIED'));
+  await expect(x.service.confirm(ctx(),u)).rejects.toMatchObject({code:'EVOLUTION_OWNER_UNVERIFIED'});
+  expect((await x.store.get({tenantId:t,unitId:u}))?.status).not.toBe('CONNECTED');
+  await expect(x.service.confirm(ctx(),u)).resolves.toMatchObject({status:'CONNECTED',connected:true,commercialEnabled:false});
+  expect((await x.service.status(ctx(),u)).confirmationAvailable).toBeUndefined();
+  // A normal GET never releases an uncertain logout or advertises automatic confirmation.
+  x.client.logout.mockRejectedValueOnce(channelError('EVOLUTION_LOGOUT_UNCONFIRMED','CONFLICT'));
+  await expect(x.service.disconnect(ctx(),u)).rejects.toMatchObject({code:'EVOLUTION_LOGOUT_UNCONFIRMED'});
+  expect(await x.service.status(ctx(),u)).toMatchObject({status:'PAIRING',reconciliationRequired:true,connected:false});
+  expect((await x.service.status(ctx(),u)).confirmationAvailable).toBeUndefined();
+ });
  it('returns a temporary QR only after webhook configuration; confirms actual open state after scan',async()=>{
   const x=setup();
   expect(await x.service.connect(ctx(),u)).toEqual({status:'PAIRING',connected:false,qrCode:qr,expiresInSeconds:30,commercialEnabled:false});
@@ -248,6 +302,14 @@ describe('Evolution primary channel — provider contract and isolated QR',()=>{
   const echo=payload();echo.data.key.fromMe=true;
   expect(await x.service.inbound(t,u,c.webhookToken,echo)).toEqual({accepted:0,duplicates:0});
   expect(x.client.state).not.toHaveBeenCalled();expect(x.client.verifyWebhook).not.toHaveBeenCalled();expect(x.client.ownerPhone).not.toHaveBeenCalled();
+ });
+ it('rejects events that cannot be proven newer than the verified pairing second',()=>{
+  const start='2026-11-29T21:00:00.500Z';
+  expect(inVerifiedSession('2026-11-29T21:00:00.000Z',start)).toBe(false);
+  expect(inVerifiedSession('2026-11-29T20:59:59.000Z',start)).toBe(false);
+  expect(inVerifiedSession('2026-11-29T21:00:01.000Z',start)).toBe(true);
+  expect(inVerifiedSession('invalid',start)).toBe(false);
+  expect(inVerifiedSession('2026-11-29T21:00:01.000Z',undefined)).toBe(false);
  });
  it('rejects forged instance, groups, outgoing messages, old timestamps and unresolved LID',()=>{
   expect(()=>parseEvolutionInbound(payload('wrong'),c.instanceName)).toThrow();

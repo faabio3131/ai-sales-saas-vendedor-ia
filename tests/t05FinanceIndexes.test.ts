@@ -8,7 +8,7 @@ describe('T05 — finance read indexes are versioned for deployment',()=>{
    indexes:Index[];fieldOverrides:unknown[];
   };
  it('covers tenant+unit queries for canonical Order and transactional Outbox',()=>{
-  for(const collectionGroup of ['orders','orderPaymentOutbox']){
+  for(const collectionGroup of ['orders','orderPaymentOutbox','orderPayments']){
    expect(data.indexes).toEqual(expect.arrayContaining([
     {collectionGroup,queryScope:'COLLECTION',fields:[
      {fieldPath:'tenantId',order:'ASCENDING'},

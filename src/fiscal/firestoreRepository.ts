@@ -3,6 +3,7 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { SalesFiscalHandoffRepository } from './contracts';
 import {ApplicationError} from '../infrastructure/errors';
 import { SalesFiscalHandoff } from './model';
+import {fiscalSourceDigest} from './nfcoreSource';
 
 function db() {
   ensureFirebaseAdminApp();
@@ -25,12 +26,13 @@ export class FirestoreSalesFiscalHandoffRepository implements SalesFiscalHandoff
     return db().runTransaction(async tx=>{
       const previous=(await tx.get(ref)).data() as SalesFiscalHandoff|undefined;
       if(previous){
-        if(previous.tenantId!==handoff.tenantId||previous.paymentId!==handoff.paymentId||
+        if(previous.tenantId!==handoff.tenantId||previous.unitId!==handoff.unitId||previous.paymentId!==handoff.paymentId||
            previous.quoteId!==handoff.quoteId||previous.customerId!==handoff.customerId||
            previous.idempotencyKey!==handoff.idempotencyKey||
            previous.amountMinor!==handoff.amountMinor||
            previous.currency!==handoff.currency||
-           previous.paymentConfirmedAt!==handoff.paymentConfirmedAt)
+           previous.paymentConfirmedAt!==handoff.paymentConfirmedAt||previous.state!==handoff.state||
+           fiscalSourceDigest(previous.items)!==fiscalSourceDigest(handoff.items))
           throw new ApplicationError({category:'CONFLICT',code:'FISCAL_HANDOFF_IDEMPOTENCY_CONFLICT',
             message:'Conflicting fiscal payment evidence.'});
         return previous;

@@ -2,15 +2,12 @@ import { Request, Response, Router } from 'express';
 import { AIRouterInterface } from '../ai/contracts';
 import { FirestoreConversationRepository } from '../conversations/firestoreRepository';
 import { FirestoreCustomerRepository } from '../customers/firestoreRepository';
-import { ApplicationError } from '../infrastructure/errors';
+import {requireCrmContext,requireCrmRevision} from '../crm/httpAccess';
 import { LeadRepository, OpportunityRepository } from './contracts';
 import { FirestoreLeadRepository, FirestoreOpportunityRepository } from './firestoreRepository';
 import { LeadService } from './service';
 
-function requireContext(req: Request) {
-  if (!req.tenantContext) throw new ApplicationError({ category: 'FORBIDDEN', code: 'TENANT_CONTEXT_REQUIRED', message: 'Tenant context is required.' });
-  return req.tenantContext;
-}
+function requireContext(req:Request){return requireCrmContext(req,'ADMIN');}
 
 export function createLeadsRouter(
   leads: LeadRepository = new FirestoreLeadRepository(),
@@ -23,12 +20,12 @@ export function createLeadsRouter(
   router.get('/', async (req: Request, res: Response, next) => { try { res.status(200).json({ ok: true, data: await service.listLeads(requireContext(req)) }); } catch (e) { next(e); } });
   router.post('/', async (req: Request, res: Response, next) => { try { res.status(201).json({ ok: true, data: await service.createLead(requireContext(req), req.body ?? {}) }); } catch (e) { next(e); } });
   router.get('/:id', async (req: Request, res: Response, next) => { try { res.status(200).json({ ok: true, data: await service.getLead(requireContext(req), req.params.id) }); } catch (e) { next(e); } });
-  router.patch('/:id', async (req: Request, res: Response, next) => { try { res.status(200).json({ ok: true, data: await service.updateLead(requireContext(req), req.params.id, req.body ?? {}) }); } catch (e) { next(e); } });
+  router.patch('/:id', async (req: Request, res: Response, next) => { try { const ctx=requireContext(req);requireCrmRevision(req.body);res.status(200).json({ ok: true, data: await service.updateLead(ctx, req.params.id, req.body) }); } catch (e) { next(e); } });
   router.post('/analyze/:conversationId', async (req: Request, res: Response, next) => { try { res.status(200).json({ ok: true, data: await service.analyzeConversation(requireContext(req), req.params.conversationId) }); } catch (e) { next(e); } });
   router.get('/opportunities/list', async (req: Request, res: Response, next) => { try { res.status(200).json({ ok: true, data: await service.listOpportunities(requireContext(req)) }); } catch (e) { next(e); } });
   router.post('/opportunities', async (req: Request, res: Response, next) => { try { res.status(201).json({ ok: true, data: await service.createOpportunity(requireContext(req), req.body ?? {}) }); } catch (e) { next(e); } });
   router.get('/opportunities/:id', async (req: Request, res: Response, next) => { try { res.status(200).json({ ok: true, data: await service.getOpportunity(requireContext(req), req.params.id) }); } catch (e) { next(e); } });
-  router.patch('/opportunities/:id', async (req: Request, res: Response, next) => { try { res.status(200).json({ ok: true, data: await service.updateOpportunity(requireContext(req), req.params.id, req.body ?? {}) }); } catch (e) { next(e); } });
+  router.patch('/opportunities/:id', async (req: Request, res: Response, next) => { try { const ctx=requireContext(req);requireCrmRevision(req.body);res.status(200).json({ ok: true, data: await service.updateOpportunity(ctx, req.params.id, req.body) }); } catch (e) { next(e); } });
 
   return router;
 }

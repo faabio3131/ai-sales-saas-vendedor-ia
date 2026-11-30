@@ -163,6 +163,17 @@ describe('T08.1 — coleta, validação de proprietário e isolamento de cadastr
   expect(after.checks.every(x=>x.status==='READY')).toBe(true);
   expect(f.repo.data.get(f.repo.k('pizza-a','main'))).toHaveLength(3);
  });
+ it('attests a meal-only catalog without fictitious pizza flavors or half/half pricing',async()=>{
+  const f=setup(),d=draft();
+  f.state.catalog={...f.state.catalog,items:[{id:'meal',kind:'ITEM',name:'Marmita',active:true,priceMinor:2590}]};
+  d.menu={...d.menu,pizzaFlavorCount:0,comboCount:0,halfHalfPricing:null};
+  await f.service.saveDraft(t(),'main',{expectedVersion:0,data:d});
+  await f.service.selectMode(t(),'main',{expectedVersion:1,mode:'NATIVE_OPERATIONS',reason:'Operação própria aprovada pelo titular'});
+  await expect(f.service.attest(t(),'main',consent)).resolves.toMatchObject({status:'OWNER_ATTESTED'});
+  expect((await f.service.get(t(),'main')).report.operationalActivationAllowed).toBe(false);
+  f.state.catalog={...f.state.catalog,items:[...f.state.catalog.items,{id:'pizza',kind:'PIZZA',name:'Pizza',active:true,pizza:catalog().items[0].pizza!}]};
+  expect((await f.service.get(t(),'main')).report.status).toBe('NO_GO');
+ });
  it('blocks unverified owner evidence, replay, wrong version and cross-tenant read',async()=>{
   const f=await draftAndMode();
   await expect(f.service.attest(t(),'main',{...consent,statement:'CONFIRMADO'}))

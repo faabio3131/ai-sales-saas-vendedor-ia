@@ -70,6 +70,29 @@ describe('BLK-050: Customers', () => {
     await expect(customers.getMemory(context('tenant-b'), created.id)).rejects.toMatchObject({ code: 'CUSTOMER_NOT_FOUND' });
   });
 
+  it('rejects injected identity fields, invalid IDs and malformed contacts',async()=>{
+    const customers=service();
+    await expect(customers.create(context('tenant-a'),{name:'A',tenantId:'tenant-b'} as never)).rejects.toMatchObject({code:'CRM_INPUT_INVALID'});
+    await expect(customers.create(context('tenant-a'),{name:'A',phone:123} as never)).rejects.toMatchObject({code:'CUSTOMER_PHONE_INVALID'});
+    await expect(customers.create(context('tenant-a'),{name:'A',externalIdentities:[{source:123,value:'x'}]} as never)).rejects.toMatchObject({code:'CUSTOMER_IDENTITIES_INVALID'});
+    await expect(customers.create(context('tenant-a'),{name:'A',externalIdentities:[{source:'evolution',value:'main:5511999999999'}]})).rejects.toMatchObject({code:'CRM_CHANNEL_IDENTITY_IMMUTABLE'});
+    await expect(customers.get(context('tenant-a'),'a/b')).rejects.toMatchObject({code:'CRM_INPUT_INVALID'});
+  });
+  it('rejects stale browser revisions and clears optional contact fields without undefined keys',async()=>{
+    const customers=service(),row=await customers.create(context('tenant-a'),{name:'A',phone:'5511999999999',email:'a@example.test'});
+    const changed=await customers.update(context('tenant-a'),row.id,{phone:null,email:null,expectedUpdatedAt:row.updatedAt});
+    expect(changed.updatedAt>row.updatedAt).toBe(true);
+    expect(Object.hasOwn(changed,'phone')).toBe(false);expect(Object.hasOwn(changed,'email')).toBe(false);
+    await expect(customers.update(context('tenant-a'),row.id,{name:'stale',expectedUpdatedAt:row.updatedAt})).rejects.toMatchObject({code:'CRM_CONCURRENT_STATE_CHANGED'});
+  });
+  it('allows profile edits but preserves the authenticated Evolution identity',async()=>{
+    const repo=new MemoryCustomerRepository(),customers=new CustomerService(repo,new MemoryCustomerMemoryRepository());
+    const row:Customer={id:'evo_fixture',tenantId:'tenant-a',name:'Contato',phone:'5511999999999',externalIdentities:[{source:'evolution',value:'main:5511999999999'}],status:'ACTIVE',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};
+    await repo.create(row);
+    await expect(customers.update(context('tenant-a'),row.id,{phone:'5511888888888'})).rejects.toMatchObject({code:'CRM_CHANNEL_IDENTITY_IMMUTABLE'});
+    await expect(customers.update(context('tenant-a'),row.id,{externalIdentities:[]})).rejects.toMatchObject({code:'CRM_CHANNEL_IDENTITY_IMMUTABLE'});
+    await expect(customers.update(context('tenant-a'),row.id,{name:'Cliente',email:'a@example.test'})).resolves.toMatchObject({phone:row.phone,externalIdentities:row.externalIdentities});
+  });
   it('validates minimized contact data and memory limits', async () => {
     const customers = service();
     await expect(customers.create(context('tenant-a'), { name: 'A', phone: 'abc' })).rejects.toMatchObject({ code: 'CUSTOMER_PHONE_INVALID' });

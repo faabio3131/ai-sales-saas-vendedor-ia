@@ -9,6 +9,7 @@ import {planAllows} from '../retail/plan';
 import type {Subscription} from '../plans/model';
 import type {BusinessProfileRevision} from '../business/model';
 import {asOccupancy,MAX_DURATION,reject} from './rules';
+import {providerIdentityKey,stageProviderIdentity} from '../payments/providerIdentity';
 
 const hash=(...p:string[])=>createHash('sha256').update(JSON.stringify(p)).digest('hex');
 const MAX_ROWS=1000;
@@ -124,11 +125,19 @@ export class FirestoreScheduleRepository implements ScheduleRepository{
    if(staged.size||stagedReceipts.size||nextConfig){
     // All Firestore reads precede writes. Emit a fiscal intent only on the
     // first COMPLETED transition, not on later deposit reconciliation.
-    const firstCompletions=new Set<string>();
-    for(const b of staged.values())if(b.status==='COMPLETED'){
+    const firstCompletions=new Set<string>(),identities=new Set<string>(),commits:Array<()=>void>=[];
+    for(const b of staged.values()){
      const existing=await readBooking(b.id);
-     if(existing?.status!=='COMPLETED')firstCompletions.add(b.id);
+     if(existing?.deposit.providerPaymentId&&(existing.deposit.providerPaymentId!==b.deposit.providerPaymentId||existing.deposit.provider!==b.deposit.provider))return reject('SCHEDULE_DEPOSIT_PSP_MISMATCH','CONFLICT');
+     if(b.deposit.providerPaymentId!==undefined){
+      const identity=providerIdentityKey(scope.tenantId,b.deposit.provider??'',b.deposit.providerPaymentId);
+      if(identities.has(identity))return reject('PAYMENT_GLOBAL_IDENTITY_CONFLICT','CONFLICT');
+      identities.add(identity);
+      commits.push(await stageProviderIdentity(db,trx,{...scope,domain:'BOOKING_DEPOSIT',sourceId:b.id},b.deposit.provider??'',b.deposit.providerPaymentId));
+     }
+     if(b.status==='COMPLETED'&&existing?.status!=='COMPLETED')firstCompletions.add(b.id);
     }
+    for(const commit of commits)commit();
     trx.set(tenant,{tenantId:scope.tenantId,sequence:Number(fence.get('sequence')??0)+1});
     if(nextConfig){
      trx.set(unit,{...scope,config:nextConfig});

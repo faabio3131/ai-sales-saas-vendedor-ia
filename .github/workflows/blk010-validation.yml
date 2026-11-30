@@ -138,6 +138,10 @@ jobs:
           docker compose -f deploy/t13-production.compose.yaml -f deploy/t13-gemini-api.overlay.compose.yaml config --format json > "$TMP_EVO/gemini.json"
           docker compose --profile evolution-attendance -f deploy/t13-evolution-attendance.compose.yaml config --format json > "$TMP_EVO/worker.json"
           docker compose -f deploy/t13-production.compose.yaml -f deploy/t13-evolution-api.overlay.compose.yaml config --format json > "$TMP_EVO/api.json"
+          export EVOLUTION_PROVISIONER_ADC_FILE="$TMP_EVO/provisioner-adc.json" EVOLUTION_PROVISIONER_ADMIN_KEY_FILE="$TMP_EVO/provisioner-admin"
+          export ATENDEVENDE_PROVISIONER_IMAGE="$ATENDEVENDE_IMAGE" EVOLUTION_PROVISIONER_IDENTITY=provisioner@demo-t13.iam.gserviceaccount.com EVOLUTION_RUNTIME_IDENTITY=runtime@demo-t13.iam.gserviceaccount.com
+          export EVOLUTION_SELF_SERVICE_ENABLED=false EVOLUTION_PROVISIONING_WORKER_ENABLED=false
+          docker compose --profile self-service-provisioner -f deploy/t13-evolution-provider.compose.yaml -f deploy/t13-evolution-provisioning.compose.yaml config --format json > "$TMP_EVO/provisioner.json"
           node - "$TMP_EVO" <<'NODE'
           const assert=require('node:assert/strict'),fs=require('node:fs'),root=process.argv[2];
           const load=n=>JSON.parse(fs.readFileSync(root+'/'+n+'.json'));
@@ -148,6 +152,20 @@ jobs:
           assert.equal(p.services['evolution-provider'].environment.WEBHOOK_GLOBAL_ENABLED,'false');
           assert.ok(p.services['evolution-gateway'].healthcheck.test.includes('CMD-SHELL'));
           assert.equal(a.environment.EVOLUTION_PAIRING_ENABLED,'false');
+          assert.equal(a.environment.EVOLUTION_SELF_SERVICE_ENABLED,'false');
+          const pv=load('provisioner').services['evolution-provisioner'];
+          assert.equal(pv.environment.EVOLUTION_PROVISIONING_WORKER_ENABLED,'false');
+          assert.equal(pv.user,'1000:1000');
+          assert.equal(pv.read_only,true);
+          assert.deepEqual(pv.cap_drop,['ALL']);
+          assert.ok(!pv.ports||pv.ports.length===0);
+          assert.deepEqual(Object.keys(pv.networks).sort(),['provider-backend','provisioner-egress']);
+          assert.ok(pv.volumes.every(v=>v.read_only));
+          assert.equal(pv.environment.GOOGLE_APPLICATION_CREDENTIALS,'/run/secrets/provisioner-adc.json');
+          assert.notEqual(pv.environment.EVOLUTION_PROVISIONER_IDENTITY,pv.environment.EVOLUTION_RUNTIME_IDENTITY);
+          assert.ok(pv.command[2].includes('$EVOLUTION_PROVISIONING_WORKER_ENABLED'));
+          assert.ok(!Object.hasOwn(a.environment,'EVOLUTION_PROVISIONER_ADMIN_KEY_FILE'));
+          assert.ok(!a.volumes.some(v=>v.target.includes('provisioner')));
           assert.equal(a.environment.EVOLUTION_INBOUND_ENABLED,'false');
           assert.equal(a.environment.NODE_EXTRA_CA_CERTS,'/run/evolution/ca.crt');
           assert.ok(a.volumes.some(v=>v.target==='/run/evolution/ca.crt'&&v.read_only));
@@ -236,6 +254,9 @@ jobs:
           if ! grep -qF 'data-evolution-ui="PASS"' "$D/result.html"; then cat "$D/result.html" "$D/browser.log"; exit 1; fi
           echo EVOLUTION_BROWSER_FIXTURE_PASS
           EVOLUTION_ATTENDANCE_ENABLED=false node dist/evolution-attendance-worker.cjs | grep -x evolution_attendance_disabled
+          EVOLUTION_PROVISIONING_WORKER_ENABLED=false node dist/evolution-provisioning-worker.cjs | grep -x evolution_provisioning_disabled
+          if EVOLUTION_PROVISIONING_WORKER_ENABLED=true FIRESTORE_EMULATOR_HOST=127.0.0.1:8089 node dist/evolution-provisioning-worker.cjs; then exit 1; fi
+          echo EVOLUTION_PROVISIONING_WORKER_DEFAULT_AND_EMULATOR_FENCE_PASS
           printf '%s' 'synthetic-only-fixture-value' > "$D/test-key"
           chmod 600 "$D/test-key"
           ln -s "$D/test-key" "$D/test-link"
@@ -244,6 +265,28 @@ jobs:
           if EVOLUTION_ATTENDANCE_ENABLED=true node dist/evolution-attendance-worker.cjs --recover-only demo-atendevende-t10; then exit 1; fi
           if EVOLUTION_ATTENDANCE_ENABLED=false node dist/evolution-attendance-worker.cjs --unknown-mode; then exit 1; fi
           echo EVOLUTION_RECOVERY_INVALID_MODE_REJECTED
+      - name: Assisted food order browser journey (synthetic)
+        run: |
+          set -euo pipefail
+          D=$(mktemp -d)
+          trap 'rm -rf "$D"' EXIT
+          ./node_modules/.bin/esbuild tests/t13FoodOperationsUiBrowser.fixture.tsx --bundle --platform=browser --format=iife --define:process.env.NODE_ENV='"production"' --outfile="$D/fixture.js"
+          printf '%s\n' '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"></head><body><div id="app"></div><script src="fixture.js"></script></body></html>' > "$D/index.html"
+          CHROME=$(command -v google-chrome || command -v chromium)
+          timeout 60 "$CHROME" --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --disable-background-networking --disable-sync --no-first-run --no-default-browser-check --user-data-dir="$D/profile" --virtual-time-budget=20000 --dump-dom "file://$D/index.html" > "$D/result.html" 2>"$D/browser.log"
+          if ! grep -qF 'data-food-ui="PASS"' "$D/result.html"; then cat "$D/result.html" "$D/browser.log"; exit 1; fi
+          echo FOOD_OPERATIONS_BROWSER_FIXTURE_PASS
+      - name: Finance browser interaction across six verticals (synthetic)
+        run: |
+          set -euo pipefail
+          D=$(mktemp -d)
+          trap 'rm -rf "$D"' EXIT
+          ./node_modules/.bin/esbuild tests/t13FinanceUiBrowser.fixture.tsx --bundle --platform=browser --format=iife --define:process.env.NODE_ENV='"production"' --outfile="$D/fixture.js"
+          printf '%s\n' '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"></head><body><div id="app"></div><script src="fixture.js"></script></body></html>' > "$D/index.html"
+          CHROME=$(command -v google-chrome || command -v chromium)
+          timeout 60 "$CHROME" --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --disable-background-networking --disable-sync --no-first-run --no-default-browser-check --user-data-dir="$D/profile" --virtual-time-budget=15000 --dump-dom "file://$D/index.html" > "$D/result.html" 2>"$D/browser.log"
+          if ! grep -qF 'data-finance-ui="PASS"' "$D/result.html"; then cat "$D/result.html" "$D/browser.log"; exit 1; fi
+          echo FINANCE_BROWSER_FIXTURE_PASS
       - name: T13 upload quantitative source coverage
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -270,6 +313,21 @@ jobs:
         env:
           NODE_ENV: test
         run: npm test -- tests/t12Multisector.test.ts
+      - name: Select previously qualified Java 21 for Firestore emulator
+        run: |
+          set -euo pipefail
+          echo "RUNNER_DEFAULT_JAVA"
+          java -version 2>&1
+          test -n "${JAVA_HOME_21_X64:-}"
+          test -x "$JAVA_HOME_21_X64/bin/java"
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          test "$(readlink -f "$(command -v java)")" = "$(readlink -f "$JAVA_HOME/bin/java")"
+          java -version 2>&1 | tee /tmp/t13-firestore-java-version.txt
+          grep -Eq 'version "21(\.|")' /tmp/t13-firestore-java-version.txt
+          printf 'JAVA_HOME=%s\n' "$JAVA_HOME" >> "$GITHUB_ENV"
+          printf '%s\n' "$JAVA_HOME/bin" >> "$GITHUB_PATH"
+          echo T13_FIRESTORE_JAVA_21_SELECTED
       - name: T10 T11 T12 isolated Firestore transactional acceptance
         env:
           NODE_ENV: test
@@ -278,6 +336,8 @@ jobs:
           FIREBASE_PROJECT_ID: demo-atendevende-t10
         run: |
           set -euo pipefail
+          test "$(readlink -f "$(command -v java)")" = "$(readlink -f "$JAVA_HOME_21_X64/bin/java")"
+          java -version 2>&1 | grep -E 'version "21(\.|")'
           curl --fail --location --retry 3 --retry-delay 1 --output /tmp/firestore-emulator.jar https://storage.googleapis.com/firebase-preview-drop/emulator/cloud-firestore-emulator-v1.19.8.jar
           node scripts/t13FirestoreEmulatorIntegrity.mjs /tmp/firestore-emulator.jar
           bash -n scripts/t13FirestoreEmulatorHarness.sh
@@ -290,11 +350,19 @@ jobs:
           node scripts/t13CoverageGate.mjs --evolution-emulator coverage/evolution-emulator/coverage-summary.json
           run_fresh t13-financial npm test -- tests/t13FinancialEmulator.test.ts
           # Fixed SDK-only control: 3/8 contenders x 3 repetitions x 4 cells.
+          # Collect every planned cell, including failures; the gate stays strict.
+          sdk_status=0
           for scope in shared disjoint; do
             for reads in parallel batched; do
-              run_fresh "sdk-${scope}-${reads}" env DIAG_SCOPE="$scope" DIAG_READS="$reads" timeout 300s node scripts/t13FirestoreSdkContention.mjs
+              if run_fresh "sdk-${scope}-${reads}" env DIAG_SCOPE="$scope" DIAG_READS="$reads" timeout 300s node scripts/t13FirestoreSdkContention.mjs; then
+                echo "SDK_CELL_PASS:$scope:$reads"
+              else
+                echo "SDK_CELL_FAIL:$scope:$reads" >&2
+                sdk_status=1
+              fi
             done
           done
+          test "$sdk_status" = 0
       - name: Evolution upload emulator coverage
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -309,6 +377,8 @@ jobs:
           FIREBASE_PROJECT_ID: demo-atendevende-t13
         run: |
           set -euo pipefail
+          test "$(readlink -f "$(command -v java)")" = "$(readlink -f "$JAVA_HOME_21_X64/bin/java")"
+          java -version 2>&1 | grep -E 'version "21(\.|")'
           java -jar /tmp/firestore-emulator.jar --host 127.0.0.1 --port 8090 --project_id demo-atendevende-t13 --rules deploy/t13-server-only.firestore.rules > /tmp/t13-rules-emulator.log 2>&1 &
           PID=$!
           trap 'cat /tmp/t13-rules-emulator.log; kill "$PID" >/dev/null 2>&1 || true' EXIT

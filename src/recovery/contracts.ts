@@ -6,9 +6,13 @@ export interface RecoveryCandidateRepository {
   findOpenByOpportunity(tenantId: string, opportunityId: string): Promise<RecoveryCandidate | null>;
   create(candidate: RecoveryCandidate): Promise<RecoveryCandidate>;
   update(candidate: RecoveryCandidate): Promise<RecoveryCandidate>;
+  /** Production repositories atomically deduplicate a detected opportunity. */
+  createOpenAtomic?(candidate: RecoveryCandidate): Promise<RecoveryCandidate | null>;
 }
 
 export interface RecoveryActionRepository {
   listByCandidate(tenantId: string, candidateId: string): Promise<RecoveryAction[]>;
   create(action: RecoveryAction): Promise<RecoveryAction>;
+  /** Shared candidate/action transaction; in-memory contract doubles may omit. */
+  prepareAtomic?(candidate: RecoveryCandidate, action: RecoveryAction): Promise<RecoveryAction>;
 }
