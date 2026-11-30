@@ -22,6 +22,7 @@ import {pilotLiveFeatureEnabled} from '../operations/pilotFlags';
 import {coreConfirmationPaymentText,prepareCorePayment,verifyCorePaymentReply,runCoreProductionRelease,releaseCoreProduction} from './evolutionCorePayment';
 import type {ProductionAdapterRegistry} from '../fulfillment/model';
 import type {OrderPaymentService} from '../orderPayments/service';
+import {prepareCoreRecovery,runCoreRecovery} from './evolutionCoreRecovery';
 
 function fail():never{return deny('AUTONOMY_CORE_AUTHORITY_CHANGED','CONFLICT');}
 const money=(n:number)=>new Intl.NumberFormat('pt-BR',{style:'currency',currency:'BRL'}).format(n/100);
@@ -257,6 +258,13 @@ export class EvolutionCoreDraftAuthority{
  }
  async runProductionRelease(db:Firestore,adapters:ProductionAdapterRegistry,now:number,limit=10){
   return runCoreProductionRelease(db,adapters,this.principal,this.env,now,limit);
+ }
+ /** RECOVERY_PREPARE is server-side only; it has no outbound port. */
+ async prepareRecovery(db:Firestore,opportunityId:string,now:number){
+  return prepareCoreRecovery(db,opportunityId,this.principal,this.env,now);
+ }
+ async runRecovery(db:Firestore,now:number,limit=10){
+  return runCoreRecovery(db,this.principal,this.env,now,limit);
  }
  async verifyPaymentReply(db:Firestore,tx:Transaction,j:AttendanceJob,raw:unknown,text:string,now:number,phase:'REPLY'|'SEND'):Promise<void>{
   return verifyCorePaymentReply(db,tx,j,raw,text,this.principal,this.env,now,phase);

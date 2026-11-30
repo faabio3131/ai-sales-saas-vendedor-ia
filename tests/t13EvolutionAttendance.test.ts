@@ -41,6 +41,10 @@ function harness(item=job()){
  return {store,ports,worker,state:()=>state};
 }
 describe('Evolution attendance bridge',()=>{
+ it.each(['AUTORIZO RECEBER OFERTAS','CANCELAR OFERTAS','não quero receber ofertas'])('suppresses commercial consent command %s without AI or sending',async text=>{
+  const h=harness(job(text));await h.worker.runOnce();
+  expect(h.state()).toBe('SUPPRESSED');expect(h.ports.ai.execute).not.toHaveBeenCalled();expect(h.ports.send).not.toHaveBeenCalled();expect(h.store.reserve).not.toHaveBeenCalled();
+ });
  it('executes only a verified payment candidate and never retries after a committed payment',async()=>{
   const id='order_'+'a'.repeat(64),request='PAGAR PEDIDO '+id+' TOTAL 2590 CENTAVOS VIA PIX';
   const food:BusinessProfileRevision={...profile,capabilityRegistry:{...profile.capabilityRegistry,vertical:'FOOD_SERVICE'}};

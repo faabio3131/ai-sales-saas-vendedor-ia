@@ -25,7 +25,9 @@ async function main(){
  if(core){
   const release=await core.runProductionRelease(getFirestore(ensureFirebaseAdminApp()),createFulfillmentRuntime().adapters,Date.now(),10);
   console.info(JSON.stringify({event:'evolution_production_release_cycle_completed',...release}));
-  if(release.failed)process.exitCode=1;
+  const recovery=await core.runRecovery(getFirestore(ensureFirebaseAdminApp()),Date.now(),10);
+  console.info(JSON.stringify({event:'evolution_recovery_prepare_cycle_completed',...recovery}));
+  if(release.failed||recovery.failed)process.exitCode=1;
  }
  if(result.failed||result.uncertain)process.exitCode=1;
 }

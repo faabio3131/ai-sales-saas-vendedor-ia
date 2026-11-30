@@ -7,6 +7,7 @@ import {foodCatalogReply} from './evolutionFoodCatalog';
 import {foodOrderPreview,foodOrderRequest} from './evolutionFoodOrderPreview';
 import type {UnitFulfillmentSettings} from '../fulfillment/model';
 import {memoryCommand} from './evolutionMemoryCommand';
+import {recoveryConsentCommand} from './evolutionRecoveryConsent';
 import {classifyCommercialRisks} from '../governance/risk';
 import {normalizedQuestion} from '../business/service';
 import {channelDocId,channelError} from './whatsappConnections';
@@ -149,7 +150,7 @@ export class EvolutionAttendanceWorker {
     job=await this.store.claim(item,this.newClaim(),this.now());
     if(!job)continue;
     counters.processed++;
-    if(!recentAttendance(job,this.now())||contactCommand(job.text)||memoryCommand(job.text)){
+    if(!recentAttendance(job,this.now())||contactCommand(job.text)||memoryCommand(job.text)||recoveryConsentCommand(job.text)){
      await this.store.finish(job,'SUPPRESSED',this.now());continue;
     }
     const auth=await this.ports.authorize(job);

@@ -27,6 +27,9 @@ import {InMemoryMerchantProviderConnectionRepository,type MerchantProviderConnec
 import {TenantPaymentProviderResolver} from '../src/payments/resolver';
 import {PaymentMethodsService,FirestorePaymentMethodsRepository} from '../src/payments/methods';
 import {fixturePaymentProvider} from './helpers/corePaymentProvider';
+import {FirestoreRecoveryActionRepository} from '../src/recovery/firestoreRepository';
+import {buildRecoveryAction} from '../src/recovery/service';
+import type {RecoveryCandidate} from '../src/recovery/model';
 
 const enabled=process.env.T10_FIRESTORE_EMULATOR==='true';
 if(enabled&&(process.env.FIRESTORE_EMULATOR_HOST!=='127.0.0.1:8089'||
@@ -40,6 +43,48 @@ async function settleConcurrent<T>(phase:string,operations:Promise<T>[]):Promise
  return settled.map(r=>(r as PromiseFulfilledResult<T>).value);
 }
 describe.skipIf(!enabled)('Evolution real Firestore atomic inbound, CRM and outbound reservation',()=>{
+ it('prepares a scoped recovery once across competing workers, verifies consent and never creates outbound work',async()=>{
+  const db=getFirestore(ensureFirebaseAdminApp()),s={tenantId:'recover_'+randomUUID().replace(/-/g,''),unitId:'main'},key=channelDocId(s.tenantId,s.unitId);
+  const env={NODE_ENV:'test',EVOLUTION_CORE_AUTONOMY_ENABLED:'true',EVOLUTION_PAIRING_ENABLED:'true',EVOLUTION_INBOUND_ENABLED:'true',EVOLUTION_ATTENDANCE_ENABLED:'true',ATENDEVENDE_PILOT_LIVE_ENABLED:'true',ATENDEVENDE_PILOT_GO_LIVE_APPROVED:'true'};
+  const authority=EvolutionCoreDraftAuthority.forEmulator(env),inbound=new FirestoreEvolutionStore(),worker=new FirestoreEvolutionAttendanceStore(db,authority);
+  const owner='5511'+String(Math.floor(100000000+Math.random()*899999999)),sender=owner==='5511999999999'?'5511888888888':'5511999999999';
+  await inbound.acquire(s,'recovery-connect',true,'connect');await inbound.finish(s,'recovery-connect','CONNECTED',owner);
+  const startedAt=(await inbound.get(s))!.sessionStartedAt!,at=new Date().toISOString();
+  const profile:BusinessProfileRevision={...s,version:1,effectiveFrom:at,createdAt:at,createdBy:'owner',identity:{assistantName:'Fixture',voiceStyle:'PROFESSIONAL'},capabilityRegistry:{vertical:'OTHER',capabilities:[],operationMode:'NATIVE_OPERATIONS',integrationStatus:'NOT_CONFIGURED'},policy:{timezone:'America/Sao_Paulo',locale:'pt-BR',memoryRetentionDays:90,personalMemoryDefault:'DENY',prohibitUnverifiedClaims:true},facts:[]};
+  const business=db.collection('businessProfiles').doc(key),caps=db.collection('unitCapabilityAssignments').doc(key);
+  await Promise.all([business.create({...s,latestVersion:1}),business.collection('versions').doc('1').create(profile),caps.create({...s,latestVersion:1}),
+   caps.collection('versions').doc('1').create({...s,schemaVersion:1,version:1,templateId:'GENERAL_STD',templateVersion:1,vertical:'OTHER',state:'ENABLED_INTERNAL',enabledCapabilities:['CORE_CUSTOMERS','CORE_KNOWLEDGE','CORE_AI_ASSIST'],pendingCapabilities:[],operationMode:'NATIVE_OPERATIONS',profileVersion:1,createdAt:at,createdBy:'owner',reason:'fixture'}),
+   db.collection('subscriptions').doc(s.tenantId).create({tenantId:s.tenantId,status:'ACTIVE',planCode:'PREMIUM',periodStart:'2020-01-01T00:00:00Z',periodEnd:'2099-01-01T00:00:00Z'}),
+   db.collection('governanceUnitPolicies').doc(key).create({...s,version:1,mode:'AUTONOMOUS_GOVERNED',allowedTools:['RECOVERY_PREPARE'],maxOrderMinor:0,maxPaymentMinor:0,updatedAt:at,updatedBy:'owner'})]);
+  const event=async(text:string,label:string)=>{
+   const e={externalMessageId:label+'_'+randomUUID(),sender,text,occurredAt:new Date(Math.max(Date.now(),Math.floor(Date.parse(startedAt)/1000)*1000+1000)).toISOString()};
+   await inbound.persist(s,e.externalMessageId,e);
+   const j=(await db.collection('evolutionInboundInbox').doc(attendanceIds(s,e).id).get()).data() as AttendanceJob;
+   expect(await worker.claim(j,'claim_'+randomUUID(),Date.now()+2000)).toBeNull();return j;
+  };
+  const serviceConsent=await event('AUTORIZO ATENDIMENTO WHATSAPP','service');
+  const leadId=randomUUID(),opportunityId=randomUUID();
+  await Promise.all([db.collection('leads').doc(leadId).create({id:leadId,tenantId:s.tenantId,customerId:serviceConsent.customerId,conversationId:serviceConsent.conversationId,stage:'RECUPERACAO',createdAt:at,updatedAt:at}),
+   db.collection('opportunities').doc(opportunityId).create({id:opportunityId,tenantId:s.tenantId,customerId:serviceConsent.customerId,leadId,stage:'PERDIDO',currency:'BRL',createdAt:at,updatedAt:at})]);
+  expect(await authority.prepareRecovery(db,opportunityId,Date.now()+2000)).toBe('SKIPPED');
+  const optin=await event('AUTORIZO RECEBER OFERTAS','offers');
+  const run=()=>authority.prepareRecovery(db,opportunityId,Date.now()+3000);
+  const outcomes=await settleConcurrent('core-recovery-prepare-race',[run(),run()]);
+  expect(outcomes.sort()).toEqual(['PREPARED','SKIPPED']);
+  const candidates=await db.collection('recoveryCandidates').where('tenantId','==',s.tenantId).get(),actions=await db.collection('recoveryActions').where('tenantId','==',s.tenantId).get();
+  expect(candidates.size).toBe(1);expect(actions.size).toBe(1);
+  expect(candidates.docs[0].data()).toMatchObject({status:'ACTION_PREPARED',opportunityId});
+  expect(actions.docs[0].data()).toMatchObject({status:'APPROVAL_REQUIRED',requiresHumanApproval:true,candidateId:candidates.docs[0].id});
+  const receipts=await db.collection('governanceToolReceipts').where('tenantId','==',s.tenantId).get();
+  expect(receipts.size).toBe(1);expect(receipts.docs[0].data()).toMatchObject({...s,tool:'RECOVERY_PREPARE',actorKind:'SERVICE',status:'COMPLETED',sourceEventId:optin.id,result:{outboundSent:false}});
+  const existing=candidates.docs[0].data() as RecoveryCandidate;
+  expect(await new FirestoreRecoveryActionRepository().prepareAtomic(existing,buildRecoveryAction(existing,randomUUID(),'fixture',true,at))).toMatchObject({id:actions.docs[0].id});
+  await event('CANCELAR OFERTAS','revoke');
+  const anotherId=randomUUID();await db.collection('opportunities').doc(anotherId).create({id:anotherId,tenantId:s.tenantId,customerId:optin.customerId,leadId,stage:'RECUPERACAO',currency:'BRL',createdAt:at,updatedAt:at});
+  expect(await authority.prepareRecovery(db,anotherId,Date.now()+3000)).toBe('SKIPPED');
+  for(const collection of ['evolutionAttendanceOutbox','orderPayments','productionOperations'])expect((await db.collection(collection).where('tenantId','==',s.tenantId).get()).empty).toBe(true);
+  expect((await db.collection('recoveryActions').where('tenantId','==',s.tenantId).get()).size).toBe(1);
+ },90000);
  it('atomically queues one owner request, preserves Meta exclusion and settles one worker without secrets',async()=>{
   const db=getFirestore(ensureFirebaseAdminApp()),queue=new FirestoreEvolutionProvisioning(db);
   const s={tenantId:'provision_'+randomUUID().replace(/-/g,''),unitId:'main'},key=channelDocId(s.tenantId,s.unitId);

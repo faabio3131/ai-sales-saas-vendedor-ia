@@ -10,6 +10,7 @@ import type {Subscription} from '../plans/model';
 import {getPlanDefinition} from '../plans/catalog';
 import {mergeEvolutionRisks} from '../governance/risk';
 import {receiptId} from '../governance/validation';
+import {recoveryConsentCommand,recoveryConsentUpdate} from './evolutionRecoveryConsent';
 import {foodFulfillmentInScope} from './evolutionFoodOrderPreview';
 import type {UnitFulfillmentSettings} from '../fulfillment/model';
 import {memoryCommand,recordPointer,shouldRecordMemoryDecision,type MemoryDecision} from './evolutionMemoryCommand';
@@ -80,6 +81,8 @@ export async function stageEvolutionAttendance(db:Firestore,tx:Transaction,s:Att
   preference.recordedAt===e.occurredAt&&cmd==='OPT_OUT')){
   Object.assign(update,{preference:cmd,recordedAt:e.occurredAt,source:'AUTHENTICATED_EVOLUTION_INBOUND',eventId:job.id});
  }
+ const recovery=recoveryConsentUpdate(preference?.recoveryConsent,job,cmd,validSessionEpoch(sessionEpoch));
+ if(recovery)update.recoveryConsent=recovery;
  if(recordDecision)update.memoryDecision=decision;
  if(Object.keys(update).length>3)tx.set(r.preference,update,{merge:true});
  if(existingMemory?.exists)tx.set(memoryRef,{...s,customerId:job.customerId,version:existingMemory.get('version')+1,status:'REVOKED',
@@ -141,7 +144,7 @@ export class FirestoreEvolutionAttendanceStore implements AttendanceStore{
     customer.get('tenantId')!==j.tenantId||customer.get('phone')!==j.sender)throw bad();
    if(p.exists&&(!sameScope(p.data(),j)||p.get('recipient')!==j.sender))throw bad();
    if(c.get('handlingMode')!=='AI'||c.get('status')!=='OPEN'||customer.get('status')!=='ACTIVE'||
-    p.get('preference')==='OPT_OUT'||!recentAttendance(j,now)||contactCommand(j.text)||memoryCommand(j.text)||
+    p.get('preference')==='OPT_OUT'||!recentAttendance(j,now)||contactCommand(j.text)||memoryCommand(j.text)||recoveryConsentCommand(j.text)||
     superseded(c,j)){
     tx.update(r.inbox,{state:'SUPPRESSED',finishedAt:new Date(now).toISOString()});return null;
    }
