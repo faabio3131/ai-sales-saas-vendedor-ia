@@ -1,0 +1,19 @@
+--- a/node_modules/@google-cloud/firestore/build/src/index.js
++++ b/node_modules/@google-cloud/firestore/build/src/index.js
+@@ -1463,6 +1463,16 @@
+                     .currentSpan()
+                     .addEvent(`Firestore.${methodName}: Start`);
+                 try {
++                    // Preserve the original status for SDK-owned transaction retries.
++                    if ((methodName === 'batchGetDocuments' || methodName === 'runQuery') &&
++                        (request.transaction?.length || request.newTransaction) &&
++                        !gapicClient._opts.fallback &&
++                        !gapicClient._opts.gaxServerStreamingRetries) {
++                        callOptions.retryRequestOptions = {
++                            ...callOptions.retryRequestOptions,
++                            noResponseRetries: 0,
++                        };
++                    }
+                     const stream = bidirectional
+                         ? gapicClient[methodName](callOptions)
+                         : gapicClient[methodName](request, callOptions);

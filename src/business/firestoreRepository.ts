@@ -5,6 +5,7 @@ import { ApplicationError } from '../infrastructure/errors';
 import type { BusinessProfileRepository,ScopedMemoryRepository } from './contracts';
 import type { BusinessProfileRevision } from './model';
 import type { ScopedCustomerMemory } from './memoryModel';
+import {isEvolutionMemoryCustomer,verifiedEvolutionMemory} from '../channels/evolutionMemoryEvidence';
 
 function db():Firestore{return getFirestore(ensureFirebaseAdminApp());}
 function key(...pieces:string[]):string {
@@ -103,6 +104,8 @@ export class FirestoreScopedMemoryRepository implements ScopedMemoryRepository {
       const prev=snap.data() as ScopedCustomerMemory|undefined;
       if(prev&&(prev.tenantId!==next.tenantId||prev.unitId!==next.unitId||prev.customerId!==next.customerId))conflict('MEMORY_SCOPE_CONFLICT');
       if((prev?.version??0)!==expectedVersion||next.version!==expectedVersion+1)conflict('MEMORY_VERSION_CONFLICT');
+      if(next.status==='GRANTED'&&isEvolutionMemoryCustomer(next.customerId)&&!await verifiedEvolutionMemory(db(),next,next,Date.now(),365,tx))
+        throw new ApplicationError({category:'FORBIDDEN',code:'MEMORY_CONSENT_EVIDENCE_UNVERIFIED',message:'Verified WhatsApp customer consent required.'});
       tx.set(ref,next);
     });
   }

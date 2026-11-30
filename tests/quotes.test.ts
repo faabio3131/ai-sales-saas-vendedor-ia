@@ -57,6 +57,23 @@ describe('BLK-140 Quotes', () => {
     await expect(service.create(ctx('tenant-a'), { customerId:'c1', items:[{catalogItemId:'p1',quantity:1}], discountMinor:2000 })).rejects.toMatchObject({ code:'QUOTE_DISCOUNT_INVALID' });
   });
 
+  it('rejeita IDs inseguros e validade ambígua ou normalizada por Date.parse antes de persistir', async () => {
+    const {service,quotes}=fixture();
+    const input={customerId:'c1',opportunityId:'o1',items:[{catalogItemId:'p1',quantity:1}]};
+    for(const id of ['a/b','a\u0000b','a\nb','.','..','__reserved__','x'.repeat(201)]){
+      await expect(service.create(ctx('tenant-a'),{...input,customerId:id})).rejects.toMatchObject({code:'CRM_INPUT_INVALID'});
+      await expect(service.create(ctx('tenant-a'),{...input,opportunityId:id})).rejects.toMatchObject({code:'CRM_INPUT_INVALID'});
+      await expect(service.create(ctx('tenant-a'),{...input,items:[{catalogItemId:id,quantity:1}]})).rejects.toMatchObject({code:'CRM_INPUT_INVALID'});
+    }
+    for(const validUntil of ['2026-12-01','2026-12-01T12:00:00','2026-02-30T12:00:00Z','2026-02-29T12:00:00Z','2026-12-01T24:00:00Z','2026-12-01T12:60:00Z','2026-12-01T12:00:00+15:00']){
+      await expect(service.create(ctx('tenant-a'),{...input,validUntil})).rejects.toMatchObject({code:'QUOTE_VALID_UNTIL_INVALID'});
+    }
+    expect(quotes.size).toBe(0);
+    const valid=await service.create(ctx('tenant-a'),{customerId:' c1 ',opportunityId:' o1 ',items:[{catalogItemId:' p1 ',quantity:1}],validUntil:'2028-02-29T12:00:00-03:00'});
+    expect(valid.quote).toMatchObject({customerId:'c1',opportunityId:'o1',validUntil:'2028-02-29T15:00:00.000Z'});
+    expect(valid.items[0].productId).toBe('p1');
+  });
+
   it('preserva isolamento entre tenants', async () => {
     const { service } = fixture();
     const created = await service.create(ctx('tenant-a'), { customerId:'c1', items:[{catalogItemId:'p1',quantity:1}] });

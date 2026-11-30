@@ -1,3 +1,5 @@
+import type {CommercialUnitBinding} from '../finance/commercialUnit';
+
 export type QuoteStatus = 'DRAFT' | 'SENT' | 'ACCEPTED' | 'REJECTED' | 'EXPIRED' | 'CANCELLED';
 export type QuoteItemType = 'PRODUCT' | 'SERVICE';
 
@@ -6,6 +8,10 @@ export interface Quote {
   tenantId: string;
   customerId: string;
   opportunityId?: string;
+  /** Absent only on pre-ADR records, never inferred. */
+  unitId?:string;
+  unitBinding?:CommercialUnitBinding;
+  version?:number;
   status: QuoteStatus;
   currency: 'BRL';
   subtotalMinor: number;
@@ -22,6 +28,7 @@ export interface QuoteItem {
   id: string;
   tenantId: string;
   quoteId: string;
+  unitId?:string;
   itemType: QuoteItemType;
   productId?: string;
   serviceId?: string;
@@ -37,6 +44,8 @@ export interface CreateQuoteItemInput {
 }
 
 export interface CreateQuoteInput {
+  idempotencyKey?:string;
+  unitId?:string;
   customerId: string;
   opportunityId?: string;
   items: CreateQuoteItemInput[];

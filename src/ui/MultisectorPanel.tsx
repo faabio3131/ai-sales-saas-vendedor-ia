@@ -48,7 +48,7 @@ export function RetailPanel({tenantId,unitId,role,native,inventory,checkout}:{te
   if(admin&&inventory){const rows=await api<{item:RetailItem;stock:Stock}[]>(tenantId,base+'/inventory','GET',undefined,signal);if(!signal?.aborted){setStock(rows);setCounts(Object.fromEntries(rows.map(r=>[r.item.id,r.stock.onHand])));}}
  };
  useEffect(()=>{const ctrl=new AbortController();load(ctrl.signal).catch(e=>{if(!ctrl.signal.aborted)setError(String(e.message));});
-  if(operator&&native&&checkout)api<{id:string;name:string;status:string}[]>(tenantId,'/api/customers','GET',undefined,ctrl.signal).then(r=>{if(!ctrl.signal.aborted)setCustomers(r.filter(c=>c.status==='ACTIVE'));}).catch(e=>{if(!ctrl.signal.aborted)setError(String(e.message));});return()=>ctrl.abort();
+  if(operator&&native&&checkout)api<{id:string;name:string;status:string}[]>(tenantId,'/api/customers?view=directory','GET',undefined,ctrl.signal).then(r=>{if(!ctrl.signal.aborted)setCustomers(r.filter(c=>c.status==='ACTIVE'));}).catch(e=>{if(!ctrl.signal.aborted)setError(String(e.message));});return()=>ctrl.abort();
  // eslint-disable-next-line react-hooks/exhaustive-deps
  },[tenantId,base,admin,inventory,operator,native,checkout]);
  const run=async(fn:()=>Promise<void>)=>{if(busy)return;setBusy(true);setError('');setMessage('');try{await fn();}catch(e){setError((e as Error).message);}finally{setBusy(false);}};

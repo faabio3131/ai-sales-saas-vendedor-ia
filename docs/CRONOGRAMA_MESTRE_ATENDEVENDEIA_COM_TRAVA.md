@@ -10,6 +10,8 @@
 **Decisão confirmada:** núcleo comercial universal + especialização alimentar prioritária + dois modos operacionais por estabelecimento/unidade.  
 **Status deste aditivo:** Diretor autorizou a continuidade da ENGENHARIA sem aguardar documentação/credenciais/aceite externos. Persistem travas de certificação interna por bloco e proibição de ativação real sem homologação, credenciais autorizadas e aprovação humana. Nenhuma aprovação comercial é presumida.  
 
+**Checkpoint vigente T13.7 — 30/11/2026:** o Diretor autorizou concluir o bloco interno, validar o último SHA, retirar Draft, integrar a PR #44 e verificar a CI da `main`. A matriz atual de jornadas e limites está em [T13_7_FUNCTIONAL_CLOSURE_MATRIX.md](T13_7_FUNCTIONAL_CLOSURE_MATRIX.md). Estados iniciais e checkpoints datados deste cronograma são históricos; as antigas lacunas de CRM/RBAC, financeiro horizontal e adapter/interface/E2E fiscal não permanecem abertas quando a matriz comprova sua implementação. Command continua posterior; certificação total Claude Code e operação real mantêm seus marcos próprios.
+
 ---
 
 ## 0. Direção estratégica aprovada — plataforma horizontal, piloto alimentar e dois modos
@@ -61,6 +63,14 @@ Uma tarefa `T(n+1)` permanece **`🔒 BLOQUEADA`** até que `T(n)` tenha simulta
 5. **Autorização explícita do Diretor para avanço** registrada quando a tarefa altera escopo, arquitetura ou promove a próxima etapa, conforme autoridade documental do projeto.
 
 **Trava lógica, não meramente visual:** o estado `[x] ENTREGUE` é inválido sem os campos de data, PR, SHA, CI verde e relatório de cobertura. Qualquer executor deve verificar o gate anterior antes de abrir implementação da tarefa seguinte. Este arquivo **não implementa por si só** uma proteção automática de branch/CI; a automação dessa política deverá ser proposta, implementada e certificada separadamente antes de ser declarada efetiva.
+
+### 1.1.1 Aditivo normativo do Diretor — 29/11/2026
+
+A certificação por tarefa nos cinco requisitos acima é **interna de engenharia**, não auditoria independente. A revisão externa/T2 por etapa pelo Gemini está encerrada e não é trava para a construção das próximas tarefas. Preservar todos os cinco requisitos, DoD, testes obrigatórios, revisão interna, CI do SHA exato, autorização e CI pós-merge aplicáveis. Não liberar tarefa com lacuna interna só porque a auditoria foi adiada.
+
+O marco único **CERTIFICAÇÃO TOTAL DA V1.0 — CLAUDE CODE** ocorrerá depois de concluir toda a construção interna, incluindo as integrações previstas. Revisão do repositório integral em sessão separada, parecer rastreável pelo SHA final, correção dos achados, nova CI e revalidação se a candidata mudar, deliberação do Diretor. Estado: PENDENTE. Não exige envio de pacotes ao Gemini/Drive.
+
+A liberação para construir a T14 e demais tarefas autorizadas depende da conclusão técnica interna das predecessoras, sem auditoria independente intermediária. Promoção, selo, deploy e operação real são distintos da construção e permanecem bloqueados até seus gates próprios. A referência canônica é `docs/00_AUTHORITY_AND_EXECUTION_RULES.md`, decisão de 29/11/2026. Esta regra prevalece sobre as menções históricas de auditoria e bloqueios T14 por ausência de parecer externo; não modifica os fatos históricos nem autoriza merge ou avanço de escopo automaticamente.
 
 ### 1.2 Desacoplamento de Dependências Externas
 - **Trilha 1 (`T01` a `T07` — Construção Interna 100%):** Zero bloqueio por órgão externo, credencial real de PSP, conta WhatsApp ou cadastro da Pizzaria Americana. Validação feita por contratos oficiais, adapters sandbox/mock determinístico, testes de isolamento e smoke runtime.
@@ -356,3 +366,55 @@ A autorização de deploy anteriormente registrada não substitui a certificaç�
 
 ### 27/11/2026 — T13.7: Gemini real confirmado na Contabo (R4)
 - R3 0da9c93dcf0c258839855182d8899c3a57b30433: CI 46088182074 SUCCESS 44/44. Teste real manual do diretor (print): Secret Manager HTTP200 após concessão IAM temporária no segredo exclusivo; catálogo e Interactions v1 HTTP200. gemini-3.8-flash: 32 tokens incomplete (1355ms; 26 thought/2 output), 512 completed (2895ms; 119 thought/9 output), marcador exato GEMINI_REAL_SMOKE_PASS. R4 corrige orçamento somente do smoke e acrescenta regressão transport/adapter/router. Nova CI/revisão obrigatórias. Ainda não houve montagem da credencial no runtime certificado nem teste de atendimento real. LOW-02, QR e demais gates operacionais permanecem pendentes. T13.7 aberta, T14 bloqueada.
+
+### Decisão de continuidade — Financeiro horizontal (30/11/2026)
+
+Diretor aprovou a ADR `PROPOSTA_ADR_T13_7_FINANCEIRO_HORIZONTAL.md` (nome histórico preservado), após CI #773 SUCCESS 47/47. T13.2/T13.7 seguem em construção interna com subetapas FH-01 a FH-04, sem homologação externa intermediária. Não marcar T13.2 como encerrada até paridade, reconciliação, API/painel e testes do SHA. CRM restante preservado; certificação única final Claude Code conforme decisão de 29/11/2026.
+
+### FH-02 — continuidade técnica
+
+FH-01 CI #774 SUCCESS 47/47. Candidata FH-02: identidade PSP única entre os quatro domínios por tenant, conciliação read-only de legados/reservas e recuperação por GET, com testes e CI pendente. FH-03 (ledger e paridade) somente após CI verde do SHA exato. Claude Code reservado à certificação integral V1.0.
+
+### FH-03 — continuidade técnica
+
+FH-02 CI #776 SUCCESS 47/47. Candidata FH-03: reconstrução horizontal paralela e paridade T05 de recebimentos, API administrativa, painel, consulta determinística e testes. Sem cutover. FH-04 permanece etapa de escala, rollback e validação cumulativa; Claude Code reservado à certificação integral V1.0.
+
+### FH-04 — escala, paridade e rollback
+
+FH-03 CI #777 tentativa 2 SUCCESS 47/47; #41 segue aberta. Candidata FH-04 implementa leitura paginada/orçamento, diferenças T05, rollback de leitura horizontal independente de T05/T12 e testes de escala interna/HTTP/browser. Runbook FH04_HORIZONTAL_FINANCE_RUNBOOK.md. Não marcar fechamento técnico antes da CI verde do SHA exato; materialização para volumes superiores ao envelope documentado e atribuição histórica comprovada não estão certificadas. Sem troca de autoridade ou alteração de produção. Certificação Claude Code ao final.
+
+### FH-04 — aprovação técnica / retomada CRM
+
+CI #778 SHA 48d1ea8c SUCCESS 47/47; FH-01 a FH-04 aprovadas nos gates internos, preservando limites de capacidade, T05/T12 e #41. Retomada das lacunas CRM no mesmo T13.7: campos, vínculo e jornada autenticada; política de papéis não ampliada por inferência. Sem certificação final/merge/deploy.
+
+### CRM — gate de testes da candidata e autorização pendente
+
+CI #779 / 46436765988, HEAD `206105772baba688ac123861f4196e8b2960d443`: SUCCESS 47/47; 993 testes principais, 24/24 T12 (incluindo jornada HTTP CRM autenticada), 6/6 financeiro, 17/17 Evolution, 24/24 SDK; fixture Chromium CRM cumulativa aprovada. Campos comerciais e jornadas internas comprovados no escopo testado. A matriz de papéis da API segue pendente de decisão específica na proposta de ADR CRM RBAC. Não inferir aprovação da ADR pela CI nem encerrar CRM integralmente. AGENTS.md criado como entrada para as regras canônicas existentes, sem novas permissões. Command posterior conforme ordem; Claude Code somente ao final da V1.0. PR #44 Draft; nenhum merge/deploy.
+
+### CRM — decisão e candidata RBAC
+
+Diretor aprovou ADR CRM em 30/11/2026. Candidata aplica proteção server-side, consultas operacionais mínimas, administração OWNER/ADMIN, revisão obrigatória e regressões autenticadas por papel; preserva T02 e Core Cognitivo. Gate CI integral do SHA exato pendente. Nenhum merge/deploy, mudança de operação real ou certificação independente antecipada.
+
+## T13.5/T13.7 — integração NFCore (30/11/2026)
+
+CRM/RBAC: CI #781 tentativa 2, SHA `b1c272e26bef09cb5add4ecac7924dd9f5cba5bd`, SUCCESS 47/47, 1.008 testes principais, 15/15 RBAC, T12 24/24, SDK 24/24, 115 avisos lock timeout, zero rejeições terminais; #41 aberta. Diretor autorizou execução integral da integração fiscal. Candidata acrescenta transporte S2S, consulta de capacidade, fontes QUOTE_SALE/RETAIL/SERVICE_BOOKING/FOOD_ORDER e journal de evidências, correção de serialização de handoff, testes HTTP loopback e Firestore. Emissão/reconciliação de documentos preparados somente sintéticas e segregadas (sem mutações reais). Contrato público NFCore 1.1.0 e runtime de documento preparado divergentes; pack sales não autoriza NFS-e; não há contrato S2S comprovado fonte→preparação nem prova de dados fiscais completos e ACK real. Bloqueios INTERNOS registrados em docs/T13_FISCAL_NFCORE_CONTRACT.md; fechamento fiscal 100% NÃO alcançado, nenhuma classificação/autoridade inventada. Contrato conjunto e E2E real do motor em sandbox necessários. CI integral da candidata ainda obrigatória. NFCore main preservada, sem merge/deploy/ativação; Claude Code ao final.
+
+## Preparação fiscal S2S — incremento coordenado (30/11/2026)
+
+CI #782 da base fiscal inicial SUCCESS 47/47, 1.025 testes principais, 17/17 Bridge, 26/26 T12, SDK 24/24 (104 avisos de contenção; #41 aberta). Diretor autorizou frente conjunta. NFCore PR #640 Draft, contrato versionado de preparação NF-e/NFC-e; consumidor acrescenta reserva de fatos PIX integrais revisados, mapeamento explícito, digest/idempotência, transporte e ACK preparado, rechecagem de origem após HTTP, CLI privada opt-in. Sem emissão/reconciliação real, NFS-e ou cadastro/revisão governada de produção. E2E cruzado ainda pendente; CIs dos SHAs novos obrigatórias. Não declarar fechamento 100%. Sem merge/deploy/produção; Claude Code exclusivamente ao final.
+
+
+## Fechamento consolidado interno da PR #44 — 30/11/2026
+
+**Ordem do Diretor:** executar integralmente as jornadas restantes, o alcance fiscal multitenant, a matriz/revisão interna, a CI final, a retirada de Draft, o merge e a verificação da `main`. Essa ordem posterior autoriza a promoção de engenharia após os gates; não promove ambientes reais ou a contraparte NFCore.
+
+| Campo de controle | Registro desta consolidação |
+|---|---|
+| Escopo | Central de atendimentos, follow-up/recuperação, catálogo/orçamentos/ofertas, política/aprovações/exceções, fiscal multitenant e correção verificável do SDK; preserva as jornadas CRM, financeiras, alimentares e multissetoriais anteriores. |
+| Data | 30/11/2026 — implementação e validação interna; data de integração fica registrada no evento de merge da PR. |
+| PR | [#44](https://github.com/faabio3131/ai-sales-saas-vendedor-ia/pull/44), única candidata consolidada. |
+| SHA e CI de referência anterior | `0e32dff31104dfad7643d3b3d0325a3ef44a8ab7`; [Project Validation #791](https://github.com/faabio3131/ai-sales-saas-vendedor-ia/actions/runs/46493495740) e [NFCore loopback](https://github.com/faabio3131/ai-sales-saas-vendedor-ia/actions/runs/46493495685) aprovados. As mudanças novas exigem suas próprias CIs. |
+| Critério de entrega desta consolidação | Revisão interna sem achados bloqueadores; dois gates SUCCESS do último SHA; merge com HEAD conferido; dois gates da `main` conferidos. Os SHAs e links finais são registrados na PR, sem substituir resultados por testes apenas definidos. |
+| Autorização | Ordem expressa do Diretor “EXECUTE NA INTEGRA”, incluindo merge e CI pós-merge. Command e certificação total V1.0 permanecem posteriores, conforme a ordem vigente. |
+
+A matriz vigente distingue capacidade implementada, evidência sintética e homologação real. Não usar “100% da V1.0” para esta entrega de engenharia. A aprovação fiscal segue no NFCore; nenhuma nota é transmitida, e não se presume preparação NFS-e pelo pack sales. Não há alteração de IAM, flags reais, instâncias ou credenciais de produção.

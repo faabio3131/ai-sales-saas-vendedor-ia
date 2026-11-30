@@ -17,6 +17,7 @@ import { createConversationRouter } from '../conversations/routes';
 import { createCustomersRouter } from '../customers/routes';
 import { createDashboardRouter } from '../dashboard/routes';
 import {createFinanceRouter} from '../finance/routes';
+import {createHorizontalFinanceRouter} from '../finance/horizontalRoutes';
 import { createFollowUpsRouter } from '../followups/routes';
 import { createLeadsRouter } from '../leads/routes';
 import { aiRealReadinessHandler, aiRealSmokeHandler } from '../operations/aiRealRoutes';
@@ -36,6 +37,7 @@ import { createReleaseRouter } from '../release/routes';
 import { createRevenueExpansionRouter } from '../revenueExpansion/routes';
 import { firebaseWebRuntimeConfigHandler } from '../runtimeConfig/firebaseWeb';
 import { createSalesRouter } from '../sales/routes';
+import {createFiscalWorkspaceRouter} from '../fiscal/nfcoreWorkspaceRoutes';
 import { createGovernanceRouter } from '../governance/routes';
 import { tenantAuthorizationMiddleware } from '../tenancy/middleware';
 import { activeTenantMembershipsHandler, createTenancyRouter } from '../tenancy/routes';
@@ -71,6 +73,7 @@ export function createApiRouter(): Router {
   router.use('/conversations', authenticationMiddleware, tenantAuthorizationMiddleware, createConversationRouter());
   router.use('/leads', authenticationMiddleware, tenantAuthorizationMiddleware, createLeadsRouter());
   router.use('/sales', authenticationMiddleware, tenantAuthorizationMiddleware, createSalesRouter());
+  router.use('/fiscal-governance', authenticationMiddleware, tenantAuthorizationMiddleware, createFiscalWorkspaceRouter());
   router.use('/autonomy', authenticationMiddleware, tenantAuthorizationMiddleware, createGovernanceRouter());
   router.use('/followups', authenticationMiddleware, tenantAuthorizationMiddleware, createFollowUpsRouter());
   router.use('/recovery', authenticationMiddleware, tenantAuthorizationMiddleware, createRecoveryRouter());
@@ -80,6 +83,7 @@ export function createApiRouter(): Router {
   router.use('/channels', authenticationMiddleware, tenantAuthorizationMiddleware, createChannelsRouter());
   router.use('/dashboard', authenticationMiddleware, tenantAuthorizationMiddleware, createDashboardRouter());
   router.use('/finance',authenticationMiddleware,tenantAuthorizationMiddleware,capabilityHttpGate('FOOD_FINANCE'),createFinanceRouter());
+  router.use('/finance-horizontal',authenticationMiddleware,tenantAuthorizationMiddleware,createHorizontalFinanceRouter());
   router.use('/quotes', authenticationMiddleware, tenantAuthorizationMiddleware, createQuotesRouter());
   router.post('/payments/webhooks/mercadopago', (req,res,next) => {
     mercadoPagoWebhookHandler(req,res).catch(next);

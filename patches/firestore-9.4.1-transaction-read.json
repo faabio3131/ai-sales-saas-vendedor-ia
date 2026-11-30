@@ -1,0 +1,91 @@
+{
+  "schemaVersion": 2,
+  "id": "firestore-9.4.1-transaction-read",
+  "source": {
+    "kind": "repository-maintained-source-patch",
+    "issueUrl": "https://github.com/googleapis/google-cloud-node/issues/9693",
+    "packageUrl": "https://registry.npmjs.org/@google-cloud/firestore/-/firestore-9.4.1.tgz"
+  },
+  "scope": "Disable legacy gRPC no-response resends only for transactional batchGetDocuments and runQuery; retain SDK transaction retries and all error classifications. Settle the lazy transaction-ID promise through the first read result, preserving the original rejection and read-only callback policy.",
+  "package": {
+    "name": "@google-cloud/firestore",
+    "version": "9.4.1",
+    "resolved": "https://registry.npmjs.org/@google-cloud/firestore/-/firestore-9.4.1.tgz",
+    "integrity": "sha512-arD6dY7H8G1647OqxHmgxb3m1IYAAoVDm9ev/MW1meQRl1XuaNP8j/aGT5HPHTeaV/8AHZVGeXwOGTovWvIKIA=="
+  },
+  "patch": {
+    "file": "patches/firestore-9.4.1-transaction-read.patch",
+    "sha256": "854ec23aae3f41bf21b1c1cb84e0fd183ddbc0ed692ffeaf0639e0b3b230a2bc"
+  },
+  "target": {
+    "file": "build/src/index.js",
+    "beforeSha256": "eb766fec2be344206944fc5dd5014cceb358dd8d70b395f3fc7ce8c38c2e9096",
+    "afterSha256": "0ce865ead269b4199183a6eaa8a95343ad2286e92d9977e01d39743d8300eb56"
+  },
+  "unchangedFiles": [
+    {
+      "file": "package.json",
+      "sha256": "3cc993611ec4b77cb05e9c80168a774b7b385d5472470bf8d43507a84279774d"
+    },
+    {
+      "file": "build/src/document-reader.js",
+      "sha256": "1e21ba2a5fa9c018a767f98fcd4b87c9062b133cbbd9d694cb23926b26755ad4"
+    },
+    {
+      "file": "build/src/reference/query.js",
+      "sha256": "307cb474fa7ccb3132b58db4a38ec98143a051d0c6b29e4697f3713e0a934dc6"
+    },
+    {
+      "file": "build/src/reference/query-util.js",
+      "sha256": "9069ed6501e36e76702dbf23dec065e607f3e2199e74e88576935aaca972b284"
+    }
+  ],
+  "dependencyGraph": [
+    {
+      "name": "@google-cloud/firestore-api",
+      "lockPath": "node_modules/@google-cloud/firestore-api",
+      "version": "0.7.1",
+      "resolved": "https://registry.npmjs.org/@google-cloud/firestore-api/-/firestore-api-0.7.1.tgz",
+      "integrity": "sha512-CM6Xm8P/eU59AgH94whcJxA4jaUUgH8Lj4Ki425yFlICEsOaw7Sc6XuezvrZGoXec+W5iVsQgPrZHnwF5g98Kg=="
+    },
+    {
+      "name": "google-gax",
+      "lockPath": "node_modules/google-gax",
+      "version": "6.17.0",
+      "resolved": "https://registry.npmjs.org/google-gax/-/google-gax-6.17.0.tgz",
+      "integrity": "sha512-qitOd0t2mqRFaP2KGRVL+/refKafCVwbXQVodICQX93x/WbKyopMz0r5mdBsEjwctQ22ITZyrQeabRddpFeHXQ=="
+    },
+    {
+      "name": "retry-request",
+      "lockPath": "node_modules/retry-request",
+      "version": "9.1.0",
+      "resolved": "https://registry.npmjs.org/retry-request/-/retry-request-9.1.0.tgz",
+      "integrity": "sha512-FILyVbis+DTo3KRbtKceqpj1595wIF+XQFW/+AVOBdCQmxwNDgcNXXr2FNM0Ej2qD7zVXbJGfH7lo4jB0wwhKA=="
+    },
+    {
+      "name": "@grpc/grpc-js",
+      "lockPath": "node_modules/@grpc/grpc-js",
+      "version": "1.14.7",
+      "resolved": "https://registry.npmjs.org/@grpc/grpc-js/-/grpc-js-1.14.7.tgz",
+      "integrity": "sha512-W4W/fcBMGRVtG6dW2c7cw2mnpS3hvbBd+oQXjh2iYFTZDk1JJmcNqkM5KSaPubQpamlUUurrlb7G1s9NJeERmQ=="
+    },
+    {
+      "name": "firebase-admin",
+      "lockPath": "node_modules/firebase-admin",
+      "version": "14.5.1",
+      "resolved": "https://registry.npmjs.org/firebase-admin/-/firebase-admin-14.5.1.tgz",
+      "integrity": "sha512-3NSWRREeFCET2tyiOd0ENvRFdagi9voBRGCiNbGSIRbwuMJh2Eh/dcmItNWd82rcqd+fyW5/77/oZOZxC27/sA=="
+    }
+  ],
+  "settlement": {
+    "patch": {
+      "file": "patches/firestore-9.4.1-transaction-settlement.patch",
+      "sha256": "b6adb4dea80ae3d7f41ebb418cddc2a5265697fcb99bb54885bb9acd8c3b9655"
+    },
+    "target": {
+      "file": "build/src/transaction.js",
+      "beforeSha256": "2dc71b0d751c7fd34d010b1ba43de97034b2f2e889e4420406d1db69c7eed0f3",
+      "afterSha256": "ea8ec8bb1e79a8385d8c81064e5973c812db3998e1f02c326ed812cd58816626"
+    }
+  }
+}

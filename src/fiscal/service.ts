@@ -1,4 +1,5 @@
 import { ApplicationError } from '../infrastructure/errors';
+import {isCommercialBinding,sameCommercialBinding} from '../finance/commercialUnit';
 import { Payment } from '../payments/model';
 import { QuoteItemRepository, QuoteRepository } from '../quotes/contracts';
 import { PaymentConfirmationObserver, SalesFiscalHandoffRepository } from './contracts';
@@ -29,7 +30,7 @@ export class SalesFiscalHandoffService implements PaymentConfirmationObserver {
     const idempotencyKey = `vendedor-ia:payment:${payment.id}:sale:v1`;
     const existing = await this.handoffs.findByIdempotencyKey(payment.tenantId, idempotencyKey);
     if (existing) {
-      if (existing.tenantId !== payment.tenantId ||
+      if (existing.tenantId !== payment.tenantId || existing.unitId!==payment.unitId ||
           existing.paymentId !== payment.id || existing.quoteId !== payment.quoteId ||
           existing.customerId !== payment.customerId ||
           existing.amountMinor !== payment.amountMinor ||
@@ -56,7 +57,7 @@ export class SalesFiscalHandoffService implements PaymentConfirmationObserver {
         message: 'Fiscal handoff requires an accepted quote.',
       });
     }
-    if (quote.customerId !== payment.customerId || quote.totalMinor !== payment.amountMinor || quote.currency !== payment.currency) {
+    if (quote.customerId !== payment.customerId || quote.totalMinor !== payment.amountMinor || quote.currency !== payment.currency || quote.unitId!==payment.unitId || payment.unitId!==undefined&&(quote.version!==payment.quoteVersion||!isCommercialBinding(payment.unitBinding)||!sameCommercialBinding(quote.unitBinding,payment.unitBinding))) {
       throw new ApplicationError({
         category: 'CONFLICT',
         code: 'FISCAL_SETTLEMENT_SOURCE_MISMATCH',
@@ -73,11 +74,13 @@ export class SalesFiscalHandoffService implements PaymentConfirmationObserver {
       });
     }
 
+    if(items.some(item=>item.tenantId!==payment.tenantId||item.quoteId!==quote.id||item.unitId!==payment.unitId))throw new ApplicationError({category:'CONFLICT',code:'FISCAL_SETTLEMENT_SOURCE_MISMATCH',message:'Fiscal source items differ from payment scope.'});
     const hasServiceItem = items.some((item) => item.itemType === 'SERVICE');
     const now = new Date().toISOString();
     const handoff: SalesFiscalHandoff = {
       id: `sales-fiscal-${payment.id}`,
       tenantId: payment.tenantId,
+      ...(payment.unitId?{unitId:payment.unitId}:{}),
       hostNamespace: HOST_NAMESPACE,
       packId: PACK_ID,
       operationKind: 'sale',
@@ -92,8 +95,8 @@ export class SalesFiscalHandoffService implements PaymentConfirmationObserver {
       paymentConfirmedAt: payment.confirmedAt,
       items: items.map((item) => ({
         itemType: item.itemType,
-        productId: item.productId,
-        serviceId: item.serviceId,
+        ...(item.productId!==undefined?{productId:item.productId}:{}),
+        ...(item.serviceId!==undefined?{serviceId:item.serviceId}:{}),
         description: item.descriptionSnapshot,
         quantity: item.quantity,
         unitPriceMinor: item.unitPriceMinor,

@@ -5,6 +5,7 @@ import { CognitiveServiceAdapter, cognitiveSettingsFromEnv } from './cognitiveSe
 import { FirestoreCognitiveMeteringSink } from './cognitiveFinops';
 import type { CognitiveMeteringSink } from './cognitiveFinops';
 import { ResilientAIRouter } from './resilientRouter';
+import {createOpenAIFallbackFromEnv} from './openaiAdapter';
 
 export const GEMINI_RUNTIME_CAPABILITIES: readonly AICapability[] = [
   'FAST_CHAT',
@@ -19,7 +20,7 @@ export function createGeminiSmokeRouter(env:NodeJS.ProcessEnv=process.env):AIRou
   return new ResilientAIRouter(transport?[new GeminiAdapter(transport,GEMINI_RUNTIME_CAPABILITIES)]:[],{timeoutMs:15000});
 }
 
-/** Python S2S route first when configured, Gemini second, safe deterministic SalesEngine last. */
+/** Gemini primary, opt-in OpenAI text fallback, then deterministic S2S baseline. Preserve the explicit COGNITIVE_FIRST test mode. */
 export function createRuntimeAIRouter(
   env:NodeJS.ProcessEnv=process.env,
   meter?:CognitiveMeteringSink,
@@ -33,6 +34,8 @@ export function createRuntimeAIRouter(
   // Python baseline is a safe fallback until a model-backed route is approved.
   if (env.COGNITIVE_ROUTE_PRIORITY==='COGNITIVE_FIRST' && cognitiveAdapter) providers.push(cognitiveAdapter);
   if (geminiAdapter) providers.push(geminiAdapter);
+  const openai=createOpenAIFallbackFromEnv(env);
+  if(openai)providers.push(openai);
   if (cognitiveAdapter && !providers.includes(cognitiveAdapter)) providers.push(cognitiveAdapter);
   return new ResilientAIRouter(providers,{
     meter:meter??(env.COGNITIVE_METERING_ENABLED==='true'?new FirestoreCognitiveMeteringSink():undefined),

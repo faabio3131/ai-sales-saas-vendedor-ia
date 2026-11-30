@@ -1,3 +1,4 @@
+import {canAdministerCrm} from '../crm/access';
 import { useEffect, useMemo, useState } from 'react';
 import { Activity, Bot, LockKeyhole, MessageCircle, RefreshCw, Target, Users } from 'lucide-react';
 import { resolveWorkspaceMemberships, WorkspaceMembership } from './workspaceAccess';
@@ -6,6 +7,11 @@ import { FinancialPanel } from './FinancialPanel';
 import {CapabilityManager} from './CapabilityManager';
 import { PilotOnboardingPanel } from './PilotOnboardingPanel';
 import {ProviderConnectionPanel} from './ProviderConnectionPanel';
+import {CommercialCrmPanel} from './CommercialCrmPanel';
+import {CommercialActivityPanel} from './CommercialActivityPanel';
+import {CommercialOperationsPanel} from './CommercialOperationsPanel';
+import {FiscalGovernancePanel} from './FiscalGovernancePanel';
+import {WorkspacePendingRequests} from './workspacePending';
 
 interface AttentionItem {
   kind: string;
@@ -33,6 +39,7 @@ function money(minor: number): string {
 }
 
 export function ProductWorkspaceView() {
+  const [pendingRequests] = useState(() => new WorkspacePendingRequests());
   const [memberships, setMemberships] = useState<WorkspaceMembership[]>([]);
   const [tenantId, setTenantId] = useState('');
   const [dashboard, setDashboard] = useState<DashboardSnapshot | null>(null);
@@ -56,6 +63,7 @@ export function ProductWorkspaceView() {
   );
 
   const role = selectedMembership?.role ?? '';
+  const crmAdmin=canAdministerCrm(role);
   const page = authorizedWorkspacePage(requestedPage, role);
   const navigation = workspacePageLinks(role);
   const roleLabel = ({ OWNER: 'Proprietário', ADMIN: 'Administrador', MANAGER: 'Gerente', ATTENDANT: 'Atendente', OPERATOR: 'Operador', STAFF: 'Equipe', CASHIER: 'Caixa', DELIVERY: 'Entregador' } as Record<string,string>)[role] ?? 'Usuário';
@@ -105,6 +113,7 @@ export function ProductWorkspaceView() {
     const controller = new AbortController();
     setDashboard(null);
     localStorage.setItem('vendedor-ia:tenant-id', tenantId);
+    if(!crmAdmin){setLoading(false);setError(null);return ()=>controller.abort();}
     async function loadDashboard() {
       setLoading(true);
       setError(null);
@@ -116,9 +125,8 @@ export function ProductWorkspaceView() {
         });
         if (!response.ok) throw new Error('Não foi possível carregar o painel comercial.');
         const payload = await response.json() as { ok: boolean; data: DashboardSnapshot };
-        if (!controller.signal.aborted && payload.data.tenantId === tenantId) {
-          setDashboard(payload.data);
-        }
+        if (payload.ok!==true || payload.data?.tenantId!==tenantId) throw new Error('O painel comercial não pôde ser validado para esta empresa.');
+        if (!controller.signal.aborted) setDashboard(payload.data);
       } catch (caught) {
         if (controller.signal.aborted) return;
         setDashboard(null);
@@ -129,14 +137,15 @@ export function ProductWorkspaceView() {
     }
     void loadDashboard();
     return () => controller.abort();
-  }, [tenantId]);
+  }, [tenantId,crmAdmin]);
 
-  const cards = dashboard ? [
-    { label: 'Leads', value: dashboard.metrics.leadsTotal, icon: Users },
-    { label: 'Oportunidades', value: dashboard.metrics.opportunitiesOpen, icon: Target },
-    { label: 'Pipeline', value: money(dashboard.metrics.pipelineValueMinor), icon: Activity },
-    { label: 'Follow-ups hoje', value: dashboard.metrics.followUpsDue, icon: RefreshCw },
-    { label: 'Recuperações', value: dashboard.metrics.recoveryOpen, icon: MessageCircle },
+  const visibleDashboard = crmAdmin&&dashboard?.tenantId===tenantId ? dashboard : null;
+  const cards = visibleDashboard ? [
+    { label: 'Leads', value: visibleDashboard.metrics.leadsTotal, icon: Users },
+    { label: 'Oportunidades', value: visibleDashboard.metrics.opportunitiesOpen, icon: Target },
+    { label: 'Pipeline', value: money(visibleDashboard.metrics.pipelineValueMinor), icon: Activity },
+    { label: 'Follow-ups hoje', value: visibleDashboard.metrics.followUpsDue, icon: RefreshCw },
+    { label: 'Recuperações', value: visibleDashboard.metrics.recoveryOpen, icon: MessageCircle },
   ] : [];
 
   if (accessBlocked) {
@@ -162,7 +171,7 @@ export function ProductWorkspaceView() {
         <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <div className="mb-2 inline-flex items-center gap-2 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-3 py-1 text-xs font-semibold text-emerald-300">
-              <Bot className="h-3.5 w-3.5" /> Vendedor IA ativo
+              <Bot className="h-3.5 w-3.5" /> Ambiente comercial
             </div>
             <h1 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">Seu comercial, em um só lugar.</h1>
             <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-400">Acompanhe leads, oportunidades, follow-ups e recuperação de vendas com isolamento seguro por empresa.</p>
@@ -214,7 +223,9 @@ export function ProductWorkspaceView() {
           <article key={label} className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4">
             <Icon className="mb-3 h-5 w-5 text-emerald-400" />
             <div className="text-xl font-bold text-white">{value}</div>
-            <div className="mt-1 text-xs text-slate-500">{label}</div>
+            <div className="mt-1 text-sm text-slate-300">{label}</div>
+            {(role==='OWNER'||role==='ADMIN')&&['Leads','Oportunidades','Pipeline'].includes(label)&&<a href="#crm" className="mt-2 inline-block text-sm text-emerald-300 underline">Abrir CRM</a>}
+            {(role==='OWNER'||role==='ADMIN')&&['Follow-ups hoje','Recuperações'].includes(label)&&<a href="#atendimentos" className="mt-2 inline-block text-sm text-emerald-300 underline">Ver acompanhamento</a>}
           </article>
         ))}
       </section>
@@ -228,9 +239,10 @@ export function ProductWorkspaceView() {
             </div>
             <Target className="h-5 w-5 text-emerald-400" />
           </div>
-          {!dashboard?.attention.length && !loading && <p className="rounded-xl border border-slate-800 bg-slate-950/50 p-4 text-sm text-slate-400">Nenhuma ação pendente neste momento.</p>}
+          {!crmAdmin&&<p className="text-sm text-slate-300">Os indicadores e dados administrativos são restritos ao proprietário e ao administrador. Use Empresa e módulos para as operações permitidas ao seu perfil.</p>}
+          {visibleDashboard && !visibleDashboard.attention.length && !loading && <p className="rounded-xl border border-slate-800 bg-slate-950/50 p-4 text-sm text-slate-400">Nenhuma ação pendente neste momento.</p>}
           <div className="space-y-2">
-            {dashboard?.attention.slice(0, 8).map((item) => (
+            {visibleDashboard?.attention.slice(0, 8).map((item) => (
               <div key={`${item.kind}-${item.entityId}`} className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
                 <div className="text-sm font-medium text-slate-200">{item.reason}</div>
                 <div className="mt-1 text-xs text-slate-500">{item.kind}{item.dueAt ? ` • ${new Date(item.dueAt).toLocaleString('pt-BR')}` : ''}</div>
@@ -249,10 +261,12 @@ export function ProductWorkspaceView() {
         </article>
       </section>
       </div>
-      {(selectedMembership.role === 'OWNER' || selectedMembership.role === 'ADMIN') && (
-        <div hidden={page !== 'financeiro'}>
-          <FinancialPanel key={tenantId} tenantId={tenantId} role={selectedMembership.role} />
-        </div>
+      {page === 'atendimentos' && <CommercialActivityPanel tenantId={tenantId} role={role} membershipId={selectedMembership.userId} pendingRequests={pendingRequests}/>}
+      {page === 'comercial' && crmAdmin && <CommercialOperationsPanel tenantId={tenantId} role={role} membershipId={selectedMembership.userId} pendingRequests={pendingRequests}/>}
+      {page === 'crm' && crmAdmin && <CommercialCrmPanel key={'crm-'+tenantId+'-'+role} tenantId={tenantId} role={role}/>}
+      {page === 'fiscal' && crmAdmin && <FiscalGovernancePanel key={'fiscal-'+tenantId+'-'+role} tenantId={tenantId} role={role}/>}
+      {page === 'financeiro' && (selectedMembership.role === 'OWNER' || selectedMembership.role === 'ADMIN') && (
+        <FinancialPanel key={tenantId+'-'+role} tenantId={tenantId} role={selectedMembership.role} />
       )}
       {selectedMembership.role === 'OWNER' && (
         <div hidden={page !== 'piloto'}>
@@ -265,7 +279,7 @@ export function ProductWorkspaceView() {
         </div>
       )}
       <div hidden={page !== 'empresa'}>
-        <CapabilityManager key={'capabilities-'+tenantId} tenantId={tenantId} role={selectedMembership.role} />
+        <CapabilityManager key={'capabilities-'+tenantId+'-'+role} tenantId={tenantId} role={selectedMembership.role} />
       </div>
         </>
       )}

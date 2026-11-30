@@ -8,6 +8,8 @@ const calls:Array<{url:string;method:string;tenant:string;signal?:AbortSignal}>=
 let state:Status='DISCONNECTED',rejectConfirm=false,hold=false;
 let failure:'html'|'network'|'unmapped'|null=null;
 let rejectLogout=false,reconciling=false;
+let selfService:'REQUIRED'|'PENDING'|'READY'|'BLOCKED'|null=null,provisionReads=0;
+let phoneBodyVerified=false,scanReady=false,scanReads=0;
 let held:{resolve:(r:Response)=>void;signal?:AbortSignal}|undefined;
 const json=(data:unknown,status=200)=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json'}});
 const overview=(status:Status,withQr=false)=>json({ok:true,data:{status,connected:status==='CONNECTED',commercialEnabled:false,...(reconciling?{reconciliationRequired:true}:{}),...(withQr?{qrCode:qr,expiresInSeconds:30}:{})}});
@@ -19,6 +21,21 @@ window.fetch=async(input,init)=>{
  if(url.startsWith('/api/channels/whatsapp/units/'))return json({ok:true,data:{status:'NOT_CONFIGURED',credentialConfigured:false}});
  if(!url.startsWith('/api/channels/evolution/units/'))throw Error('unexpected fixture URL');
  if(tenant==='tenant-b')return overview('DISCONNECTED');
+ if(tenant==='tenant-self-service'&&selfService){
+  if(method==='POST'&&url.endsWith('/connect')&&selfService==='REQUIRED'){
+   const body=JSON.parse(String(init?.body));phoneBodyVerified=body.expectedOwnerPhone==='5511999999999'&&Object.keys(body).length===1;
+   selfService='PENDING';return json({ok:true,data:{status:'NOT_PROVISIONED',connected:false,commercialEnabled:false,selfService}});
+  }
+  if(method==='GET'){
+   if(selfService==='PENDING'&&++provisionReads>=1)selfService='READY';
+   return json({ok:true,data:{status:selfService==='READY'?'DISCONNECTED':'NOT_PROVISIONED',connected:false,commercialEnabled:false,selfService}});
+  }
+  if(selfService==='READY'&&method==='POST'&&url.endsWith('/connect')){check(init?.body===undefined,'phone sent twice');selfService=null;state='PAIRING';return json({ok:true,data:{status:'PAIRING',connected:false,commercialEnabled:false,selfService:'READY',qrCode:qr,expiresInSeconds:30}});}
+  throw Error('unexpected self-service request');
+ }
+ if(tenant==='tenant-self-service'&&state==='PAIRING'&&method==='GET'){
+  scanReads++;return json({ok:true,data:{status:'PAIRING',connected:false,commercialEnabled:false,selfService:'READY',...(scanReady?{confirmationAvailable:true}:{})}});
+ }
  if(failure){
   const kind=failure;failure=null;
   if(kind==='network')throw new TypeError('Failed to fetch');
@@ -49,7 +66,7 @@ function button(label:string){
 }
 const realNow=Date.now.bind(Date);
 async function until(predicate:()=>unknown,reason:string){
- for(let i=0;i<100;i++){if(predicate())return;await new Promise(r=>setTimeout(r,20));}
+ for(let i=0;i<300;i++){if(predicate())return;await new Promise(r=>setTimeout(r,20));}
  throw Error(reason+'; status='+card()?.querySelector('[role=status]')?.textContent+'; calls='+JSON.stringify(evoCalls().map(({url,method,tenant})=>({url,method,tenant}))));
 }
 const evoCalls=()=>calls.filter(c=>c.url.startsWith('/api/channels/evolution/'));
@@ -137,6 +154,20 @@ async function run(){
  const select=Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(b=>b.textContent?.trim()==='Selecionar');check(select,'unit select missing');
  flushSync(()=>select.click());
  await settled(()=>evoCalls().some(c=>c.tenant==='tenant-b'&&c.url.endsWith('/filial'))&&statusText()==='Desconectado','unit change not scoped or status wrong');
+ selfService='REQUIRED';mount('tenant-self-service','OWNER');
+ await settled(()=>!!card()?.querySelector('input[type=tel]'),'self-service input unavailable');
+ check(findButton('Conectar WhatsApp')?.disabled,'missing phone not rejected');
+ const phone=card()?.querySelector<HTMLInputElement>('input[type=tel]');check(phone,'phone input missing');
+ flushSync(()=>{setter.call(phone,'11999999999');phone.dispatchEvent(new Event('input',{bubbles:true}));});
+ await clickAction('Conectar WhatsApp','POST','/filial/connect','tenant-self-service');
+ await until(()=>phoneBodyVerified&&!!card()?.querySelector('img'),'automatic provision to QR failed');
+ check(evoCalls().filter(c=>c.tenant==='tenant-self-service'&&c.method==='POST'&&c.url.endsWith('/connect')).length===2,'unexpected repeated provisioning or QR');
+ await settled(()=>scanReads>=1&&!!card()?.querySelector('img'),'read-only poll erased QR');
+ check(!evoCalls().some(c=>c.tenant==='tenant-self-service'&&c.url.endsWith('/confirm')),'confirm sent before remote open');
+ scanReady=true;
+ await settled(()=>statusText()==='Sessão conectada'&&!card()?.querySelector('img'),'automatic confirmation after scan failed');
+ check(evoCalls().filter(c=>c.tenant==='tenant-self-service'&&c.method==='POST'&&c.url.endsWith('/confirm')).length===1,'automatic confirmation not exactly once');
+ check(card()?.textContent?.includes('Pareamento não libera atendimento automático'),'commercial gate wording lost');
 }
 run().then(()=>{document.body.dataset.evolutionUi='PASS';}).catch(e=>{
  document.body.dataset.evolutionUi='FAIL';const out=document.createElement('pre');out.id='fixture-error';out.textContent=String(e);document.body.append(out);

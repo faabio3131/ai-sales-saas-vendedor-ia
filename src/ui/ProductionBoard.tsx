@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {ChefHat,Truck,ShieldCheck,RefreshCw,AlertTriangle,PackageCheck} from 'lucide-react';
+import type {LineSnapshot} from '../orders/model';
 
 type Mode='NATIVE_OPERATIONS'|'INTEGRATED_OPERATIONS';
 type State='AWAITING_ACK'|'QUEUED'|'IN_PREPARATION'|'READY'|'OUT_FOR_DELIVERY'|'COMPLETED'|'MANUAL_REVIEW_REQUIRED';
@@ -8,7 +9,7 @@ interface Operation {
   state:State;operationMode:Mode;version:number;createdAt:string;updatedAt:string;
   fulfillment:{kind:'PICKUP'|'DELIVERY';zoneId?:string;address?:string};
   assessment:{etaMinutes:number;etaSource:'MERCHANT_CONFIGURED_WINDOW';gpsValidated:false};
-  lines:Array<{name:string;quantity:number;size?:{name:string};flavors?:Array<{name:string}>}>;
+  lines:LineSnapshot[];
   escalation?:{manualDispatchAuthorized:false;reason:string};
 }
 interface Settings{
@@ -33,13 +34,16 @@ function request(tenantId:string,unitId:string,suffix:string,init?:RequestInit){
     headers:{'x-tenant-id':tenantId,...(init?.headers??{})},
   });
 }
-export function ProductionBoard({tenantId,role}:{tenantId:string;role:string}){
+export function ProductionBoard(props:{tenantId:string;role:string;fixedUnitId?:string}){
+ return <ScopedProductionBoard key={JSON.stringify([props.tenantId,props.role,props.fixedUnitId])} {...props}/>;
+}
+function ScopedProductionBoard({tenantId,role,fixedUnitId}:{tenantId:string;role:string;fixedUnitId?:string}){
  const authorized=PRIVILEGED.includes(role);
  const admin=role==='OWNER'||role==='ADMIN';
  const canRelease=['OWNER','ADMIN','MANAGER','OPERATOR','ATTENDANT'].includes(role);
  const canKitchen=['OWNER','ADMIN','MANAGER','OPERATOR','STAFF'].includes(role);
- const [unitInput,setUnitInput]=useState('main');
- const [unitId,setUnitId]=useState('main');
+ const [unitInput,setUnitInput]=useState(fixedUnitId??'main');
+ const [unitId,setUnitId]=useState(fixedUnitId??'main');
  const [orders,setOrders]=useState<Operation[]>([]);
  const [settings,setSettings]=useState<Settings|null>(null);
  const [profileMode,setProfileMode]=useState<Mode>('NATIVE_OPERATIONS');
@@ -47,9 +51,7 @@ export function ProductionBoard({tenantId,role}:{tenantId:string;role:string}){
  const [error,setError]=useState<string|null>(null);
  const [orderId,setOrderId]=useState('');
  const [busy,setBusy]=useState<string|null>(null);
- const [postalRanges,setPostalRanges]=useState<Settings['postalRanges']>([
-   {zoneId:'centro',fromCep:'11700000',toCep:'11799999'},
- ]);
+ const [postalRanges,setPostalRanges]=useState<Settings['postalRanges']>([]);
  const [prep,setPrep]=useState(30);
  const [delivery,setDelivery]=useState(30);
  const [pickup,setPickup]=useState(10);
@@ -80,6 +82,7 @@ export function ProductionBoard({tenantId,role}:{tenantId:string;role:string}){
        const b=await profile.json() as {ok:boolean;data:{capabilityRegistry?:{operationMode?:Mode}}|null};
        if(!q.ok||!p.ok||!b.ok)throw new Error('Resposta operacional inválida.');
        if(controller.signal.aborted)return;
+       if(!Array.isArray(q.data)||q.data.some(o=>o.tenantId!==tenantId||o.unitId!==unitId)||p.data&&((p.data as Settings&{tenantId?:string;unitId?:string}).tenantId!==tenantId||(p.data as Settings&{tenantId?:string;unitId?:string}).unitId!==unitId))throw new Error('Escopo inválido.');
        setOrders(q.data);
        setSettings(p.data);
        const mode=b.data?.capabilityRegistry?.operationMode??'NATIVE_OPERATIONS';
@@ -114,7 +117,7 @@ export function ProductionBoard({tenantId,role}:{tenantId:string;role:string}){
    const response=await request(tenantId,unitId,'/queue');
    if(!response.ok)throw new Error('A fila não pôde ser atualizada.');
    const result=await response.json() as {ok:boolean;data:Operation[]};
-   if(!result.ok)throw new Error('A fila não pôde ser atualizada.');
+   if(!result.ok||!Array.isArray(result.data)||result.data.some(o=>o.tenantId!==tenantId||o.unitId!==unitId))throw new Error('A fila não pôde ser atualizada.');
    setOrders(result.data);
   }catch{setError('A operação não foi registrada. Atualize a fila e confira a autorização.');}
   finally{setBusy(null);}
@@ -162,11 +165,11 @@ export function ProductionBoard({tenantId,role}:{tenantId:string;role:string}){
       Fila por empresa/unidade, com confirmação de pagamento, ACK, histórico e eventos persistidos.
      </p>
     </div>
-    <form onSubmit={e=>{e.preventDefault();if(VALID_UNIT.test(unitInput))setUnitId(unitInput);else setError('Unidade inválida.');}} className="flex gap-2">
+    {fixedUnitId?<span className="text-sm text-slate-200">Unidade: {fixedUnitId}</span>:<form onSubmit={e=>{e.preventDefault();if(VALID_UNIT.test(unitInput))setUnitId(unitInput);else setError('Unidade inválida.');}} className="flex gap-2">
      <input aria-label="Unidade" className="w-28 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
        value={unitInput} maxLength={96} onChange={e=>setUnitInput(e.target.value)}/>
      <button type="submit" className="rounded-lg bg-slate-700 px-3 py-2 text-sm text-white">Selecionar</button>
-    </form>
+    </form>}
    </div>
    <div className="mt-4 flex flex-wrap gap-2 text-xs">
      <span className="rounded-lg bg-slate-800 px-3 py-2 text-slate-300">Modo: {settings?.operationMode??'Não configurado'}</span>
@@ -182,6 +185,7 @@ export function ProductionBoard({tenantId,role}:{tenantId:string;role:string}){
      <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-4">
        <div className="col-span-2 space-y-2 md:col-span-4">
         <p className="text-xs text-slate-400">Faixas de CEP por zona (preservadas integralmente ao publicar)</p>
+        {postalRanges.length===0&&<p className="text-sm text-slate-300">Nenhuma faixa cadastrada. Adicione a zona e informe o CEP inicial e final reais.</p>}
         {postalRanges.map((range,i)=><div key={i} className="grid grid-cols-2 gap-2 md:grid-cols-4">
          <label className="text-xs text-slate-400">Zona do catálogo
           <input value={range.zoneId} maxLength={96}
@@ -254,13 +258,17 @@ export function ProductionBoard({tenantId,role}:{tenantId:string;role:string}){
       </div>
       <ul className="mt-3 space-y-1 text-sm text-slate-300">
        {op.lines.map((line,i)=><li key={line.name+'-'+i}>{line.quantity}× {line.name}
-        {line.size?' · '+line.size.name:''}{line.flavors?.length?' · '+line.flavors.map(f=>f.name).join(' / '):''}
+        {line.size?' · '+line.size.name:''}{line.variant?' · '+line.variant.name:''}{line.flavors?.length?' · '+line.flavors.map(f=>f.name).join(' / '):''}
+        {line.border&&<span className="block pl-4">Borda: {line.border.name}</span>}
+        {!!line.addons?.length&&<span className="block pl-4">Adicionais: {line.addons.map(a=>a.name).join(', ')}</span>}
+        {!!line.comboComponents?.length&&<span className="block pl-4">Por combo: {line.comboComponents.map(c=>c.quantity+'× '+c.name).join(', ')}</span>}
        </li>)}
       </ul>
       <p className="mt-3 flex items-center gap-2 text-xs text-slate-400">
        {op.fulfillment.kind==='PICKUP'?<PackageCheck className="h-4 w-4"/>:<Truck className="h-4 w-4"/>}
        {op.fulfillment.kind==='PICKUP'?'Retirada':'Entrega'} · Janela configurada: {op.assessment.etaMinutes} min
       </p>
+      {op.fulfillment.kind==='DELIVERY'&&op.fulfillment.address&&<p className="mt-2 break-words text-sm text-slate-200">Endereço: {op.fulfillment.address}</p>}
       {op.escalation&&<p className="mt-2 flex items-center gap-2 text-xs text-amber-300">
         <AlertTriangle className="h-4 w-4"/> Revisão humana: sem segundo despacho automático
       </p>}

@@ -16,6 +16,7 @@ import {MountedMerchantCredentialsVault} from './mountedVault';
 import {MerchantPaymentAdapterFactory} from './adapterFactory';
 import {FirestoreMerchantCustomerMap} from './customerMap';
 import {FirestorePaymentCreationIntentRepository} from './creationIntent';
+import {FirestoreProviderIdentityLookup} from './providerIdentity';
 import {FirestoreMerchantLifecycleStore,MerchantProviderOnboardingService} from './merchantLifecycle';
 
 function requireContext(req: Request) {
@@ -54,7 +55,7 @@ export function createPaymentsRouter(): Router {
     fiscalObserver,
     methodSettings,
     resolver,
-    new FirestorePaymentCreationIntentRepository(),
+    new FirestorePaymentCreationIntentRepository(),new FirestoreProviderIdentityLookup(),
   );
 
   router.post('/webhook/mercadopago', async (_req, _res, next) => {

@@ -8,3 +8,5 @@ export * from './cognitiveServiceAdapter';
 export * from './cognitiveGuard';
 export * from './cognitiveFinops';
 export * from './resilientRouter';
+
+export * from './openaiAdapter';

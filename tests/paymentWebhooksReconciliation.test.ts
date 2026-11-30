@@ -302,3 +302,53 @@ describe('T13 signed Mercado Pago multitenant and durable inbox',()=>{
   expect(recovery.rows.size).toBe(0);
  });
 });
+
+describe('FH-02 global webhook route identity',()=>{
+ const delivery={tenantId:tenant,provider:'ASAAS',providerPaymentId:'pay_123',eventId:'fh02'};
+ const binding={tenantId:tenant,unitId:null,domain:'QUOTE_PAYMENT' as const,sourceId:payment.id};
+ const confirmed=vi.fn(async()=>({...payment,status:'CONFIRMED' as const}));
+ it('uses a single proven legacy source and rejects missing or ambiguous identities before PSP GET',async()=>{
+  confirmed.mockClear();
+  const lookup=vi.fn(async()=>binding);
+  const processor=new PaymentWebhookProcessor({connections,vault,payments,service:{refresh:confirmed},identityLookup:{locate:lookup}});
+  expect(await processor.reconcileVerified(delivery)).toBe('CONFIRMED');
+  expect(confirmed).toHaveBeenCalledTimes(1);
+  const missing=new PaymentWebhookProcessor({connections,vault,payments,service:{refresh:confirmed},identityLookup:{locate:async()=>null}});
+  await expect(missing.reconcileVerified(delivery)).rejects.toMatchObject({code:'PAYMENT_WEBHOOK_REFERENCE_UNMATCHED'});
+  const ambiguous=new PaymentWebhookProcessor({connections,vault,payments,service:{refresh:confirmed},identityLookup:{locate:async()=>{throw Error('PAYMENT_GLOBAL_IDENTITY_CONFLICT');}}});
+  await expect(ambiguous.reconcileVerified(delivery)).rejects.toThrow('PAYMENT_GLOBAL_IDENTITY_CONFLICT');
+  expect(confirmed).toHaveBeenCalledTimes(1);
+ });
+ it('checks persisted source and tenant identity instead of allowing fallback by priority',async()=>{
+  confirmed.mockClear();
+  for(const changed of [{...binding,sourceId:'wrong'},{...binding,unitId:'other'},{...binding,tenantId:'foreign'}]){
+   const processor=new PaymentWebhookProcessor({connections,vault,payments,service:{refresh:confirmed},identityLookup:{locate:async()=>changed}});
+   await expect(processor.reconcileVerified(delivery)).rejects.toMatchObject({code:'PAYMENT_WEBHOOK_UNAUTHORIZED'});
+  }
+  const missing=new PaymentWebhookProcessor({connections,vault,payments:{...payments,findByProviderPaymentId:async()=>null},service:{refresh:confirmed},identityLookup:{locate:async()=>binding}});
+  await expect(missing.reconcileVerified(delivery)).rejects.toMatchObject({code:'PAYMENT_WEBHOOK_UNAUTHORIZED'});
+  const order=new PaymentWebhookProcessor({connections,vault,payments,service:{refresh:confirmed},identityLookup:{locate:async()=>({...binding,domain:'ORDER_PAYMENT' as const,unitId:'main'})}});
+  await expect(order.reconcileVerified(delivery)).rejects.toMatchObject({code:'PAYMENT_WEBHOOK_UNAUTHORIZED'});
+  expect(confirmed).not.toHaveBeenCalled();
+ });
+ it('uses proven retail/deposit routing rather than existing quote precedence',async()=>{
+  confirmed.mockClear();
+  for(const domain of ['RETAIL','BOOKING_DEPOSIT'] as const){
+   const expected={tenantId:tenant,unitId:'main',sourceId:'sector-record',domain};
+   const refreshVerified=vi.fn(async()=>({domain,paymentId:'sector-record',status:'VERIFIED' as const}));
+   const processor=new PaymentWebhookProcessor({connections,vault,payments,service:{refresh:confirmed},identityLookup:{locate:async()=>expected},multisector:{refreshVerified}});
+   expect(await processor.reconcileVerified(delivery)).toBe('VERIFIED');
+   expect(refreshVerified).toHaveBeenCalledWith(tenant,'ASAAS','pay_123',expected);
+   const mismatch=new PaymentWebhookProcessor({connections,vault,payments,service:{refresh:confirmed},identityLookup:{locate:async()=>expected},multisector:{refreshVerified:async()=>({domain,paymentId:'wrong',status:'VERIFIED'})}});
+   await expect(mismatch.reconcileVerified(delivery)).rejects.toMatchObject({code:'PAYMENT_WEBHOOK_UNAUTHORIZED'});
+  }
+  expect(confirmed).not.toHaveBeenCalled();
+ });
+ it('fails closed if a non-test runtime lacks the shared lookup',async()=>{
+  vi.stubEnv('NODE_ENV','production');
+  try{
+   const processor=new PaymentWebhookProcessor({connections,vault,payments,service:{refresh:confirmed}});
+   await expect(processor.reconcileVerified(delivery)).rejects.toMatchObject({code:'PAYMENT_WEBHOOK_UNAUTHORIZED'});
+  }finally{vi.unstubAllEnvs();}
+ });
+});

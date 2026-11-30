@@ -1,5 +1,7 @@
 # T13 — Pipeline de release assinado e deploy governado
 
+**Aditivo vigente — 29/11/2026:** construção interna sem parecer Gemini por etapa; certificação total pelo Claude Code somente após toda a V1.0 construída. Os controles executáveis descritos abaixo permanecem ativos e fail-closed. O parecer Claude Code deverá fundamentar uma revisão GitHub independente elegível ou uma rota de evidência explicitamente implementada e testada antes de selar; não há suporte automático ao novo formato nesta alteração documental. Selo, deploy e ativação comercial permanecem separados da integração interna. Ver `docs/00_AUTHORITY_AND_EXECUTION_RULES.md`.
+
 - Fluxo manual de seal em main: revisão independente no HEAD final, CI
   push pós-merge, protected environment com required reviewers, regras
   Firestore ativas, GHCR digest, cosign/Sigstore e provenance+SBOM atestados.

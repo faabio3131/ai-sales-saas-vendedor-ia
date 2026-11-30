@@ -1,13 +1,10 @@
 import { Request, Response, Router } from 'express';
 import { FirestoreLeadRepository, FirestoreOpportunityRepository } from '../leads/firestoreRepository';
-import { ApplicationError } from '../infrastructure/errors';
+import {requireCrmContext} from '../crm/httpAccess';
 import { SalesDecisionService } from './service';
 import { createRuntimeAIRouter } from '../ai/runtime';
 
-function requireContext(req: Request) {
-  if (!req.tenantContext) throw new ApplicationError({ category: 'FORBIDDEN', code: 'TENANT_CONTEXT_REQUIRED', message: 'Tenant context is required.' });
-  return req.tenantContext;
-}
+function requireContext(req:Request){return requireCrmContext(req,'ADMIN');}
 
 export function createSalesRouter(): Router {
   const router = Router();

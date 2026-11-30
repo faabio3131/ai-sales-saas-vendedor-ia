@@ -9,6 +9,7 @@ function ctx(req:Request){
 }
 export function createGovernanceRouter(service:GovernedAutonomyService=createGovernanceRuntime()):Router{
  const r=Router();
+ r.use((_req,res,next)=>{res.set('Cache-Control','no-store');next();});
  r.get('/units/:unitId/policy',async(req:Request,res:Response,next)=>{
   try{res.json({ok:true,data:await service.policy(ctx(req),req.params.unitId)});}catch(e){next(e);}
  });
@@ -29,6 +30,10 @@ export function createGovernanceRouter(service:GovernedAutonomyService=createGov
  });
  r.post('/units/:unitId/execute',async(req:Request,res:Response,next)=>{
   try{res.json({ok:true,data:await service.execute(ctx(req),req.params.unitId,req.body)});}
+  catch(e){next(e);}
+ });
+ r.get('/units/:unitId/receipts/:key',async(req:Request,res:Response,next)=>{
+  try{res.setHeader('Cache-Control','no-store');res.json({ok:true,data:await service.receipt(ctx(req),req.params.unitId,req.params.key)});}
   catch(e){next(e);}
  });
  return r;

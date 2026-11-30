@@ -10,7 +10,9 @@ describe.skipIf(!enabled)('T13 deployed-candidate Firestore client rules securit
   'governanceToolReceipts','governanceApprovals','salesFiscalHandoffs',
   'fiscalPaymentEvents','multisectorFiscalIntents','orderPaymentOutbox',
   'verifiedWebhookDeliveries','governanceRecoveryCursors','merchantEvolutionConnections',
-  'evolutionPhoneReservations','evolutionInboundInbox','evolutionContactPreferences','evolutionAttendanceOutbox']){
+  'evolutionPhoneReservations','evolutionInboundInbox','evolutionContactPreferences','evolutionAttendanceOutbox',
+  'conversationOperatorOutbox','conversationSendFences','conversationMediaAssets','activityAudit',
+  'revenueExpansionPaymentClaims','revenueExpansionAudit','quoteCreationRequests','commercialWorkspaceAudit']){
   it('denies anonymous direct read/write: '+collection,async()=>{
    const url=base+'/'+collection+'/crossTenantRestricted';
    const read=await fetch(url);

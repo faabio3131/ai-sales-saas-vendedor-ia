@@ -82,6 +82,11 @@ export function evolutionQr(value:unknown):string{
   throw channelError('EVOLUTION_QR_INVALID','PROVIDER');
  return 'data:image/png;base64,'+encoded;
 }
+export const EVOLUTION_PRIVATE_PAIRING_SETTINGS=Object.freeze({syncFullHistory:false,readMessages:false,readStatus:false,groupsIgnore:true,alwaysOnline:false,rejectCall:false});
+export function verifyPrivatePairingSettings(value:unknown){
+ const found=object(value);
+ if(!Object.entries(EVOLUTION_PRIVATE_PAIRING_SETTINGS).every(([key,expected])=>found[key]===expected))throw channelError('EVOLUTION_PROVISION_RECONCILIATION_REQUIRED','PROVIDER');
+}
 export class EvolutionV2Client{
  constructor(private readonly origin:string,private readonly fetchImpl:typeof fetch=fetch){}
  private async callRaw(c:EvolutionCredential,method:string,route:string,body?:object,fetchInstance=false):Promise<unknown>{
@@ -124,6 +129,9 @@ export class EvolutionV2Client{
   if(i.instanceName!==c.instanceName||!['open','close','connecting'].includes(String(i.state)))
    throw channelError('EVOLUTION_STATE_MISMATCH','PROVIDER');
   return i.state as EvolutionState;
+ }
+ async verifyPrivatePairingSettings(c:EvolutionCredential):Promise<void>{
+  verifyPrivatePairingSettings(await this.call(c,'GET','/settings/find'));
  }
  async verifyWebhook(c:EvolutionCredential,callback:string):Promise<void>{
   const found=await this.call(c,'GET','/webhook/find'),w=object(found.webhook??found);

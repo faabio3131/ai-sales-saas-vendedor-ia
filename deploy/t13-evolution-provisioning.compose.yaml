@@ -1,0 +1,32 @@
+# Candidate overlay only. Never enable as part of the existing certified rollout.
+# One-time operator setup of isolated credentials; no per-subscriber terminal steps.
+services:
+  evolution-provisioner:
+    profiles: [self-service-provisioner]
+    image: "${ATENDEVENDE_PROVISIONER_IMAGE:?Signed candidate digest required}"
+    user: "1000:1000"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 384m
+    cpus: 0.5
+    restart: on-failure:3
+    environment:
+      NODE_ENV: production
+      EVOLUTION_PROVISIONING_WORKER_ENABLED: "${EVOLUTION_PROVISIONING_WORKER_ENABLED:-false}"
+      FIREBASE_PROJECT_ID: "${FIREBASE_PROJECT_ID:?Commercial project required}"
+      EVOLUTION_PROVISIONER_PROJECT: "${FIREBASE_PROJECT_ID:?Commercial project required}"
+      EVOLUTION_PROVISIONER_IDENTITY: "${EVOLUTION_PROVISIONER_IDENTITY:?Dedicated worker identity required}"
+      EVOLUTION_RUNTIME_IDENTITY: "${EVOLUTION_RUNTIME_IDENTITY:?Existing runtime identity required}"
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/provisioner-adc.json
+      EVOLUTION_PROVISIONER_ADMIN_KEY_FILE: /run/secrets/provisioner-evolution-admin
+    volumes:
+      - "${EVOLUTION_PROVISIONER_ADC_FILE:?Private worker ADC required}:/run/secrets/provisioner-adc.json:ro"
+      - "${EVOLUTION_PROVISIONER_ADMIN_KEY_FILE:?Private provider admin key required}:/run/secrets/provisioner-evolution-admin:ro"
+    command: ["/bin/sh","-ec","test \"$$EVOLUTION_PROVISIONING_WORKER_ENABLED\" = true; while :; do node dist/evolution-provisioning-worker.cjs; sleep 5; done"]
+    healthcheck:
+      disable: true
+    networks: [provider-backend, provisioner-egress]
+networks:
+  provisioner-egress: {}

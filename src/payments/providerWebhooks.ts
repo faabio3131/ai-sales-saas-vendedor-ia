@@ -12,6 +12,7 @@ import type {VerifiedPaymentWebhookLedger} from './webhookLedger';
 import type {MultisectorWebhookResult,MultisectorWebhookService} from './multisectorWebhook';
 import {verifiedWebhookDeliveryId} from './webhookRecovery';
 import type {VerifiedWebhookKey,VerifiedWebhookRecoveryRepository} from './webhookRecovery';
+import type {ProviderIdentityLookup} from './providerIdentity';
 
 type Headers=Record<string,string|string[]|undefined>;
 type EventDetails={paymentIds:string[];eventId:string};
@@ -166,6 +167,7 @@ export interface PaymentWebhookRuntime {
  orderService?:Pick<OrderPaymentService,'refreshFromWebhook'>;
  multisector?:MultisectorWebhookService;
  recovery?:VerifiedWebhookRecoveryRepository;
+ identityLookup?:ProviderIdentityLookup;
 }
 export class PaymentWebhookProcessor {
  constructor(private readonly runtime:PaymentWebhookRuntime){}
@@ -227,7 +229,13 @@ export class PaymentWebhookProcessor {
  async reconcileVerified(delivery:VerifiedWebhookKey):
  Promise<PaymentStatus|OrderPaymentStatus|MultisectorWebhookResult['status']>{
   const {tenantId,provider,eventId,providerPaymentId}=delivery;
-  const persisted=await this.runtime.payments.findByProviderPaymentId(tenantId,provider,providerPaymentId);
+  const lookup=this.runtime.identityLookup;
+  if(!lookup&&process.env.NODE_ENV!=='test')return deny();
+  const binding=lookup?await lookup.locate(tenantId,provider,providerPaymentId):undefined;
+  if(binding===null)throw new ApplicationError({category:'CONFLICT',code:'PAYMENT_WEBHOOK_REFERENCE_UNMATCHED',message:'Authenticated payment notification has no uniquely bound source.'});
+  if(binding&&binding.tenantId!==tenantId)return deny();
+  const persisted=!binding||binding.domain==='QUOTE_PAYMENT'?await this.runtime.payments.findByProviderPaymentId(tenantId,provider,providerPaymentId):null;
+  if(binding?.domain==='QUOTE_PAYMENT'&&(!persisted||persisted.id!==binding.sourceId||(persisted.unitId??null)!==binding.unitId))return deny();
    // Webhook payload status is NEVER used. Only tenant-bound PSP GET can
    // reconcile a legacy quote payment or a new T04 order payment.
    if(persisted){
@@ -238,7 +246,8 @@ export class PaymentWebhookProcessor {
     });
     return result.status;
    }
-   const orderPayment=await this.runtime.orderPayments?.byProvider(tenantId,provider,providerPaymentId);
+   const orderPayment=!binding||binding.domain==='ORDER_PAYMENT'?await this.runtime.orderPayments?.byProvider(tenantId,provider,providerPaymentId):null;
+   if(binding?.domain==='ORDER_PAYMENT'&&(!orderPayment||orderPayment.id!==binding.sourceId||orderPayment.unitId!==binding.unitId||!this.runtime.orderService))return deny();
    if(orderPayment&&this.runtime.orderService){
     const result=await this.runtime.orderService.refreshFromWebhook(tenantId,provider,providerPaymentId);
     if(!result)return deny();
@@ -250,10 +259,11 @@ export class PaymentWebhookProcessor {
    }
    // The same verified notification can also refer to retail checkout or
    // scheduled-service deposits. Never trust its claimed settlement state.
-   const multi=await this.runtime.multisector?.refreshVerified(tenantId,provider,providerPaymentId);
+   const multi=binding?await this.runtime.multisector?.refreshVerified(tenantId,provider,providerPaymentId,binding):await this.runtime.multisector?.refreshVerified(tenantId,provider,providerPaymentId);
    if(!multi)
     throw new ApplicationError({category:'CONFLICT',code:'PAYMENT_WEBHOOK_REFERENCE_UNMATCHED',
       message:'Authenticated payment notification has no uniquely bound source.'});
+   if(binding&&(binding.domain!==multi.domain||binding.sourceId!==multi.paymentId))return deny();
    await this.runtime.audit?.record({
     tenantId,provider,eventId,providerPaymentId,
     paymentId:multi.paymentId,verifiedStatus:multi.status,domain:multi.domain,

@@ -7,8 +7,8 @@ import type { ScopedCustomerMemory,UpdateScopedMemoryInput,ChangeMemoryConsentIn
 import { requireBusinessScope,requireBusinessAdmin } from './service';
 
 export interface MemorySourceVerifier {
-  verifyCustomerEvidence(tenantId:string,customerId:string,sourceRef:string):Promise<boolean>;
-  verifyExplicitConsent(tenantId:string,customerId:string,sourceRef:string):Promise<boolean>;
+  verifyCustomerEvidence(tenantId:string,customerId:string,sourceRef:string,unitId?:string):Promise<boolean>;
+  verifyExplicitConsent(tenantId:string,customerId:string,sourceRef:string,unitId?:string):Promise<boolean>;
 }
 function denied(code:string):never {
   throw new ApplicationError({category:'FORBIDDEN',code,message:'Business memory access denied.'});
@@ -24,6 +24,12 @@ function optionalItems(raw:unknown,maxCount:number,maxLength:number):string[]{
     const sanitized=redactCommercialText(item.trim());
     if(!out.includes(sanitized))out.push(sanitized);
   }
+  return out;
+}
+function sourceReferences(raw:unknown):string[]{
+  if(!Array.isArray(raw)||raw.length>12)invalid('MEMORY_ITEMS_INVALID');
+  const out:string[]=[];
+  for(const ref of raw){if(typeof ref!=='string'||!ref.trim()||ref.length>220||!/^[A-Za-z0-9_:-]+$/.test(ref.trim()))invalid('MEMORY_SOURCE_UNVERIFIED');if(!out.includes(ref.trim()))out.push(ref.trim());}
   return out;
 }
 function expiresAt(now:string,days:number):string {
@@ -55,7 +61,9 @@ export class BusinessMemoryService {
   }
   async get(ctx:TenantContext,unitId:string,customerId:string):Promise<ScopedCustomerMemory|null>{
     const s=await this.scope(ctx,unitId,customerId);
-    return this.visible(await this.memory.get(s.tenantId,s.unitId,s.customerId),s.now,s.policy.memoryRetentionDays);
+    const record=this.visible(await this.memory.get(s.tenantId,s.unitId,s.customerId),s.now,s.policy.memoryRetentionDays);
+    if(record&&s.customerId.startsWith('evo_')&&(!record.consentEvidenceRef||!await this.sources.verifyExplicitConsent(s.tenantId,s.customerId,record.consentEvidenceRef,s.unitId)||!(await Promise.all(record.sourceRefs.map(ref=>this.sources.verifyCustomerEvidence(s.tenantId,s.customerId,ref,s.unitId)))).every(Boolean)))return null;
+    return record;
   }
   async changeConsent(ctx:TenantContext,unitId:string,customerId:string,input:ChangeMemoryConsentInput):Promise<ScopedCustomerMemory>{
     const s=await this.scope(ctx,unitId,customerId);
@@ -70,7 +78,7 @@ export class BusinessMemoryService {
       if(typeof input.consentEvidenceRef!=='string'||!input.consentEvidenceRef.trim()||
         input.consentEvidenceRef.length>220)invalid('MEMORY_CONSENT_EVIDENCE_REQUIRED');
       sourceRef=input.consentEvidenceRef.trim();
-      if(!(await this.sources.verifyExplicitConsent(s.tenantId,s.customerId,sourceRef)))
+      if(!(await this.sources.verifyExplicitConsent(s.tenantId,s.customerId,sourceRef,s.unitId)))
         denied('MEMORY_CONSENT_EVIDENCE_UNVERIFIED');
     }
     const next:ScopedCustomerMemory={
@@ -91,10 +99,10 @@ export class BusinessMemoryService {
     if(!input||input.expectedVersion!==old.version||!Number.isSafeInteger(input.expectedVersion))
       throw new ApplicationError({category:'CONFLICT',code:'MEMORY_VERSION_CONFLICT',message:'Customer memory changed concurrently.'});
     if(typeof input.summary!=='string'||input.summary.length>1200)invalid('MEMORY_SUMMARY_INVALID');
-    const references=optionalItems(input.sourceRefs,12,220);
+    const references=sourceReferences(input.sourceRefs);
     if(!references.length)invalid('MEMORY_PROVENANCE_REQUIRED');
     for(const source of references){
-      if(!(await this.sources.verifyCustomerEvidence(s.tenantId,s.customerId,source)))
+      if(!(await this.sources.verifyCustomerEvidence(s.tenantId,s.customerId,source,s.unitId)))
         denied('MEMORY_SOURCE_UNVERIFIED');
     }
     const next:ScopedCustomerMemory={

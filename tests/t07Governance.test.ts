@@ -1,5 +1,5 @@
 
-import {describe,it,expect} from 'vitest';
+import {describe,it,expect,vi} from 'vitest';
 import type {TenantContext} from '../src/types/contracts';
 import {GovernedAutonomyService} from '../src/governance/service';
 import type {AutonomyPolicy,GovernanceRepository,GovernedToolPorts,HumanApproval,
@@ -303,6 +303,29 @@ describe('T07 — adversarial security, failure fencing and escalation',()=>{
    await expect(f.service.execute(actor(),'main',confirm()))
     .rejects.toMatchObject({code:'AUTONOMY_RISK_ESCALATION_REQUIRED'});
    expect(f.events.filter(x=>x==='confirm')).toHaveLength(0);
+  }
+ });
+ it('rechecks Evolution proof, risk and canonical version after receipt reservation before dispatch',async()=>{
+  for(const scenario of ['ok','trust','risk','version'] as const){
+   const f=await setup();
+   const customerId='evo_'+'a'.repeat(64);
+   await f.service.execute(actor(),'main',{...draft(),payload:{...draft().payload,customerId}});
+   const original=f.store.reserve.bind(f.store);
+   vi.spyOn(f.store,'reserve').mockImplementation(async(...args)=>{
+    const result=await original(...args);
+    if(scenario==='trust')f.state.trust=false;
+    if(scenario==='risk')f.state.risk=['ALLERGEN_UNVERIFIED'];
+    if(scenario==='version')f.orders.set('order_111',{...f.orders.get('order_111')!,version:2});
+    return result;
+   });
+   if(scenario==='ok'){
+    expect((await f.service.execute(actor(),'main',confirm())).result).toMatchObject({status:'CONFIRMED'});
+    expect(f.events.filter(x=>x==='confirm')).toHaveLength(1);
+   }else{
+    await expect(f.service.execute(actor(),'main',confirm())).rejects.toMatchObject({code:'AUTONOMY_EXECUTION_UNCERTAIN'});
+    expect(f.events.filter(x=>x==='confirm')).toHaveLength(0);
+    expect([...f.store.receipts.values()].find(x=>x.tool==='ORDER_CONFIRM')?.status).toBe('REVIEW_REQUIRED');
+   }
   }
  });
  it('cannot reuse idempotency for different action or repeat uncertain financial side effects',async()=>{

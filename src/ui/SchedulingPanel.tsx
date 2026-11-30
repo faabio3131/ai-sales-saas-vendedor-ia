@@ -93,7 +93,7 @@ export function SchedulingPanel({tenantId,unitId,role,availablePacks=[]}:{tenant
    setConfig(c);setDraft(c?toDraft(c):fresh());
    const today=localDate(c?.timezone??'America/Sao_Paulo');setDate(today);setRangeDate(today);
   }).catch(e=>{if(!ctrl.signal.aborted)setError(String(e.message));});
-  if(operator)api<{id:string;name:string;status:string}[]>('/api/customers','GET',undefined,ctrl.signal)
+  if(operator)api<{id:string;name:string;status:string}[]>('/api/customers?view=directory','GET',undefined,ctrl.signal)
    .then(c=>{if(!ctrl.signal.aborted)setCustomers(c.filter(x=>x.status==='ACTIVE').map(x=>({id:x.id,name:x.name,status:x.status})));})
    .catch(()=>{if(!ctrl.signal.aborted)setError('Não foi possível carregar os clientes autorizados.');});
   return ()=>ctrl.abort();

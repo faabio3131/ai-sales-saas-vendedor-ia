@@ -295,7 +295,9 @@ describe('T06 — deterministic delivery, native KDS, payment gates and isolatio
    tenantId:'pizza-a',role:'OWNER',
   }));
   expect(ownerBoard).toContain('Adicionar faixa de CEP');
+  expect(ownerBoard).toContain('Nenhuma faixa cadastrada');
   expect(ownerBoard).toContain('CEP inicial');
-  expect(ownerBoard).toContain('Remover faixa');
+  expect(ownerBoard).not.toContain('Remover faixa');
+  expect(ownerBoard).not.toContain('01000000');
  });
 });

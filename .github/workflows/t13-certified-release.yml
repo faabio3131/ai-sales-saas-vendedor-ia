@@ -47,8 +47,10 @@ jobs:
       - name: Reproduce locked dependencies and audit
         run: |
           npm ci --no-audit --no-fund
+          node scripts/t13FirestoreTransportPatch.mjs --verify
           npm audit --audit-level=high
           npm sbom --sbom-format=cyclonedx > t13-sbom.cdx.json
+          node scripts/t13FirestoreTransportSbom.mjs t13-sbom.cdx.json
           npm run typecheck
           npm run security:static
           python3 scripts/t13PythonSecurityGate.py
@@ -61,6 +63,7 @@ jobs:
           IMAGE="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
           TAG="$IMAGE:t13-$GITHUB_SHA"
           docker build --pull --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$TAG" .
+          docker run --rm --entrypoint node "$TAG" scripts/t13FirestoreTransportPatch.mjs --verify
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker push "$TAG"
           DIGEST=$(docker image inspect --format='{{index .RepoDigests 0}}' "$TAG" | awk -F '@' '{print $2}')

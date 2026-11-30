@@ -14,11 +14,15 @@ describe('workspace navigation', () => {
     }
   });
   it('preserves the existing role restrictions', () => {
-    expect(workspacePageLinks('OWNER').map(x => x.id)).toEqual(['inicio','empresa','financeiro','conexoes','piloto']);
-    expect(workspacePageLinks('ADMIN').map(x => x.id)).toEqual(['inicio','empresa','financeiro']);
-    for (const role of ['MANAGER','ATTENDANT','OPERATOR','STAFF','CASHIER','DELIVERY','']) {
+    expect(workspacePageLinks('OWNER').map(x => x.id)).toEqual(['inicio','atendimentos','crm','comercial','empresa','financeiro','fiscal','conexoes','piloto']);
+    expect(workspacePageLinks('ADMIN').map(x => x.id)).toEqual(['inicio','atendimentos','crm','comercial','empresa','financeiro','fiscal']);
+    for (const role of ['MANAGER','ATTENDANT','OPERATOR','STAFF','CASHIER','VIEWER','DELIVERY','UNKNOWN','']) {
       expect(workspacePageLinks(role).map(x => x.id)).toEqual(['inicio','empresa']);
       expect(authorizedWorkspacePage('financeiro',role)).toBe('inicio');
+      expect(authorizedWorkspacePage('fiscal',role)).toBe('inicio');
+      expect(authorizedWorkspacePage('crm',role)).toBe('inicio');
+      expect(authorizedWorkspacePage('comercial',role)).toBe('inicio');
+      expect(authorizedWorkspacePage('atendimentos',role)).toBe('inicio');
       expect(authorizedWorkspacePage('conexoes',role)).toBe('inicio');
       expect(authorizedWorkspacePage('piloto',role)).toBe('inicio');
     }
@@ -27,5 +31,6 @@ describe('workspace navigation', () => {
     expect(authorizedWorkspacePage('conexoes','ADMIN')).toBe('inicio');
     expect(authorizedWorkspacePage('piloto','ADMIN')).toBe('inicio');
     expect(authorizedWorkspacePage('financeiro','ADMIN')).toBe('financeiro');
+    expect(authorizedWorkspacePage('fiscal','ADMIN')).toBe('fiscal');
   });
 });

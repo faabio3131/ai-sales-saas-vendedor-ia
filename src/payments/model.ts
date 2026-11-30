@@ -1,3 +1,5 @@
+import type {CommercialUnitBinding} from '../finance/commercialUnit';
+
 export type PaymentMethod = 'PIX' | 'PAYMENT_LINK' | 'CHECKOUT' | 'PIX_MANUAL' | 'CARD_ON_DELIVERY' | 'CASH_ON_DELIVERY';
 export type PaymentStatus = 'CREATED' | 'PENDING' | 'CONFIRMED' | 'FAILED' | 'CANCELLED' | 'EXPIRED' | 'REFUNDED';
 
@@ -6,6 +8,13 @@ export interface Payment {
   tenantId: string;
   customerId: string;
   quoteId: string;
+  /** Scope and source version are immutable for post-ADR payments. */
+  unitId?:string;
+  unitBinding?:CommercialUnitBinding;
+  quoteVersion?:number;
+  version?:number;
+  verificationSource?:'PSP_GET';
+  verifiedAt?:string;
   saleId?: string;
   provider: string;
   providerPaymentId?: string;
@@ -27,6 +36,7 @@ export interface Payment {
 
 export interface CreatePaymentInput {
   quoteId: string;
+  unitId?:string;
   method: 'PIX' | 'PAYMENT_LINK' | 'PIX_MANUAL' | 'CARD_ON_DELIVERY' | 'CASH_ON_DELIVERY';
   idempotencyKey: string;
   payerEmail?: string;

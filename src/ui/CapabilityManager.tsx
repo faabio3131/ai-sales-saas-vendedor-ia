@@ -4,8 +4,10 @@ import type {BusinessVertical} from '../business/model';
 import type {CapabilityAssignment,CapabilityId,CapabilityManifest,
  CapabilityTemplate,CapabilityTemplateId} from '../capabilities/model';
 import {ProductionBoard} from './ProductionBoard';
+import {FoodOperationsPanel} from './FoodOperationsPanel';
 import {CompanyProfilePanel} from './CompanyProfilePanel';
 import {SchedulingPanel} from './SchedulingPanel';
+import {GovernancePanel} from './GovernancePanel';
 import {MultisectorOnboardingPanel,RetailPanel,MultiSectorReportPanel} from './MultisectorPanel';
 import type {BookingPack} from '../scheduling/model';
 
@@ -244,13 +246,15 @@ export function CapabilityManager({tenantId,role}:{tenantId:string;role:string})
    </div>:null}
   </>}
  </section>
+ {!loading&&admin&&<GovernancePanel tenantId={tenantId} unitId={unitId} role={role}/>}
  {!loading&&admin&&!vertical&&<MultisectorOnboardingPanel key={tenantId+'-'+unitId} tenantId={tenantId} unitId={unitId} onSaved={()=>{setCreatedScope(tenantId+'-'+unitId);setReload(x=>x+1);}}/>}
- {!loading&&assignment?.state==='ENABLED_INTERNAL'&&assignment.vertical==='RETAIL'&&vertical==='RETAIL'&&assignment.enabledCapabilities.includes('RETAIL_CATALOG')&&<RetailPanel key={tenantId+'-'+unitId} tenantId={tenantId} unitId={unitId} role={role} native={assignment.operationMode==='NATIVE_OPERATIONS'} inventory={assignment.enabledCapabilities.includes('RETAIL_INVENTORY')} checkout={assignment.enabledCapabilities.includes('RETAIL_CHECKOUT')}/>}
+ {!loading&&assignment?.state==='ENABLED_INTERNAL'&&assignment.vertical==='RETAIL'&&vertical==='RETAIL'&&assignment.enabledCapabilities.includes('RETAIL_CATALOG')&&<RetailPanel key={tenantId+'-'+unitId+'-'+role} tenantId={tenantId} unitId={unitId} role={role} native={assignment.operationMode==='NATIVE_OPERATIONS'} inventory={assignment.enabledCapabilities.includes('RETAIL_INVENTORY')} checkout={assignment.enabledCapabilities.includes('RETAIL_CHECKOUT')}/>}
  {!loading&&admin&&vertical&&<MultiSectorReportPanel key={'report-'+tenantId+'-'+unitId} tenantId={tenantId} unitId={unitId}/>}
- {allowFoodBoard&&<ProductionBoard tenantId={tenantId} role={role}/>}
+ {!loading&&allowFoodBoard&&<FoodOperationsPanel key={'food-'+tenantId+'-'+unitId+'-'+role} tenantId={tenantId} unitId={unitId} role={role}/>}
+ {!loading&&allowFoodBoard&&<ProductionBoard key={'production-'+tenantId+'-'+unitId} tenantId={tenantId} role={role} fixedUnitId={unitId}/>}
  {!loading&&assignment?.state==='ENABLED_INTERNAL'&&assignment.operationMode==='NATIVE_OPERATIONS'&&assignment.vertical===vertical&&
   assignment.enabledCapabilities.includes('SCHEDULING')&&assignment.enabledCapabilities.includes('SERVICE_CATALOG')&&
-  <SchedulingPanel key={tenantId+'-'+unitId} tenantId={tenantId} unitId={unitId} role={role} availablePacks={(
+  <SchedulingPanel key={tenantId+'-'+unitId+'-'+role} tenantId={tenantId} unitId={unitId} role={role} availablePacks={(
    assignment.vertical==='BEAUTY'&&assignment.enabledCapabilities.includes('BEAUTY_BOOKING')&&assignment.enabledCapabilities.includes('BEAUTY_SERVICES')?['SALON','BARBERSHOP','AESTHETICS_ADMIN']:
    assignment.vertical==='HEALTH_SERVICE'&&assignment.enabledCapabilities.includes('HEALTH_ADMIN')?['AESTHETICS_ADMIN']:
    assignment.vertical==='SERVICES'&&assignment.enabledCapabilities.includes('SERVICE_BOOKING')?['PROFESSIONAL_SERVICES']:[]) as BookingPack[]}/>}

@@ -1,6 +1,7 @@
 import { AIRequest } from './contracts';
 import {geminiRuntimeSecret} from './geminiRuntimeSecret';
 import { GeminiTransport } from './geminiAdapter';
+import {commercialProviderInput} from './commercialProviderInput';
 
 export interface GeminiHttpTransportOptions {
   apiKey: string;
@@ -28,19 +29,10 @@ interface GeminiInteractionResponse {
   };
 }
 
-function stringifyInput(input: unknown): string {
-  if (typeof input === 'string') return input;
-  try {
-    return JSON.stringify(input);
-  } catch {
-    return String(input);
-  }
-}
-
 function buildInteractionBody(input: AIRequest, model: string): Record<string, unknown> {
   const body: Record<string, unknown> = {
     model,
-    input: stringifyInput(input.input),
+    input: commercialProviderInput(input),
     store: false,
   };
 
@@ -107,6 +99,7 @@ export class GeminiHttpTransport implements GeminiTransport {
   }> {
     const response = await this.fetchImpl(`${this.interactionsBaseUrl}/interactions`, {
       method: 'POST',
+      redirect:'error',
       headers: {
         'content-type': 'application/json',
         'x-goog-api-key': this.apiKey,
@@ -115,7 +108,7 @@ export class GeminiHttpTransport implements GeminiTransport {
       signal:AbortSignal.timeout(this.timeoutMs),
     });
 
-    if (!response.ok) {
+    if (!response.ok || response.redirected) {
       throw new Error('Gemini interaction request failed.');
     }
 
@@ -140,12 +133,13 @@ export class GeminiHttpTransport implements GeminiTransport {
     const url = `${this.modelsBaseUrl}/models/${encodeURIComponent(this.model)}`;
     const response = await this.fetchImpl(url, {
       method: 'GET',
+      redirect:'error',
       headers: {
         'x-goog-api-key': this.apiKey,
       },
       signal:AbortSignal.timeout(this.timeoutMs),
     });
-    return response.ok;
+    return response.ok&&!response.redirected;
   }
 }
 

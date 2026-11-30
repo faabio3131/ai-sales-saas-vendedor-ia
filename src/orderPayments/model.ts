@@ -40,6 +40,14 @@ export interface ConfirmOfflineCollectionInput {
   expectedVersion:number;amountMinor:number;receiptRef:string;receivedMinor?:number;
 }
 export interface RefundOrderPaymentInput {expectedVersion:number;reason:string;}
+/** Private service port. The authenticated worker supplies a transactional
+ * reservation and a fresh authority fence, never a fabricated human context.
+ * This port is not accepted by the HTTP payment router. */
+export interface ServicePaymentAuthority {
+ readonly actorId:string;
+ reserve(payment:OrderPayment):Promise<{payment:OrderPayment;created:boolean}>;
+ beforeDispatch(payment:OrderPayment):Promise<void>;
+}
 export interface OrderPaymentRepository {
   get(tenantId:string,unitId:string,id:string):Promise<OrderPayment|null>;
   byOrder(tenantId:string,unitId:string,orderId:string):Promise<OrderPayment|null>;

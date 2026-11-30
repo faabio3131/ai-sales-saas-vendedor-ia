@@ -12,9 +12,13 @@ export interface CatalogItem {
   externalRef?: string;
   createdAt: string;
   updatedAt: string;
+  createdBy?: string;
+  updatedBy?: string;
+  creationFingerprint?: string;
 }
 
 export interface CreateCatalogItemInput {
+  idempotencyKey?: string;
   type: CatalogItemType;
   name: string;
   description?: string;
@@ -24,8 +28,9 @@ export interface CreateCatalogItemInput {
 }
 
 export interface UpdateCatalogItemInput {
+  expectedUpdatedAt?: string;
   name?: string;
-  description?: string;
+  description?: string | null;
   active?: boolean;
   priceMinor?: number | null;
   externalRef?: string | null;

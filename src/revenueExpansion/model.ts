@@ -20,6 +20,10 @@ export interface RevenueExpansion {
   attributedAt?: string;
   createdAt: string;
   updatedAt: string;
+  idempotencyKey?:string;
+  requestHash?:string;
+  catalogUpdatedAt?:string;
+  lastActorId?:string;
 }
 
 export interface SuggestExpansionInput {
@@ -28,4 +32,5 @@ export interface SuggestExpansionInput {
   type: ExpansionType;
   catalogItemId: string;
   reason?: string;
+  idempotencyKey?:string;
 }
