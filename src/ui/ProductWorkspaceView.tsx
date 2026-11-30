@@ -9,6 +9,7 @@ import { PilotOnboardingPanel } from './PilotOnboardingPanel';
 import {ProviderConnectionPanel} from './ProviderConnectionPanel';
 import {CommercialCrmPanel} from './CommercialCrmPanel';
 import {CommercialActivityPanel} from './CommercialActivityPanel';
+import {FiscalGovernancePanel} from './FiscalGovernancePanel';
 
 interface AttentionItem {
   kind: string;
@@ -259,6 +260,7 @@ export function ProductWorkspaceView() {
       </div>
       {page === 'atendimentos' && <CommercialActivityPanel tenantId={tenantId} role={role}/>}
       {page === 'crm' && crmAdmin && <CommercialCrmPanel key={'crm-'+tenantId+'-'+role} tenantId={tenantId} role={role}/>}
+      {page === 'fiscal' && crmAdmin && <FiscalGovernancePanel key={'fiscal-'+tenantId+'-'+role} tenantId={tenantId} role={role}/>}
       {page === 'financeiro' && (selectedMembership.role === 'OWNER' || selectedMembership.role === 'ADMIN') && (
         <FinancialPanel key={tenantId+'-'+role} tenantId={tenantId} role={selectedMembership.role} />
       )}
