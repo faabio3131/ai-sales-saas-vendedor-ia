@@ -167,6 +167,14 @@ export function parseHorizontalReport(value:unknown,profile:FinanceProfile,perio
   !nonnegative(row.legacyPaymentsExcluded)||!nonnegative(row.unitReviewCount)||row.processingFeesMinor!==null||
   !['MATCH','NOT_APPLICABLE','REVIEW_REQUIRED'].includes(String(row.foodParity))||!Array.isArray(row.domains)||row.domains.length!==HORIZONTAL_DOMAINS.length)
   throw Error('FINANCE_RESPONSE_INVALID');
+ const parity=object(row.foodParityDetail),reason=String(parity.reason);
+ if(row.foodParity==='MATCH'?reason!=='MATCH':row.foodParity==='NOT_APPLICABLE'?reason!=='NOT_ENABLED':
+  !['REFERENCE_UNAVAILABLE','SOURCE_REVIEW_REQUIRED','REFERENCE_SCOPE_OR_WINDOW_MISMATCH','REFERENCE_METRICS_INVALID','AMOUNTS_MISMATCH'].includes(reason))throw Error('FINANCE_RESPONSE_INVALID');
+ if(reason==='MATCH'||reason==='AMOUNTS_MISMATCH'){
+  const d=object(parity.differenceMinor),keys=['confirmedReceiptsMinor','refundsMinor','netReceiptsMinor'];
+  if(!keys.every(k=>signed(d[k]))||Number(d.confirmedReceiptsMinor)-Number(d.refundsMinor)!==d.netReceiptsMinor||
+   (reason==='MATCH')!==keys.every(k=>d[k]===0))throw Error('FINANCE_RESPONSE_INVALID');
+ }else if(parity.differenceMinor!==null)throw Error('FINANCE_RESPONSE_INVALID');
  const seen=new Set<string>(),sum:LedgerAmounts={pspReceiptsMinor:0,manualReceiptsMinor:0,refundsMinor:0,netReceiptsMinor:0};
  let verified=0,review=false;
  for(const value of row.domains){

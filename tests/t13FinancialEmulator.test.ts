@@ -14,6 +14,7 @@ import {FirestorePaymentRepository} from '../src/payments/firestoreRepository';
 import type {Payment} from '../src/payments/model';
 import {FirestoreProviderIdentityLookup,providerIdentityKey} from '../src/payments/providerIdentity';
 import {readTenantFinanceReconciliation} from '../src/finance/reconciliationInventory';
+import {readBoundedPages,HorizontalReadBudget} from '../src/finance/horizontalReadBudget';
 const enabled=process.env.T10_FIRESTORE_EMULATOR==='true';
 if(enabled&&(process.env.FIRESTORE_EMULATOR_HOST!=='127.0.0.1:8089'||
  process.env.FIREBASE_PROJECT_ID!=='demo-atendevende-t10'||
@@ -145,5 +146,30 @@ describe.skipIf(!enabled)('FH-02 global identity fencing on actual Firestore',()
   await expect(readTenantFinanceReconciliation({...ctx,tenantId:tenant()})).rejects.toMatchObject({code:'FINANCE_ADMIN_ACCESS_DENIED'});
   expect((await r.get()).data()).toEqual(retail);expect((await b.get()).data()).toEqual(booked);
   expect((await db().collection('payments').doc(p.id).get()).data()).toEqual(p);
+ },60000);
+});
+
+describe.skipIf(!enabled)('FH-04 real Firestore pagination and budget',()=>{
+ it('walks collection-group cursors across units with repeated document IDs, detects overflow without writing',async()=>{
+  const t='fh04_'+randomUUID().replace(/-/g,''),database=db(),batch=database.batch();
+  for(let i=0;i<501;i++){
+   const unit=i<250?'main':'branch',id='row_'+String(i%250).padStart(3,'0')+(i===500?'_end':'');
+   const ref=database.collection('fh04PaginationUnits').doc(t+'_'+unit).collection('fh04PaginationRows').doc(id);
+   // split the final write below to avoid the 500-mutation batch ceiling.
+   if(i===500)await ref.create({tenantId:t,unitId:unit,id});else batch.create(ref,{tenantId:t,unitId:unit,id});
+  }
+  await batch.commit();
+  const q=database.collectionGroup('fh04PaginationRows').where('tenantId','==',t);
+  const read=async(max:number,documents=1000)=>database.runTransaction(async tx=>{
+   const budget=new HorizontalReadBudget(documents,20,30000);
+   const page=await readBoundedPages(tx,q,max,budget);
+   return {paths:page.docs.map(d=>d.ref.path),usage:budget.usage()};
+  },{readOnly:true});
+  const result=await read(501);
+  expect(result.paths).toHaveLength(501);expect(new Set(result.paths).size).toBe(501);
+  expect(result.usage).toEqual({documents:501,requests:3});
+  await expect(read(500)).rejects.toMatchObject({code:'FINANCE_SOURCE_LIMIT_EXCEEDED'});
+  await expect(read(501,500)).rejects.toMatchObject({code:'FINANCE_SOURCE_LIMIT_EXCEEDED'});
+  expect(await read(501)).toEqual(result);
  },60000);
 });

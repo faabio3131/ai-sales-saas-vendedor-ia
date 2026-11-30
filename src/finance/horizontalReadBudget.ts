@@ -13,9 +13,9 @@ function unavailable(code='FINANCE_SOURCE_LIMIT_EXCEEDED'):never{
 }
 export class HorizontalReadBudget{
  private docs=0;private calls=0;private readonly started:number;
- constructor(private readonly maxDocuments=HORIZONTAL_READ_LIMITS.documents,
-  private readonly maxRequests=HORIZONTAL_READ_LIMITS.requests,
-  private readonly maxElapsedMs=HORIZONTAL_READ_LIMITS.elapsedMs,
+ constructor(private readonly maxDocuments:number=HORIZONTAL_READ_LIMITS.documents,
+  private readonly maxRequests:number=HORIZONTAL_READ_LIMITS.requests,
+  private readonly maxElapsedMs:number=HORIZONTAL_READ_LIMITS.elapsedMs,
   private readonly clock=()=>performance.now()){
   this.started=clock();
   for(const n of [maxDocuments,maxRequests,maxElapsedMs])if(!Number.isSafeInteger(n)||n<1)unavailable();
@@ -34,7 +34,7 @@ export class HorizontalReadBudget{
 /** Stable full-path document ordering is required for collection-group cursors.
  * A final one-row probe distinguishes exactly-at-cap from truncated results. */
 export async function readBoundedPages(tx:Pick<Transaction,'get'>,query:Query,maxRows:number,budget:HorizontalReadBudget,
- pageSize=HORIZONTAL_READ_LIMITS.pageSize):Promise<{docs:QueryDocumentSnapshot[];size:number;empty:boolean}>{
+ pageSize:number=HORIZONTAL_READ_LIMITS.pageSize):Promise<{docs:QueryDocumentSnapshot[];size:number;empty:boolean}>{
  if(!Number.isSafeInteger(maxRows)||maxRows<0||!Number.isSafeInteger(pageSize)||pageSize<1||pageSize>500)unavailable();
  const docs:QueryDocumentSnapshot[]=[],seen=new Set<string>();
  const base=query.orderBy(FieldPath.documentId());
@@ -57,7 +57,7 @@ export async function readBoundedPages(tx:Pick<Transaction,'get'>,query:Query,ma
 }
 /** Keep a small bounded group of reads in flight, and settle every read before
  * propagating a failure. No retries or partial success. */
-export async function mapReadBatches<T,R>(rows:readonly T[],read:(row:T)=>Promise<R>,parallel=HORIZONTAL_READ_LIMITS.parallel):Promise<R[]>{
+export async function mapReadBatches<T,R>(rows:readonly T[],read:(row:T)=>Promise<R>,parallel:number=HORIZONTAL_READ_LIMITS.parallel):Promise<R[]>{
  if(!Number.isSafeInteger(parallel)||parallel<1||parallel>HORIZONTAL_READ_LIMITS.parallel)unavailable();
  const output:R[]=[];
  for(let i=0;i<rows.length;i+=parallel){

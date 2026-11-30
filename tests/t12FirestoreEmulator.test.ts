@@ -1,4 +1,4 @@
-import {describe,it,expect} from 'vitest';
+import {describe,it,expect,vi} from 'vitest';
 import {FirestoreGovernanceRepository} from '../src/governance/repository';
 import type {AutonomyPolicy,ToolReceipt} from '../src/governance/model';
 import {governanceReceiptKey} from '../src/governance/repository';
@@ -201,6 +201,20 @@ describe.skipIf(!enabled)('T13.7 authenticated HTTP financial perimeter',()=>{
    expect(await hr.json()).toMatchObject({ok:true,data:{tenantId:b.t,unitId:'main',source:'HORIZONTAL_CANONICAL_RECONSTRUCTION'}});
    expect((await get(horizontal,a.t,staff)).status).toBe(403);
    expect((await get(horizontal,b.t)).status).toBe(401);
+   // Rollback denies both horizontal read methods while keeping the original
+   // T05 and T12 authorized paths alive. No data or authority is migrated.
+   vi.stubEnv('HORIZONTAL_FINANCE_READ_MODE','DISABLED');
+   try{
+    const disabled=await get(horizontal,b.t,owner);
+    expect(disabled.status).toBe(503);expect(await disabled.json()).toMatchObject({ok:false,error:{code:'HORIZONTAL_FINANCE_READ_DISABLED'}});
+    const deniedAsk=await fetch(origin+'/api/finance-horizontal/units/main/ask',{method:'POST',headers:{'x-tenant-id':b.t,
+     cookie:SESSION_COOKIE_NAME+'='+sessions.create({authUserId:owner}),'content-type':'application/json'},body:JSON.stringify({question:'Quanto recebi?'})});
+    expect(deniedAsk.status).toBe(503);
+    expect((await get(path,a.t,owner)).status).toBe(200);
+    expect((await get(cohort,b.t,owner)).status).toBe(200);
+   }finally{vi.unstubAllEnvs();}
+   const restored=await get(horizontal,b.t,owner);
+   expect(restored.status).toBe(200);expect(restored.headers.get('cache-control')).toBe('no-store');
    expect((await get(cohort,a.t,staff)).status).toBe(403);
    expect((await get(path,a.t,staff)).status).toBe(403);
    expect((await get(cohort,'foreign_'+randomUUID(),owner)).status).toBe(403);

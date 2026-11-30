@@ -15,6 +15,10 @@ export interface LedgerDomainReport {
  domain:HorizontalDomain;status:'VERIFIED_INTERNAL'|'REVIEW_REQUIRED'|'NOT_ENABLED';
  amounts:LedgerAmounts|null;eventCount:number|null;
 }
+export type FoodParityDetail={
+ reason:'NOT_ENABLED'|'REFERENCE_UNAVAILABLE'|'SOURCE_REVIEW_REQUIRED'|'REFERENCE_SCOPE_OR_WINDOW_MISMATCH'|'REFERENCE_METRICS_INVALID'|'AMOUNTS_MISMATCH'|'MATCH';
+ differenceMinor:{confirmedReceiptsMinor:number;refundsMinor:number;netReceiptsMinor:number}|null;
+};
 export interface HorizontalReport {
  tenantId:string;unitId:string;profileVersion:number;vertical:BusinessVertical;mode:OperationMode;
  source:'HORIZONTAL_CANONICAL_RECONSTRUCTION';authority:'PARALLEL_INTERNAL_NOT_CUTOVER';
@@ -22,6 +26,7 @@ export interface HorizontalReport {
  currency:'BRL';window:FinancialWindow;domains:LedgerDomainReport[];totals:LedgerAmounts|null;
  legacyPaymentsExcluded:number;unitReviewCount:number;processingFeesMinor:null;
  foodParity:'MATCH'|'NOT_APPLICABLE'|'REVIEW_REQUIRED';
+ foodParityDetail:FoodParityDetail;
 }
 export const HORIZONTAL_METRICS=['pspReceipts','manualReceipts','refunds','netReceipts','processingFees'] as const;
 export type HorizontalMetric=typeof HORIZONTAL_METRICS[number];

@@ -8,6 +8,7 @@ import type {FinancePeriod} from '../src/finance/model';
 const root=createRoot(document.getElementById('app')!);
 const calls:Array<{url:string;tenant:string;signal?:AbortSignal}>=[]; 
 let sector:BusinessVertical='OTHER',allowFood=false;
+let horizontalFault:'rollback'|'capacity'|null=null;
 let fault:'scope'|'profile'|'denied'|null=null,hold=false;
 let held:{resolve:(r:Response)=>void;response:Response;signal?:AbortSignal}|undefined;
 const timezone='America/Sao_Paulo';
@@ -24,8 +25,10 @@ window.fetch=async(input,init)=>{
  if(url.endsWith('/resolve/FOOD_FINANCE'))return ok({...scope,capability:'FOOD_FINANCE',authorized:allowFood,status:allowFood?'ALLOWED_INTERNAL':'NOT_ENABLED',commercialGoLiveAuthorized:false});
  const window=resolveWindow({period,timezone,weekStartsOn:1,now});
  if(url.startsWith('/api/finance-horizontal/')){
+  if(horizontalFault==='rollback')return json({ok:false,error:{code:'HORIZONTAL_FINANCE_READ_DISABLED'}},503);
+  if(horizontalFault==='capacity')return json({ok:false,error:{code:'FINANCE_SOURCE_LIMIT_EXCEEDED'}},409);
   const amount={pspReceiptsMinor:1700,manualReceiptsMinor:300,refundsMinor:200,netReceiptsMinor:1800};
-  const report={...scope,profileVersion:1,vertical:sector,mode:'NATIVE_OPERATIONS',source:'HORIZONTAL_CANONICAL_RECONSTRUCTION',authority:'PARALLEL_INTERNAL_NOT_CUTOVER',externalCoverage:'NOT_VERIFIED',legacyAttribution:'EXCLUDED_UNTIL_PROVEN',commercialGoLiveAuthorized:false,currency:'BRL',window,domains:['ORDER_PAYMENT','QUOTE_PAYMENT','RETAIL','BOOKING_DEPOSIT'].map(domain=>domain==='QUOTE_PAYMENT'?{domain,status:'VERIFIED_INTERNAL',amounts:amount,eventCount:3}:{domain,status:'NOT_ENABLED',amounts:null,eventCount:null}),totals:amount,legacyPaymentsExcluded:1,unitReviewCount:0,processingFeesMinor:null,foodParity:'NOT_APPLICABLE'};
+  const report={...scope,profileVersion:1,vertical:sector,mode:'NATIVE_OPERATIONS',source:'HORIZONTAL_CANONICAL_RECONSTRUCTION',authority:'PARALLEL_INTERNAL_NOT_CUTOVER',externalCoverage:'NOT_VERIFIED',legacyAttribution:'EXCLUDED_UNTIL_PROVEN',commercialGoLiveAuthorized:false,currency:'BRL',window,domains:['ORDER_PAYMENT','QUOTE_PAYMENT','RETAIL','BOOKING_DEPOSIT'].map(domain=>domain==='QUOTE_PAYMENT'?{domain,status:'VERIFIED_INTERNAL',amounts:amount,eventCount:3}:{domain,status:'NOT_ENABLED',amounts:null,eventCount:null}),totals:amount,legacyPaymentsExcluded:1,unitReviewCount:0,processingFeesMinor:null,foodParity:'NOT_APPLICABLE',foodParityDetail:{reason:'NOT_ENABLED',differenceMinor:null}};
   return ok(report);
  }
  if(url.includes('/onboarding/')&&url.includes('/report?')){
@@ -100,6 +103,16 @@ async function run(){
  flushSync(()=>button('Consultar ledger horizontal',horizontal()!).click());
  await until(()=>horizontal()?.textContent?.includes('18,00')&&horizontal()?.textContent?.includes('pagamento(s) legado(s)'),'horizontal verified totals absent');
  check(calls.some(c=>c.url.startsWith('/api/finance-horizontal/units/filial/report')&&c.tenant==='tenant-b'),'horizontal scope not propagated');
+ for(const fault of ['rollback','capacity'] as const){
+  horizontalFault=fault;
+  flushSync(()=>button('Reconciliar',horizontal()!).click());
+  await until(()=>!!horizontal()?.querySelector('[role=alert]'),'horizontal failure hidden');
+  check(!horizontal()?.textContent?.includes('18,00'),'stale horizontal amount visible after '+fault);
+  check(cohort()?.textContent?.includes('29,00'),'rollback/capacity affected the existing T12 report');
+  horizontalFault=null;
+  flushSync(()=>button('Reconciliar',horizontal()!).click());
+  await until(()=>horizontal()?.textContent?.includes('18,00'),'horizontal recovery failed');
+ }
  flushSync(()=>button('Fechar consulta',horizontal()!).click());
  check(!horizontal()?.textContent?.includes('18,00'),'closed report remains visible');
  const count=calls.length;

@@ -33,6 +33,16 @@ describe('FH-03 deterministic horizontal ledger',()=>{
   expect(projectHorizontal({...s,foodReference:{...s.foodReference,metrics:{...s.foodReference.metrics,netReceiptsMinor:99}}})).toMatchObject({totals:null,foodParity:'REVIEW_REQUIRED'});
   expect(()=>projectHorizontal({...s,facts:[...s.facts,...s.facts]})).toThrow();
  });
+ it('records exact signed parity differences, refuses a foreign or differently dated comparison',()=>{
+  const s=seed(),reference=s.foodReference;
+  const r=projectHorizontal({...s,foodReference:{...reference,metrics:{...reference.metrics,confirmedReceiptsMinor:5100,netReceiptsMinor:5100}}});
+  expect(r).toMatchObject({totals:null,foodParity:'REVIEW_REQUIRED',foodParityDetail:{reason:'AMOUNTS_MISMATCH',differenceMinor:{confirmedReceiptsMinor:-100,refundsMinor:0,netReceiptsMinor:-100}}});
+  expect(parseHorizontalReport(r,profile,'day')).toEqual(r);
+  expect(projectHorizontal({...s,foodReference:{...reference,tenantId:'foreign'}})).toMatchObject({totals:null,foodParityDetail:{reason:'REFERENCE_SCOPE_OR_WINDOW_MISMATCH',differenceMinor:null}});
+  expect(projectHorizontal({...s,foodReference:{...reference,window:{...window,asOf:at(9)}}})).toMatchObject({totals:null,foodParityDetail:{reason:'REFERENCE_SCOPE_OR_WINDOW_MISMATCH'}});
+  expect(projectHorizontal({...s,foodReference:undefined})).toMatchObject({totals:null,foodParityDetail:{reason:'REFERENCE_UNAVAILABLE'}});
+  expect(()=>parseHorizontalReport({...r,foodParityDetail:{reason:'MATCH',differenceMinor:{confirmedReceiptsMinor:0,refundsMinor:0,netReceiptsMinor:0}}},profile,'day')).toThrow();
+ });
  it('uses actual observation dates; later refunds do not rewrite earlier periods or count service price',()=>{
   const r=history(retailPsp()),b=history(booking()),raw=reconstructSectorEvidence(scope,[r],[b],[]);
   const facts=raw.facts.map(f=>sectorLedgerFact(scope,f,f.source==='RETAIL'?r.current.confirmedAt!:b.current.createdAt));

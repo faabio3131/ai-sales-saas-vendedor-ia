@@ -13,7 +13,7 @@ import type {FinancialWindow} from './model';
 import {computeCommercialSnapshot} from './metrics';
 import {assertFinanceSourceCompleteness} from './firestoreRepository';
 import type {reconcileInventory} from './reconciliationInventory';
-import {HORIZONTAL_DOMAINS,type HorizontalDomain,type LedgerFact,type LedgerKind,type LedgerAmounts,type HorizontalReport} from './horizontalModel';
+import {HORIZONTAL_DOMAINS,type HorizontalDomain,type LedgerFact,type LedgerKind,type LedgerAmounts,type HorizontalReport,type FoodParityDetail} from './horizontalModel';
 type Scope={tenantId:string;unitId:string};
 type Inventory=ReturnType<typeof reconcileInventory>;
 type FoodSources={orders:Order[];events:OutboxRecord[];payments:OrderPayment[]};
@@ -143,12 +143,24 @@ export function projectHorizontal(input:{scope:Scope;window:FinancialWindow;prof
  }
  // The old T05 calculator remains the comparison oracle, not the input total.
  let foodParity:HorizontalReport['foodParity']='NOT_APPLICABLE';
+ let foodParityDetail:FoodParityDetail={reason:'NOT_ENABLED',differenceMinor:null};
  if(enabled.includes('ORDER_PAYMENT')){
-  const m=input.foodReference?.metrics,a=amounts(input.facts.filter(f=>f.domain==='ORDER_PAYMENT'),w);
-  if(blocked.has('ORDER_PAYMENT')||!m||sum(a.pspReceiptsMinor,a.manualReceiptsMinor)!==m.confirmedReceiptsMinor||
-   a.refundsMinor!==m.refundsMinor||a.netReceiptsMinor!==m.netReceiptsMinor){
-   blocked.add('ORDER_PAYMENT');foodParity='REVIEW_REQUIRED';
-  }else foodParity='MATCH';
+  const reference=input.foodReference,m=reference?.metrics,a=amounts(input.facts.filter(f=>f.domain==='ORDER_PAYMENT'),w);
+  if(blocked.has('ORDER_PAYMENT'))foodParityDetail={reason:'SOURCE_REVIEW_REQUIRED',differenceMinor:null};
+  else if(!reference||!m)foodParityDetail={reason:'REFERENCE_UNAVAILABLE',differenceMinor:null};
+  else if(reference.tenantId!==s.tenantId||reference.unitId!==s.unitId||
+    reference.source!=='CANONICAL_ORDERS_AND_TRANSACTIONAL_PAYMENT_OUTBOX'||reference.coverage!=='T03_T04_ORDER_PAYMENTS_ONLY'||
+    !isDeepStrictEqual(reference.window,w))foodParityDetail={reason:'REFERENCE_SCOPE_OR_WINDOW_MISMATCH',differenceMinor:null};
+  else if(!nonnegative(m.confirmedReceiptsMinor)||!nonnegative(m.refundsMinor)||!Number.isSafeInteger(m.netReceiptsMinor)||
+    m.netReceiptsMinor!==m.confirmedReceiptsMinor-m.refundsMinor||m.currency!=='BRL'||reference.reconciliation.errors!==0)
+     foodParityDetail={reason:'REFERENCE_METRICS_INVALID',differenceMinor:null};
+  else{
+   const differenceMinor={confirmedReceiptsMinor:sum(sum(a.pspReceiptsMinor,a.manualReceiptsMinor),-m.confirmedReceiptsMinor),
+    refundsMinor:sum(a.refundsMinor,-m.refundsMinor),netReceiptsMinor:sum(a.netReceiptsMinor,-m.netReceiptsMinor)};
+   foodParityDetail={reason:Object.values(differenceMinor).every(v=>v===0)?'MATCH':'AMOUNTS_MISMATCH',differenceMinor};
+  }
+  if(foodParityDetail.reason==='MATCH')foodParity='MATCH';
+  else{blocked.add('ORDER_PAYMENT');foodParity='REVIEW_REQUIRED';}
  }
  const cutoff=w.endExclusive<w.asOf?w.endExclusive:w.asOf;
  const domains=HORIZONTAL_DOMAINS.map(domain=>{
@@ -161,5 +173,5 @@ export function projectHorizontal(input:{scope:Scope;window:FinancialWindow;prof
  const totals=complete?amounts(input.facts.filter(f=>enabled.includes(f.domain)),w):null;
  return {...s,profileVersion:input.profileVersion,vertical:input.vertical,mode:input.mode,source:'HORIZONTAL_CANONICAL_RECONSTRUCTION',
   authority:'PARALLEL_INTERNAL_NOT_CUTOVER',externalCoverage:'NOT_VERIFIED',legacyAttribution:'EXCLUDED_UNTIL_PROVEN',commercialGoLiveAuthorized:false,
-  currency:'BRL',window:w,domains,totals,legacyPaymentsExcluded:inventory.counts.unattributed,unitReviewCount:relevant.length+blocked.size,processingFeesMinor:null,foodParity};
+  currency:'BRL',window:w,domains,totals,legacyPaymentsExcluded:inventory.counts.unattributed,unitReviewCount:relevant.length+blocked.size,processingFeesMinor:null,foodParity,foodParityDetail};
 }

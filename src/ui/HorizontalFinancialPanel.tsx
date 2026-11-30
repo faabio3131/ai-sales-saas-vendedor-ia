@@ -56,6 +56,8 @@ export function HorizontalFinancialPanel({profile}:{profile:FinanceProfile}){
       <p className="text-sm text-amber-200">{d.status==='NOT_ENABLED'?'Fonte não habilitada':'Requer reconciliação — valores indisponíveis'}</p>}
     </article>)}</div>
     <p className="text-sm text-slate-300">Paridade T05: {report.foodParity==='MATCH'?'Conferida para o período':report.foodParity==='NOT_APPLICABLE'?'Não aplicável':'Revisão necessária'}.</p>
+    {report.foodParityDetail.reason==='AMOUNTS_MISMATCH'&&report.foodParityDetail.differenceMinor&&<p role="alert" className="text-sm text-amber-200">Diferenças de reconciliação (horizontal menos T05, não são saldo): recebimentos {money(report.foodParityDetail.differenceMinor.confirmedReceiptsMinor)}, estornos {money(report.foodParityDetail.differenceMinor.refundsMinor)}, líquido {money(report.foodParityDetail.differenceMinor.netReceiptsMinor)}.</p>}
+    {report.foodParity==='REVIEW_REQUIRED'&&report.foodParityDetail.reason!=='AMOUNTS_MISMATCH'&&<p className="text-sm text-amber-200">Não foi possível comprovar a equivalência de escopo, período e evidências. Consolidação indisponível.</p>}
     <form onSubmit={ask} className="space-y-2"><label className="block text-sm text-white" htmlFor="horizontal-question">Consulta financeira determinística</label>
      <div className="flex gap-2"><input id="horizontal-question" value={question} onChange={e=>{setQuestion(e.target.value);setSubmitted(null);setAnswer(null);}} maxLength={260} className="min-w-0 flex-1 rounded-lg border border-slate-600 bg-slate-900 p-3 text-white" placeholder="Quanto recebi este mês?"/>
       <button type="submit" className={button} disabled={pending||queryPending||question.trim().length<4||submitted===question}>Consultar</button></div>
