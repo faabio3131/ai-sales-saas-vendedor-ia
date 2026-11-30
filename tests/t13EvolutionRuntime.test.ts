@@ -10,13 +10,19 @@ import {CapabilityRegistryService} from '../src/capabilities/service';
 import {FeatureEntitlementService} from '../src/plans/service';
 import {FirestoreWhatsAppConnectionStore,channelDocId} from '../src/channels/whatsappConnections';
 import {EvolutionV2Client,GoogleEvolutionVault,evolutionInstance} from '../src/channels/evolutionClient';
-import {attendanceHash,attendanceIds,type AttendanceJob} from '../src/channels/evolutionAttendance';
+import {attendanceHash,attendanceIds,type AttendanceJob,type CorePaymentReservation} from '../src/channels/evolutionAttendance';
+import {EvolutionCoreDraftAuthority} from '../src/governance/evolutionCoreDraft';
+import {OrderPaymentService} from '../src/orderPayments/service';
 import type {CapabilityId} from '../src/capabilities/model';
 import type {BusinessProfileRevision} from '../src/business/model';
-const fake=vi.hoisted(()=>({docs:new Map<string,Record<string,unknown>>(),reads:vi.fn()}));
+const fake=vi.hoisted(()=>({
+ docs:new Map<string,Record<string,unknown>>(),reads:vi.fn(),
+ transaction:{fixture:'runtime-transaction-only'},
+ runTransaction:vi.fn(async(callback:(tx:unknown)=>Promise<unknown>)=>callback(fake.transaction))
+}));
 vi.mock('firebase-admin/firestore',async importOriginal=>{
  const real=await importOriginal<typeof import('firebase-admin/firestore')>();
- return {...real,getFirestore:()=>({collection:(name:string)=>({doc:(id:string)=>({
+ return {...real,getFirestore:()=>({runTransaction:fake.runTransaction,collection:(name:string)=>({doc:(id:string)=>({
   get:async()=>{fake.reads(name,id);const row=fake.docs.get(name+'/'+id);return {get:(key:string)=>row?.[key]};}
  })})})};
 });
@@ -50,7 +56,7 @@ function fixture(expiredFence=false,food=false,text='Oi'){
  vi.spyOn(store,'claim').mockImplementation(async(j,claimId,now)=>({...j,claimId,leaseUntil:now+120000,state:'PROCESSING'}));
  const reserve=vi.spyOn(store,'reserve').mockImplementation(async(j,reply,_auth,now)=>{
   fake.docs.set(key,{...fake.docs.get(key),outboundLeaseId:j.claimId,outboundLeaseUntil:now+(expiredFence?-1:60000)});
-  fake.docs.set('evolutionAttendanceOutbox/'+j.id,{...s,status:'RESERVED',claimId:j.claimId,recipient:j.sender,payloadHash:attendanceHash(j.id,j.sender,reply.text),source:reply.source,catalogVersion:reply.catalogVersion,fulfillmentVersion:reply.fulfillmentVersion,profileVersion:reply.profileVersion});
+  fake.docs.set('evolutionAttendanceOutbox/'+j.id,{...s,status:'RESERVED',claimId:j.claimId,recipient:j.sender,payloadHash:attendanceHash(j.id,j.sender,reply.text),source:reply.source,catalogVersion:reply.catalogVersion,fulfillmentVersion:reply.fulfillmentVersion,profileVersion:reply.profileVersion,corePayment:reply.corePayment});
   return 'RESERVED';
  });
  const finish=vi.spyOn(store,'finish').mockResolvedValue(undefined);
@@ -60,14 +66,28 @@ function fixture(expiredFence=false,food=false,text='Oi'){
  const plan=vi.spyOn(FeatureEntitlementService.prototype,'canUse').mockResolvedValue(true);
  vi.spyOn(FirestoreWhatsAppConnectionStore.prototype,'get').mockResolvedValue(null);
  vi.spyOn(GoogleEvolutionVault.prototype,'load').mockResolvedValue(cred);
- vi.spyOn(EvolutionV2Client.prototype,'state').mockResolvedValue('open');
+ const state=vi.spyOn(EvolutionV2Client.prototype,'state').mockResolvedValue('open');
  vi.spyOn(EvolutionV2Client.prototype,'ownerPhone').mockResolvedValue(owner);
  vi.spyOn(EvolutionV2Client.prototype,'verifyWebhook').mockResolvedValue(undefined);
  const send=vi.spyOn(EvolutionV2Client.prototype,'sendText').mockResolvedValue('fixture-out');
- return {recover,pending,finish,plan,send,resolve,readCatalog,catalog,reserve,settings,readSettings};
+ return {recover,pending,finish,plan,send,resolve,readCatalog,catalog,reserve,settings,readSettings,state,job};
 }
-beforeEach(()=>{fake.docs.clear();fake.reads.mockClear();});
-afterEach(()=>vi.restoreAllMocks());
+beforeEach(()=>{fake.docs.clear();fake.reads.mockClear();fake.runTransaction.mockClear();});
+afterEach(()=>{vi.restoreAllMocks();vi.unstubAllEnvs();});
+const paymentCommand='PAGAR PEDIDO order_'+'a'.repeat(64)+' TOTAL 2590 CENTAVOS VIA PIX';
+const paymentProof:CorePaymentReservation={orderId:'order_'+'a'.repeat(64),paymentId:'opay_'+'b'.repeat(32),receiptId:'fixture-receipt',paymentVersion:2,policyVersion:1,capabilityVersion:1};
+const paymentText='Pedido de teste — pagamento ainda não confirmado.';
+function paymentAuthority(){
+ // Exercise the private runtime composition using the existing test-only factory.
+ // Real T04/T07 authorization and Firestore contention remain covered separately.
+ vi.stubEnv('NODE_ENV','test');vi.stubEnv('T10_FIRESTORE_EMULATOR','true');
+ vi.stubEnv('FIRESTORE_EMULATOR_HOST','127.0.0.1:8089');vi.stubEnv('FIREBASE_PROJECT_ID','demo-atendevende-t10');
+ const authority=EvolutionCoreDraftAuthority.forEmulator({...env,NODE_ENV:'test'});
+ const prepare=vi.spyOn(authority,'preparePayment').mockImplementation(async(_db,_j,reply)=>({...reply,text:paymentText,corePayment:paymentProof}));
+ const verify=vi.spyOn(authority,'verifyPaymentReply').mockResolvedValue(undefined);
+ const forbiddenNetwork=vi.spyOn(OrderPaymentService.prototype,'createForService').mockRejectedValue(Error('unexpected real payment call'));
+ return {authority,prepare,verify,forbiddenNetwork};
+}
 describe('Evolution composed runtime (isolated ports)',()=>{
  it('never reads jobs or sends when any commercial flag is disabled',async()=>{
   const f=fixture();
@@ -106,6 +126,56 @@ describe('Evolution composed runtime (isolated ports)',()=>{
   const result=await createEvolutionAttendanceRuntime(env).runOnce();
   expect(result.failed).toBe(1);expect(f.reserve).not.toHaveBeenCalled();expect(f.send).not.toHaveBeenCalled();
   expect(f.finish).toHaveBeenCalledWith(expect.objectContaining(s),'HANDOFF',expect.any(Number));
+ });
+ it('delegates a payment command to private authority and verifies its exact proof in a fresh transaction before sending',async()=>{
+  const f=fixture(false,true,paymentCommand),a=paymentAuthority();
+  const result=await createEvolutionAttendanceRuntime(env,a.authority).runOnce();
+  expect(result.sent).toBe(1);expect(result.failed).toBe(0);
+  expect(a.prepare).toHaveBeenCalledOnce();
+  expect(a.prepare).toHaveBeenCalledWith(expect.anything(),expect.objectContaining({id:f.job.id}),expect.objectContaining({source:'CORE_PAYMENT',text:''}),expect.objectContaining({foodCatalog:f.catalog}),expect.any(OrderPaymentService),expect.any(Number));
+  expect(a.verify).toHaveBeenCalledWith(expect.anything(),fake.transaction,expect.objectContaining({id:f.job.id}),paymentProof,paymentText,expect.any(Number),'SEND');
+  expect(fake.runTransaction).toHaveBeenCalledOnce();
+  expect(a.verify.mock.invocationCallOrder[0]).toBeLessThan(f.send.mock.invocationCallOrder[0]);
+  expect(f.send).toHaveBeenCalledOnce();expect(f.send).toHaveBeenCalledWith(expect.anything(),f.job.sender,paymentText);
+  expect(a.forbiddenNetwork).not.toHaveBeenCalled();
+ });
+ it('rechecks the provider binding before handing payment execution to private authority',async()=>{
+  const f=fixture(false,true,paymentCommand),a=paymentAuthority();
+  f.state.mockResolvedValueOnce('open').mockResolvedValueOnce('open').mockResolvedValueOnce('close');
+  const result=await createEvolutionAttendanceRuntime(env,a.authority).runOnce();
+  expect(result.failed).toBe(1);expect(a.prepare).not.toHaveBeenCalled();expect(a.verify).not.toHaveBeenCalled();
+  expect(f.reserve).not.toHaveBeenCalled();expect(f.send).not.toHaveBeenCalled();expect(a.forbiddenNetwork).not.toHaveBeenCalled();
+  expect(f.finish).toHaveBeenCalledWith(expect.objectContaining(s),'HANDOFF',expect.any(Number));
+ });
+ it.each(['missing-proof','wrong-source','rejected-proof','transaction-failure'] as const)('fails closed after payment reservation: %s',async scenario=>{
+  const f=fixture(false,true,paymentCommand),a=paymentAuthority(),original=f.reserve.getMockImplementation()!;
+  f.reserve.mockImplementation(async(...args)=>{
+   const result=await original(...args),path='evolutionAttendanceOutbox/'+f.job.id;
+   const out=fake.docs.get(path)!;
+   if(scenario==='missing-proof')delete out.corePayment;
+   if(scenario==='wrong-source')out.source='APPROVED_CATALOG';
+   return result;
+  });
+  if(scenario==='rejected-proof')a.verify.mockRejectedValueOnce(Error('fixture stale authority'));
+  if(scenario==='transaction-failure')fake.runTransaction.mockRejectedValueOnce(Error('fixture Firestore failure'));
+  const result=await createEvolutionAttendanceRuntime(env,a.authority).runOnce();
+  expect(result.uncertain).toBe(1);expect(f.send).not.toHaveBeenCalled();
+  expect(a.prepare).toHaveBeenCalledOnce();expect(a.forbiddenNetwork).not.toHaveBeenCalled();
+  if(scenario==='rejected-proof')expect(a.verify).toHaveBeenCalledOnce();
+  else expect(a.verify).not.toHaveBeenCalled();
+  expect(f.finish).toHaveBeenCalledWith(expect.objectContaining(s),'UNKNOWN',expect.any(Number));
+ });
+ it('rejects payment metadata grafted onto a greeting without private authority',async()=>{
+  const f=fixture(),original=f.reserve.getMockImplementation()!;
+  f.reserve.mockImplementation(async(...args)=>{
+   const result=await original(...args);
+   fake.docs.get('evolutionAttendanceOutbox/'+f.job.id)!.corePayment=paymentProof;
+   return result;
+  });
+  const result=await createEvolutionAttendanceRuntime(env).runOnce();
+  expect(result.uncertain).toBe(1);expect(f.send).not.toHaveBeenCalled();
+  expect(fake.runTransaction).not.toHaveBeenCalled();
+  expect(f.finish).toHaveBeenCalledWith(expect.objectContaining(s),'UNKNOWN',expect.any(Number));
  });
  it('routes explicit confirmation to the guarded store and refuses an unproven outbound reservation',async()=>{
   const f=fixture(false,true,'CONFIRMO PEDIDO order_'+'a'.repeat(64)+' TOTAL 2590 CENTAVOS');
