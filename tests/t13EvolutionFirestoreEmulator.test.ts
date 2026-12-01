@@ -34,6 +34,8 @@ import {CustomerService} from '../src/customers/service';
 import {FirestoreCustomerRepository,FirestoreCustomerMemoryRepository} from '../src/customers/firestoreRepository';
 import {LeadService} from '../src/leads/service';
 import {FirestoreLeadRepository,FirestoreOpportunityRepository} from '../src/leads/firestoreRepository';
+import * as currentPlanCatalog from '../src/plans/catalog';
+import {T12_CATALOG_V1_REFERENCE} from '../src/plans/versionedCatalog';
 
 const enabled=process.env.T10_FIRESTORE_EMULATOR==='true';
 if(enabled&&(process.env.FIRESTORE_EMULATOR_HOST!=='127.0.0.1:8089'||
@@ -240,7 +242,18 @@ describe.skipIf(!enabled)('Evolution real Firestore atomic inbound, CRM and outb
   await b.update({reconciliationRequired:true});
   expect(await store.reserve(j,{text:'Olá! Como posso ajudar?',source:'GREETING',profileVersion:1},auth,now+20)).toBe('SUPPRESSED');
   await b.update({reconciliationRequired:false});
-  expect(await store.reserve(j,{text:'Olá! Como posso ajudar?',source:'GREETING',profileVersion:1},auth,now+20)).toBe('RESERVED');
+  const subscription=db.collection('subscriptions').doc(t);
+  await subscription.update({source:'COMMAND_C04',catalogRef:{...T12_CATALOG_V1_REFERENCE,sha256:'a'.repeat(64)}});
+  expect(await store.reserve(j,{text:'Olá! Como posso ajudar?',source:'GREETING',profileVersion:1},auth,now+20)).toBe('SUPPRESSED');
+  expect((await db.collection('evolutionAttendanceOutbox').doc(j.id).get()).exists).toBe(false);
+  await subscription.update({catalogRef:{...T12_CATALOG_V1_REFERENCE},effectiveLimits:{aiActionsPerMonth:501}});
+  expect(await store.reserve(j,{text:'Olá! Como posso ajudar?',source:'GREETING',profileVersion:1},auth,now+20)).toBe('SUPPRESSED');
+  expect((await db.collection('evolutionAttendanceOutbox').doc(j.id).get()).exists).toBe(false);
+  await subscription.update({effectiveLimits:{aiActionsPerMonth:500}});
+  const laterCatalogue=vi.spyOn(currentPlanCatalog,'getPlanDefinition').mockImplementation(code=>({code,features:[],limits:{}}));
+  try{
+   expect(await store.reserve(j,{text:'Olá! Como posso ajudar?',source:'GREETING',profileVersion:1},auth,now+20)).toBe('RESERVED');
+  }finally{laterCatalogue.mockRestore();}
   expect(await store.reserve(j,{text:'Olá!',source:'GREETING',profileVersion:1},auth,now+21)).toBe('STALE');
   const concurrent={...event,sender:'5511988888888',externalMessageId:'fixture_concurrent',occurredAt:new Date(now+22).toISOString()};
   expect(await inbound.persist(s,concurrent.externalMessageId,concurrent)).toBe(true);

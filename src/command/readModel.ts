@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {getPlanDefinition} from '../plans/catalog';
-import {getSubscriptionPlanDefinition} from '../plans/versionedCatalog';
 import type {PlanCode,PlanDefinition,Subscription,SubscriptionStatus} from '../plans/model';
+import {resolveSubscriptionPlan} from '../plans/versionedCatalog';
 import type {AICapability} from '../ai/contracts';
 import {COMMAND_READ_LIMITS,type CommandCommercialSnapshot,type CommandEntitlementSnapshot,type CommandHealthSnapshot,type CommandReadBinding,type CommandReadRepository,type CommandReadRequest,type CommandSubscriptionSnapshot,type CommandUsageCounters,type CommandUsageGroup,type CommandUsageSnapshot} from './contracts';
 import {commandFailure,commandId,commandIso,commandObject} from './security';
@@ -42,13 +42,13 @@ export function buildCommandCommercialSnapshot(tenantIds:readonly string[],rows:
   if(!commandObject(raw)||raw.tenantId!==row.tenantId||!commandId(raw.id)||!plans.includes(raw.planCode as PlanCode)||!statuses.includes(raw.status as SubscriptionStatus))return invalid();
   const planCode=raw.planCode as PlanCode,status=raw.status as SubscriptionStatus,periodStart=timestamp(raw.periodStart),periodEnd=timestamp(raw.periodEnd),updatedAt=timestamp(raw.updatedAt);
   if(Date.parse(periodStart)>=Date.parse(periodEnd)||updatedAt>asOf)return invalid();
-  const definition=getSubscriptionPlanDefinition(raw as unknown as Subscription);
-  if(!definition)return invalid();
-  const localLimits=effectiveLimits(raw.effectiveLimits,definition);
+  let plan:PlanDefinition;
+  try{plan=resolveSubscriptionPlan(raw as unknown as Subscription);}catch{return invalid();}
+  const localLimits=effectiveLimits(raw.effectiveLimits,plan);
   const subscription:CommandSubscriptionSnapshot={external_id:raw.id,customer_external_id:row.tenantId,plan_code:planCode,status,period_start:periodStart,period_end:periodEnd,updated_at:updatedAt};
   subscriptions.push(subscription);
   const active=status==='ACTIVE'&&periodStart<=asOf&&asOf<periodEnd;
-  entitlements.push({customer_external_id:row.tenantId,subscription_external_id:raw.id,plan_code:planCode,active,features:active?[...definition.features]:[],limits:active?localLimits:{},valid_until:periodEnd,
+  entitlements.push({customer_external_id:row.tenantId,subscription_external_id:raw.id,plan_code:planCode,active,features:active?[...plan.features]:[],limits:active?localLimits:{},valid_until:periodEnd,
    reason:active?'ACTIVE':status!=='ACTIVE'?'INACTIVE_STATUS':'OUTSIDE_PERIOD',authority:'LOCAL_SUBSCRIPTION_SNAPSHOT'});
  }
  subscriptions.sort((a,b)=>a.customer_external_id.localeCompare(b.customer_external_id));entitlements.sort((a,b)=>a.customer_external_id.localeCompare(b.customer_external_id));

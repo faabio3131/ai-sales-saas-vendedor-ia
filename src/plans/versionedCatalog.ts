@@ -1,64 +1,68 @@
+import {createHash} from 'node:crypto';
+import {ApplicationError} from '../infrastructure/errors';
 import {getPlanDefinition} from './catalog';
-import type {PlanCatalogReference,PlanCode,PlanDefinition,Subscription} from './model';
+import type {FeatureCode,PlanCatalogReference,PlanCode,PlanDefinition,Subscription} from './model';
+import snapshotV1 from './catalogs/t12-v1.json';
 
-export const T12_PLAN_CATALOG_V1_VERSION='atendevendeia.t12.v1';
-export const T12_PLAN_CATALOG_V1_SHA256='b4af217b5a9d0ad7907bb3d79e6d7ac335242937e526bcfd08d07dc1045be918';
-export const T12_PLAN_CATALOG_V1_REFERENCE:Readonly<PlanCatalogReference>=Object.freeze({
- version:T12_PLAN_CATALOG_V1_VERSION,sha256:T12_PLAN_CATALOG_V1_SHA256,
-});
-
-function freeze<T>(value:T):T {
- if(value!==null&&typeof value==='object'){
-  for(const child of Object.values(value))freeze(child);
-  Object.freeze(value);
- }
+/** Published snapshots are append-only. A future default catalogue must not
+ * change the entitlement purchased under this version. Object keys are sorted
+ * recursively; arrays retain the frozen snapshot order. No trailing newline. */
+export const T12_CATALOG_V1_VERSION='atendevendeia.t12.v1';
+export const T12_CATALOG_V1_SHA256='b4af217b5a9d0ad7907bb3d79e6d7ac335242937e526bcfd08d07dc1045be918';
+function canonical(value:unknown):unknown{
+ if(Array.isArray(value))return value.map(canonical);
+ if(value!==null&&typeof value==='object')return Object.fromEntries(Object.entries(value).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,v])=>[k,canonical(v)]));
  return value;
 }
+export const T12_CATALOG_V1_CANONICAL_JSON=JSON.stringify(canonical(snapshotV1));
+if(snapshotV1.schema_version!=='atendevendeia.plan-catalog.v1'||snapshotV1.version!==T12_CATALOG_V1_VERSION||snapshotV1.product_code!=='ATENDEVENDEIA'||
+ createHash('sha256').update(T12_CATALOG_V1_CANONICAL_JSON,'utf8').digest('hex')!==T12_CATALOG_V1_SHA256)
+ throw new Error('PLAN_CATALOG_SNAPSHOT_CORRUPT');
 
-/** This is an independent, permanent T12 snapshot. Never derive a published
- * version from the mutable local catalog. A changed right requires a new version. */
-export const T12_PLAN_CATALOG_V1=freeze({
- schema_version:'atendevendeia.plan-catalog.v1',product_code:'ATENDEVENDEIA',version:T12_PLAN_CATALOG_V1_VERSION,
- plans:{
-  BASIC:{code:'BASIC',features:['MULTISECTOR_OPERATIONS','AI_CHAT','CRM_AUTO','QUOTE'],limits:{aiActionsPerMonth:500,followUpsPerMonth:0,recoveryActionsPerMonth:0}},
-  STANDARD:{code:'STANDARD',features:['MULTISECTOR_OPERATIONS','AI_CHAT','CRM_AUTO','FOLLOW_UP','QUOTE','PAYMENTS'],limits:{aiActionsPerMonth:2000,followUpsPerMonth:500,recoveryActionsPerMonth:0}},
-  PRO:{code:'PRO',features:['MULTISECTOR_OPERATIONS','AI_CHAT','CRM_AUTO','FOLLOW_UP','SALES_RECOVERY','QUOTE','UPSELL','CROSS_SELL','PAYMENTS'],limits:{aiActionsPerMonth:10000,followUpsPerMonth:3000,recoveryActionsPerMonth:1000}},
-  PREMIUM:{code:'PREMIUM',features:['MULTISECTOR_OPERATIONS','AI_CHAT','CRM_AUTO','FOLLOW_UP','SALES_RECOVERY','QUOTE','UPSELL','CROSS_SELL','CART_RECOVERY','PAYMENTS','AUTONOMOUS_SALES','ADVANCED_ANALYTICS'],limits:{aiActionsPerMonth:50000,followUpsPerMonth:15000,recoveryActionsPerMonth:5000}},
- } satisfies Record<PlanCode,PlanDefinition>,
-});
+export const T12_CATALOG_V1_REFERENCE:Readonly<PlanCatalogReference>=Object.freeze({version:T12_CATALOG_V1_VERSION,sha256:T12_CATALOG_V1_SHA256});
+const codes:readonly PlanCode[]=['BASIC','STANDARD','PRO','PREMIUM'];
+const plans=Object.freeze(Object.fromEntries(codes.map(code=>{
+ const source=snapshotV1.plans[code];
+ const plan:PlanDefinition=Object.freeze({code,features:Object.freeze([...source.features] as FeatureCode[]),limits:Object.freeze({...source.limits})});
+ return [code,plan];
+})) as Readonly<Record<PlanCode,PlanDefinition>>);
 
-/** UTF-8 JSON; object keys sorted lexicographically at every level; array order
- * is normative; no whitespace or trailing LF. The committed golden fixture and
- * SHA pin these exact bytes for both the Command producer and this consumer. */
-function canonical(value:unknown):string {
- if(Array.isArray(value))return '['+value.map(canonical).join(',')+']';
- if(value!==null&&typeof value==='object')return '{'+Object.keys(value).sort().map(key=>JSON.stringify(key)+':'+canonical((value as Record<string,unknown>)[key])).join(',')+'}';
- return JSON.stringify(value);
+function object(value:unknown):value is Record<string,unknown>{
+ if(!value||typeof value!=='object'||Array.isArray(value))return false;
+ const prototype=Object.getPrototypeOf(value);
+ return prototype===Object.prototype||prototype===null;
 }
-export const T12_PLAN_CATALOG_V1_CANONICAL=canonical(T12_PLAN_CATALOG_V1);
-
-const object=(value:unknown):value is Record<string,unknown>=>value!==null&&typeof value==='object'&&!Array.isArray(value)&&Object.getPrototypeOf(value)===Object.prototype;
-const knownPlan=(code:string):code is PlanCode=>Object.hasOwn(T12_PLAN_CATALOG_V1.plans,code);
-
-/** An invalid or unsupported reference never falls back to today's catalog. */
-export function getVersionedPlanDefinition(planCode:string,reference:unknown):PlanDefinition|null {
- if(!knownPlan(planCode)||!object(reference)||Object.keys(reference).length!==2||
-    reference.version!==T12_PLAN_CATALOG_V1_VERSION||reference.sha256!==T12_PLAN_CATALOG_V1_SHA256)return null;
- return T12_PLAN_CATALOG_V1.plans[planCode];
+function invalid():never{
+ throw new ApplicationError({category:'FORBIDDEN',code:'SUBSCRIPTION_CATALOG_INVALID',message:'Subscription catalogue reference is invalid.'});
 }
 
-/** Local subscriptions without Command metadata retain their existing catalog
- * and effective-limit behavior. The receiver separately authenticates and
- * validates the full commercial provenance before writing commandCatalog. */
-export function getSubscriptionPlanDefinition(subscription:Pick<Subscription,'planCode'|'effectiveLimits'|'commandCatalog'>):PlanDefinition|null {
- if(!Object.hasOwn(subscription,'commandCatalog')){
-  if(Object.hasOwn(subscription,'commandLicense')||!knownPlan(subscription.planCode))return null;
-  return getPlanDefinition(subscription.planCode);
- }
- const plan=getVersionedPlanDefinition(subscription.planCode,subscription.commandCatalog);
- if(!plan)return null;
- // A pinned license cannot acquire different rights through a mutable override.
- const effective=subscription.effectiveLimits;
- if(effective!==undefined&&(!object(effective)||Object.keys(effective).some(key=>!Object.hasOwn(plan.limits,key)||effective[key]!==plan.limits[key])))return null;
+/** This resolver only admits locally published versions, never a body-provided
+ * feature/limit catalogue or a fallback to a different default version. */
+export function getVersionedPlanDefinition(reference:PlanCatalogReference,code:PlanCode):PlanDefinition{
+ if(!object(reference)||Object.keys(reference).length!==2||
+  reference.version!==T12_CATALOG_V1_VERSION||reference.sha256!==T12_CATALOG_V1_SHA256||
+  !codes.includes(code))return invalid();
+ return plans[code];
+}
+
+/** Legacy subscriptions omit every Command selector until explicit adoption.
+ * C04 subscriptions must carry both the source marker and exact catalogue ref.
+ * Foreign or incomplete metadata is never silently reinterpreted as legacy.
+ * Overrides may repeat canonical values but cannot add or change any limit. */
+export function resolveSubscriptionPlan(subscription:Subscription):PlanDefinition{
+ if(!object(subscription)||!codes.includes(subscription.planCode))return invalid();
+ if(Object.hasOwn(subscription,'commandCatalog')||Object.hasOwn(subscription,'commandLicense'))return invalid();
+ const hasSource=Object.hasOwn(subscription,'source'),hasCatalogRef=Object.hasOwn(subscription,'catalogRef');
+ if(!hasSource&&!hasCatalogRef)return getPlanDefinition(subscription.planCode);
+ if(!hasSource||!hasCatalogRef||subscription.source!=='COMMAND_C04'||subscription.catalogRef===undefined)return invalid();
+ const plan=getVersionedPlanDefinition(subscription.catalogRef,subscription.planCode);
+ const limits=subscription.effectiveLimits;
+ if(limits!==undefined&&(!object(limits)||Object.keys(limits).some(key=>
+  !Object.hasOwn(plan.limits,key)||!Number.isSafeInteger(limits[key])||limits[key]!==plan.limits[key])))return invalid();
  return plan;
+}
+
+export function resolveSubscriptionLimits(subscription:Subscription):Record<string,number>{
+ const plan=resolveSubscriptionPlan(subscription);
+ return subscription.source==='COMMAND_C04'?{...plan.limits}:{...plan.limits,...(subscription.effectiveLimits??{})};
 }

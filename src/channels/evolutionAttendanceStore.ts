@@ -185,8 +185,7 @@ export class FirestoreEvolutionAttendanceStore implements AttendanceStore{
     if(authorization.context?.memory?.version!==reply.memoryVersion)return 'SUPPRESSED';
     await new FirestoreEvolutionContextReader(this.db).requireMemoryVersion(j,reply.memoryVersion,authorization.profile,now,tx);
    }
-   const plan=sub.data() as Subscription|undefined;
-   if(!planAllows(plan,j.tenantId,now,'AI_CHAT'))return 'SUPPRESSED';
+   if(!planAllows(sub.data() as Subscription|undefined,j.tenantId,now,'AI_CHAT'))return 'SUPPRESSED';
    if(b.get('leaseUntil')>now||b.get('outboundLeaseId'))return 'DEFERRED';
    // A CORE_CONFIRM candidate has no sendable text until the transaction commits.
    if((reply.source==='CORE_CONFIRM'||reply.source==='CORE_PAYMENT')&&!this.coreDraft)throw bad();

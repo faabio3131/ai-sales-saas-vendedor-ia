@@ -1,14 +1,12 @@
 import {afterAll,beforeAll,describe,it,expect} from 'vitest';
-import {deleteApp,initializeApp,type FirebaseApp} from 'firebase/app';
-import {connectFirestoreEmulator,doc,getDoc,getFirestore,setDoc,terminate,type Firestore} from 'firebase/firestore/lite';
-import {COMMAND_LICENSE_COLLECTIONS} from '../src/commandLicense/model';
+import {initializeApp,deleteApp,type FirebaseApp} from 'firebase/app';
+import {connectFirestoreEmulator,getFirestore,doc,getDoc,setDoc,updateDoc,deleteDoc,type Firestore} from 'firebase/firestore/lite';
 const enabled=process.env.T13_FIRESTORE_RULES_EMULATOR==='true';
 if(enabled&&(
  process.env.FIRESTORE_EMULATOR_HOST!=='127.0.0.1:8090'||
  process.env.FIREBASE_PROJECT_ID!=='demo-atendevende-t13'||
  process.env.NODE_ENV!=='test'))throw Error('T13_RULES_EMULATOR_WRONG_TARGET');
 const base='http://127.0.0.1:8090/v1/projects/demo-atendevende-t13/databases/(default)/documents';
-const licenseCollections=['subscriptions',...Object.values(COMMAND_LICENSE_COLLECTIONS)];
 describe.skipIf(!enabled)('T13 deployed-candidate Firestore client rules security',()=>{
  for(const collection of ['payments','merchantPaymentConnections','paymentWebhookEvents',
   'governanceToolReceipts','governanceApprovals','salesFiscalHandoffs',
@@ -16,7 +14,8 @@ describe.skipIf(!enabled)('T13 deployed-candidate Firestore client rules securit
   'verifiedWebhookDeliveries','governanceRecoveryCursors','merchantEvolutionConnections',
   'evolutionPhoneReservations','evolutionInboundInbox','evolutionContactPreferences','evolutionAttendanceOutbox',
   'conversationOperatorOutbox','conversationSendFences','conversationMediaAssets','activityAudit',
-  'revenueExpansionPaymentClaims','revenueExpansionAudit','quoteCreationRequests','commercialWorkspaceAudit','commandReadNonces',...licenseCollections]){
+  'revenueExpansionPaymentClaims','revenueExpansionAudit','quoteCreationRequests','commercialWorkspaceAudit','commandReadNonces',
+  'subscriptions','commandLicenseBindings','commandLicenseBindingAudit','commandLicenseAdoptions','commandLicenseInbox','commandLicenseState','commandLicenseAudit','commandLicenseNonces']){
   it('denies anonymous direct read/write: '+collection,async()=>{
    const url=base+'/'+collection+'/crossTenantRestricted';
    const read=await fetch(url);
@@ -28,18 +27,28 @@ describe.skipIf(!enabled)('T13 deployed-candidate Firestore client rules securit
    expect(write.status).toBe(403);
   },20000);
  }
- let client:Firestore,app:FirebaseApp;
+});
+
+describe.skipIf(!enabled)('C04 candidate rules deny authenticated ordinary Firebase clients',()=>{
+ let app:FirebaseApp,database:Firestore;
  beforeAll(()=>{
-  app=initializeApp({projectId:'demo-atendevende-t13'},'c04-unprivileged-client');
-  client=getFirestore(app);
-  connectFirestoreEmulator(client,'127.0.0.1',8090,{mockUserToken:{sub:'c04-unprivileged'}});
+  app=initializeApp({projectId:'demo-atendevende-t13',apiKey:'synthetic-emulator-only'},'c04-rules-ordinary-client');
+  database=getFirestore(app);
+  // Public client SDK emulator authentication, never Admin SDK/owner bypass.
+  // Even a SaaS "owner" custom claim does not grant access to server-only data.
+  connectFirestoreEmulator(database,'127.0.0.1',8090,{mockUserToken:{
+   sub:'c04-ordinary-client',user_id:'c04-ordinary-client',role:'owner',tenantId:'own-tenant',
+  }});
  });
- afterAll(async()=>{if(client)await terminate(client);if(app)await deleteApp(app);});
- for(const collection of licenseCollections){
-  it('denies authenticated Firebase client read/write without administrative authority: '+collection,async()=>{
-   const ref=doc(client,collection,'crossTenantRestricted');
-   await expect(getDoc(ref)).rejects.toMatchObject({code:'permission-denied'});
-   await expect(setDoc(ref,{tenantId:'other-tenant'})).rejects.toMatchObject({code:'permission-denied'});
+ afterAll(async()=>{if(app)await deleteApp(app);});
+ for(const collection of ['subscriptions','commandLicenseBindings','commandLicenseBindingAudit','commandLicenseAdoptions','commandLicenseInbox',
+  'commandLicenseState','commandLicenseAudit','commandLicenseNonces']){
+  it('denies authenticated read, create, update and delete: '+collection,async()=>{
+   const reference=doc(database,collection,'crossTenantRestricted');
+   await expect(getDoc(reference)).rejects.toMatchObject({code:'permission-denied'});
+   await expect(setDoc(reference,{tenantId:'other-tenant',status:'ACTIVE'})).rejects.toMatchObject({code:'permission-denied'});
+   await expect(updateDoc(reference,{status:'ACTIVE'})).rejects.toMatchObject({code:'permission-denied'});
+   await expect(deleteDoc(reference)).rejects.toMatchObject({code:'permission-denied'});
   },20000);
  }
 });

@@ -17,6 +17,7 @@ import {RetailService} from '../src/retail/service';
 import {FirestoreCustomerRepository} from '../src/customers/firestoreRepository';
 import {FirestoreSubscriptionRepository} from '../src/plans/firestoreRepository';
 import type {Subscription} from '../src/plans/model';
+import {T12_CATALOG_V1_REFERENCE} from '../src/plans/versionedCatalog';
 import {FirestoreCapabilityRepository} from '../src/capabilities/firestoreRepository';
 import {FirestoreBusinessProfileRepository} from '../src/business/firestoreRepository';
 import {BusinessProfileService} from '../src/business/service';
@@ -75,6 +76,22 @@ async function setup(t='t12_'+randomUUID().replace(/-/g,'').slice(0,20)){
  return {db,t,ctx,u,subs,sub,onboarding,retail,profile,caps,scheduling,activate:()=>subs.upsert(sub)};
 }
 describe.skipIf(!enabled)('T12 isolated Firestore onboarding, inventory and multisegment certification',()=>{
+ it('resolves the C04 snapshot inside onboarding and rejects forged references before writes',async()=>{
+  const h=await setup(),binding={...T12_CATALOG_V1_REFERENCE},capabilities=new FirestoreCapabilityRepository();
+  const denied:Subscription={...h.sub,source:'COMMAND_C04',catalogRef:{...binding,sha256:'a'.repeat(64)}};
+  await h.subs.upsert(denied);
+  await expect(h.onboarding.create(h.ctx,h.u,input())).rejects.toMatchObject({code:'ONBOARDING_ACTIVE_PLAN_REQUIRED'});
+  expect((await h.db.collection('businessProfiles').doc(key(h.t,h.u)).get()).exists).toBe(false);
+  expect((await h.db.collection('unitCapabilityAssignments').doc(key(h.t,h.u)).get()).exists).toBe(false);
+  const valid:Subscription={...h.sub,source:'COMMAND_C04',catalogRef:binding};
+  await h.subs.upsert(valid);
+  await h.onboarding.create(h.ctx,h.u,input());
+  expect(await capabilities.planEligible(h.t,h.u,Date.now())).toBe(true);
+  await h.subs.upsert({...valid,effectiveLimits:{aiActionsPerMonth:2001}});
+  expect(await capabilities.planEligible(h.t,h.u,Date.now())).toBe(false);
+  expect((await h.db.collection('businessProfiles').doc(key(h.t,h.u)).get()).exists).toBe(true);
+  expect((await h.db.collection('multisectorOnboarding').doc(key(h.t,h.u)).get()).exists).toBe(true);
+ },60000);
  it.each([
   ['restaurant','FOOD_SERVICE'],['retail','RETAIL'],['services','SERVICES'],
   ['salon','BEAUTY'],['barbershop','BEAUTY'],['aesthetics','HEALTH_SERVICE'],['general','OTHER'],

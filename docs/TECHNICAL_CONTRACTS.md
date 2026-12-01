@@ -12,6 +12,18 @@
 
 ## Base
 
+### Licenciamento nativo C04 com FM Command
+
+A [ADR-018](ADR-018_COMMAND_C04_NATIVE_LICENSE_CONTRACT.md), D1–D4 aprovadas pelo
+Diretor em 30/11/2026, define o contrato de escrita independente
+`atendevendeia.command.license.apply.v1` e sua consulta de recibo. O Command
+comprova liquidação e janela comercial; o Atende aplica somente plano T12
+congelado, escopo autorizado e revisão/fingerprint esperados, em transação.
+Credenciais C08 não concedem esta autoridade. Adoção exige aprovação específica;
+licença não cria identidade, membership, unidade ou autonomia. Contrato estrito,
+fixtures comuns e limites estão em `src/command/licenseContract.ts`. Operação
+privada e dry-run: [runbook C04](RUNBOOK_COMMAND_C04_NATIVE_LICENSE.md).
+
 ### Conexão C08 com FM Command
 
 O contrato `atendevendeia.command.read.v1` oferece leitura autenticada de saúde,
