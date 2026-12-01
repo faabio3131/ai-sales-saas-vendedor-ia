@@ -1,3 +1,4 @@
+import {QUOTA_METRICS,type QuotaReadTenant} from './quotaModel';
 import type {Firestore,Transaction} from 'firebase-admin/firestore';
 import type {Subscription,UsageCounter} from './model';
 import {assertActiveSubscription} from './service';
@@ -31,4 +32,23 @@ export async function reserveUsageInTransaction(db:Firestore,tx:Transaction,i:Qu
  tx.set(ref,counter);tx.create(opRef,operation);
  for(let n=0;n<markers.length;n++){const m=markers[n];if(!prior[n].exists)tx.create(m.ref,{id:m.ref.id,tenantId:i.tenantId,metric:i.metric,periodKey:p,threshold:m.threshold,used:counter.value,limit,occurredAt:at});}
  return {fresh:true,operation,counter};
+}
+
+/** A consistent snapshot of subscription and all counters. Missing subscription
+ * is not a zero-valued plan. Inactive subscriptions cannot dispatch. */
+export async function readQuotaTenantInTransaction(db:Firestore,tx:Transaction,tenantId:string,now:number):Promise<QuotaReadTenant>{
+ if(!scopeId(tenantId))return quotaError('USAGE_INPUT_INVALID','VALIDATION');
+ const periodKey=quotaPeriod(now);
+ const [tenant,sub,...counters]=await tx.getAll(db.collection('tenants').doc(tenantId),db.collection('subscriptions').doc(tenantId),...QUOTA_METRICS.map(metric=>db.collection('usageCounters').doc(quotaCounterId(tenantId,metric,periodKey))));
+ if(!tenant.exists||tenant.get('id')!==tenantId||tenant.get('tenantId')!==undefined&&tenant.get('tenantId')!==tenantId)return quotaError('USAGE_TENANT_UNAVAILABLE');
+ const subscription=sub.data() as Subscription|undefined;
+ if(subscription&&(subscription.tenantId!==tenantId||!scopeId(subscription.id)||!['ACTIVE','PAST_DUE','CANCELLED','EXPIRED'].includes(subscription.status)||!Number.isFinite(Date.parse(subscription.periodStart))||!Number.isFinite(Date.parse(subscription.periodEnd))||Date.parse(subscription.periodStart)>=Date.parse(subscription.periodEnd)))return quotaError('USAGE_SUBSCRIPTION_INVALID','CONFLICT');
+ const plan=subscription?resolveSubscriptionPlan(subscription):null;
+ const active=!!subscription&&subscription.status==='ACTIVE'&&Date.parse(subscription.periodStart)<=now&&now<Date.parse(subscription.periodEnd);
+ const limits=subscription&&active?resolveSubscriptionLimits(subscription):null;
+ return {tenantId,active,metrics:QUOTA_METRICS.map((metric,index)=>{
+  const row=counters[index],used=row.exists?validateQuotaCounter(row.data() as UsageCounter,tenantId,metric,periodKey).value:0;
+  if(!limits||!plan)return {metric,used,limit:null,remaining:null,thresholds:[],blocked:true};
+  return quotaSummary(metric,used,plan.features.includes(quotaDefinition(metric).feature)?limits[quotaDefinition(metric).limitKey]:0);
+ })};
 }

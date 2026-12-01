@@ -3,6 +3,9 @@ import {ApplicationError} from '../infrastructure/errors';
 import type {FeatureCode,UsageCounter} from './model';
 const definitions={aiActions:{limitKey:'aiActionsPerMonth',feature:'AI_CHAT'},followUps:{limitKey:'followUpsPerMonth',feature:'FOLLOW_UP'},recoveryActions:{limitKey:'recoveryActionsPerMonth',feature:'SALES_RECOVERY'}} as const satisfies Record<string,{limitKey:string;feature:FeatureCode}>;
 export type QuotaMetric=keyof typeof definitions;
+export const QUOTA_METRICS=['aiActions','followUps','recoveryActions'] as const satisfies readonly QuotaMetric[];
+export interface QuotaReadMetric {metric:QuotaMetric;used:number;limit:number|null;remaining:number|null;thresholds:readonly number[];blocked:boolean;}
+export interface QuotaReadTenant {tenantId:string;active:boolean;metrics:readonly QuotaReadMetric[];}
 export interface QuotaInput{tenantId:string;metric:QuotaMetric;operationId:string;amount:number;unitId?:string;capability?:string;state:'RESERVED'|'CONSUMED';}
 export interface QuotaOperation extends QuotaInput{id:string;periodKey:string;createdAt:string;subscriptionId:string;limit:number;}
 export interface QuotaReservation{fresh:boolean;operation:QuotaOperation;counter:UsageCounter;}

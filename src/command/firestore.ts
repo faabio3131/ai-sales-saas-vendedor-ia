@@ -1,4 +1,5 @@
 import {getFirestore,Timestamp,type Firestore,type DocumentSnapshot} from 'firebase-admin/firestore';
+import {readQuotaTenantInTransaction} from '../plans/quotaFirestore';
 import {createHash} from 'node:crypto';
 import {ensureFirebaseAdminApp} from '../infrastructure/firebaseAdmin';
 import {COMMAND_READ_LIMITS,type CommandReadNonceStore,type CommandReadRepository} from './contracts';
@@ -14,6 +15,10 @@ export class FirestoreCommandReadRepository implements CommandReadRepository {
    const row=rows[i];
    if(!row.exists||row.id!==ids[i]||row.get('id')!==ids[i]||row.get('tenantId')!==undefined&&row.get('tenantId')!==ids[i])commandFailure('COMMAND_READ_TENANT_UNAVAILABLE');
   }
+ }
+ async quotas(tenantIds:readonly string[],now:number){
+  this.tenants(tenantIds);const db=this.database();
+  return db.runTransaction(async tx=>{const rows=[];for(const id of tenantIds)rows.push(await readQuotaTenantInTransaction(db,tx,id,now));return rows;});
  }
  async subscriptions(tenantIds:readonly string[]){
   this.tenants(tenantIds);const db=this.database(),rows=await db.getAll(...tenantIds.map(id=>db.collection('tenants').doc(id)),...tenantIds.map(id=>db.collection('subscriptions').doc(id)));

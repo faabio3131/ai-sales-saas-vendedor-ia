@@ -38,7 +38,7 @@ export class CommandReadBindingResolver {
   for(const item of raw.bindings){
    if(!commandObject(item)||!exact(item,bindingKeys)||![item.keyId,item.commandTenantId,item.commandProductId,item.commandSourceId].every(commandId)||typeof item.enabled!=='boolean'||!commandIso(item.expiresAt)||
     !Array.isArray(item.localTenantIds)||item.localTenantIds.length<1||item.localTenantIds.length>COMMAND_READ_LIMITS.maxLocalTenants||!item.localTenantIds.every(commandId)||new Set(item.localTenantIds).size!==item.localTenantIds.length||
-    !Array.isArray(item.kinds)||item.kinds.length!==2||!item.kinds.includes('health')||!item.kinds.every(x=>COMMAND_READ_KINDS.includes(x))||new Set(item.kinds).size!==item.kinds.length||
+    !Array.isArray(item.kinds)||!['commercial,health','health,usage','health,quota,usage'].includes([...item.kinds].sort().join(','))||
     typeof item.secretFile!=='string'||!isAbsolute(item.secretFile)||normalize(item.secretFile)!==item.secretFile||item.secretFile.length>4096)
     return commandFailure('COMMAND_READ_CONFIGURATION_INVALID');
    const b:CommandReadBinding={keyId:item.keyId as string,commandTenantId:item.commandTenantId as string,commandProductId:item.commandProductId as string,commandSourceId:item.commandSourceId as string,

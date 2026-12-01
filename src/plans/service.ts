@@ -2,7 +2,7 @@ import { ApplicationError } from '../infrastructure/errors';
 import { FeatureEntitlementServiceInterface, SubscriptionRepository, UsageRepository } from './contracts';
 import { resolveSubscriptionPlan, resolveSubscriptionLimits } from './versionedCatalog';
 import { FeatureCode, PlanDefinition, Subscription, UsageCounter } from './model';
-import {quotaDefinition,quotaPeriod,quotaSummary,type QuotaMetric} from './quotaModel';
+import {quotaDefinition,quotaPeriod,type QuotaMetric} from './quotaModel';
 
 export function assertActiveSubscription(subscription:Subscription|null|undefined,tenantId:string,now:number):Subscription{
  if(!subscription||subscription.status!=='ACTIVE')throw new ApplicationError({category:'FORBIDDEN',code:'SUBSCRIPTION_INACTIVE',message:'Active subscription required.'});
@@ -45,8 +45,10 @@ export class UsageService {
     return (await this.usage.reserve({tenantId,metric,operationId,amount,state:'CONSUMED'},()=>Date.parse(this.now()))).counter;
   }
   async summary(tenantId:string){
-    const periodKey=quotaPeriod(Date.parse(this.now())),limits=await this.entitlements.getLimits(tenantId);
-    const metrics:QuotaMetric[]=['aiActions','followUps','recoveryActions'];
-    return {tenantId,periodKey,metrics:await Promise.all(metrics.map(async metric=>quotaSummary(metric,(await this.usage.find(tenantId,metric,periodKey))?.value??0,limits[quotaDefinition(metric).limitKey])))};
+    const now=Date.parse(this.now()),periodKey=quotaPeriod(now);
+    if(!this.usage.summary)throw new ApplicationError({category:'INTERNAL',code:'USAGE_SNAPSHOT_UNAVAILABLE',message:'Usage snapshot unavailable.'});
+    const snapshot=await this.usage.summary(tenantId,now);
+    if(!snapshot.active)throw new ApplicationError({category:'FORBIDDEN',code:'SUBSCRIPTION_INACTIVE',message:'Active subscription required.'});
+    return {tenantId,periodKey,metrics:snapshot.metrics};
   }
 }

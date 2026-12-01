@@ -1,6 +1,6 @@
 import { getApps, initializeApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
-import {reserveUsageInTransaction} from './quotaFirestore';
+import {reserveUsageInTransaction,readQuotaTenantInTransaction} from './quotaFirestore';
 import {validateQuotaCounter,type QuotaInput} from './quotaModel';
 import { SubscriptionRepository, UsageRepository } from './contracts';
 import { Subscription, UsageCounter } from './model';
@@ -33,6 +33,7 @@ export class FirestoreUsageRepository implements UsageRepository {
     const value = doc.data() as UsageCounter;
     return validateQuotaCounter(value,tenantId,metric,periodKey);
   }
+  async summary(tenantId:string,now:number){const database=db();return database.runTransaction(tx=>readQuotaTenantInTransaction(database,tx,tenantId,now));}
   async reserve(input:QuotaInput,clock:()=>number=Date.now){
     const database=db();return database.runTransaction(tx=>reserveUsageInTransaction(database,tx,input,clock()));
   }

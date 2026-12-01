@@ -110,9 +110,11 @@ export class FinanceQuestionService {
   if(/\b(outro tenant|outra empresa|senha|token|credencial|chave secreta|cpf|pan|cvv)\b/.test(text))
     invalid('FINANCE_QUESTION_FORBIDDEN');
   let metric=deriveMetric(text);
+  let bootstrap:FinanceSnapshot|undefined;
   // The AI may ONLY choose a deterministic metric name. Never send any
   // financial records or trust narrative/amounts from its model response.
   if(!metric&&this.ai){
+   bootstrap=await this.financial.snapshot(context,unitId,{period:'day'});
    try{
     const suggested=await this.ai.execute({
      tenantId:context.tenantId,capability:'GENERAL_REASONING',
@@ -134,7 +136,7 @@ export class FinanceQuestionService {
   // The administrative time context is derived by the source-backed service,
   // not by the LLM. Any explicit "today/yesterday/last month" is resolved
   // using the tenant's effective business timezone.
-  const bootstrap=await this.financial.snapshot(context,unitId,{period:'day'});
+  bootstrap??=await this.financial.snapshot(context,unitId,{period:'day'});
   const today=localDateOf(bootstrap.window.asOf,bootstrap.window.timezone);
   const period=recognizePeriod(text,today,defaultPeriod as FinancePeriod);
   const snapshot=period.period==='day'&&(!period.anchor||period.anchor===today)?
