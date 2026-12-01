@@ -11,6 +11,17 @@
 - IA não inventa preço, produto, desconto ou permissão.
 
 ## Base
+
+### Conexão C08 com FM Command
+
+O contrato `atendevendeia.command.read.v1` oferece leitura autenticada de saúde,
+assinaturas locais e uso cognitivo persistido. A implementação em `src/command`
+fica desabilitada por padrão, usa bindings privados por fonte/empresa/produto,
+HMAC nos dois sentidos e reserva durável de nonce. Não substitui a autenticação
+Firebase nem concede licença, quota ou autoridade financeira. A especificação
+de bytes assinados, DTOs, limites e aceite está em
+[COMMAND_C08_READ_INTEGRATION.md](COMMAND_C08_READ_INTEGRATION.md).
+
 ```ts
 interface TenantContext {
   tenantId: string;
