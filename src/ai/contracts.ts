@@ -24,6 +24,8 @@ export interface AIRequest {
   temperature?: number;
   maxOutputTokens?: number;
   metadata?: Record<string, unknown>;
+  /** Internal server identity; not accepted from model output or HTTP body. */
+  quotaScope?:{operationId:string;unitId?:string};
 }
 
 export interface AIResponse {

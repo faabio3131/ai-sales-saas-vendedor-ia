@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { createErrorResult } from '../infrastructure/errors';
+import { ApplicationError,createErrorResult } from '../infrastructure/errors';
+import type {CognitiveQuotaPort} from './quota';
+import type {QuotaOperation} from '../plans/quotaModel';
 import type { Result } from '../types/contracts';
 import type { AIRouterInterface, AIProviderInterface, AICapability, AIRequest, AIResponse } from './contracts';
 import { estimateModelCost } from './cognitiveFinops';
@@ -14,6 +16,7 @@ export interface CognitiveRouterOptions {
   meterTimeoutMs?:number;
   maxMeterInflight?:number;
   priceSnapshots?: readonly AIPriceSnapshot[];
+  quota?:CognitiveQuotaPort;
   now?: () => number;
 }
 interface ProviderState {
@@ -33,6 +36,7 @@ export class ResilientAIRouter implements AIRouterInterface {
   private readonly cooldownMs:number;
   private readonly clock:()=>number;
   private readonly meter?:CognitiveMeteringSink;
+  private readonly quota?:CognitiveQuotaPort;
   private readonly prices:readonly AIPriceSnapshot[];
   private readonly meterTimeoutMs:number;
   private readonly maxMeterInflight:number;
@@ -57,7 +61,7 @@ export class ResilientAIRouter implements AIRouterInterface {
     this.threshold=Math.max(1,Math.min(20,opts.failureThreshold??3));
     this.cooldownMs=Math.max(1000,Math.min(300000,opts.cooldownMs??30000));
     this.clock=opts.now??Date.now;
-    this.meter=opts.meter;
+    this.meter=opts.meter;this.quota=opts.quota;
     this.meterTimeoutMs=Math.max(10,Math.min(1000,opts.meterTimeoutMs??100));
     this.maxMeterInflight=Math.max(1,Math.min(100,opts.maxMeterInflight??16));
     this.prices=opts.priceSnapshots??[];
@@ -114,6 +118,9 @@ export class ResilientAIRouter implements AIRouterInterface {
     if(!candidates.length)return createErrorResult('PROVIDER','AI_CAPABILITY_UNAVAILABLE','AI capability is unavailable.',false);
     const req={...request,tenantId:request.tenantId.trim()};
     let fallbackUsed=false;
+    let admission:QuotaOperation|undefined;
+    const unknown=()=>createErrorResult<AIResponse>('INTERNAL','AI_USAGE_RECONCILIATION_REQUIRED','AI usage requires reconciliation.',false);
+    const finishUnknown=async()=>{if(this.quota&&admission)try{await this.quota.finish(admission,'UNKNOWN');}catch{/* Durable reservation remains held. */}};
     for(const provider of candidates) {
       const state=this.state.get(provider.id)!;
       const started=this.clock();
@@ -126,6 +133,9 @@ export class ResilientAIRouter implements AIRouterInterface {
         fallbackUsed=true;continue;
       }
       state.inflight++;
+      if(this.quota){try{admission??=await this.quota.reserve(req);await this.quota.begin(admission,eventBase);}
+        catch(error){state.inflight--;state.halfOpenProbe=false;await finishUnknown();if(error instanceof ApplicationError)return createErrorResult(error.category,error.code,error.message,false);return unknown();}}
+
       let timer:ReturnType<typeof setTimeout>|undefined;
       let timedOut=false;
       try {
@@ -146,22 +156,27 @@ export class ResilientAIRouter implements AIRouterInterface {
         }
         this.success(state);
         const output=result.data;
-        await this.record({
+        const event:CognitiveMeteringEvent={
           ...eventBase,model:output.model,outcome:'SUCCESS',
           latencyMs:Math.max(0,this.clock()-started),
           inputTokens:output.inputTokens,outputTokens:output.outputTokens,
           cost:estimateModelCost(provider.id,output.model,output,this.prices),
-        });
+        };
+        if(this.quota&&admission){try{await this.quota.record(admission,event);await this.quota.finish(admission,'CONSUMED');}catch{return unknown();}}
+        else await this.record(event);
         return result;
       } catch {
         this.failure(state);
-        await this.record({
+        const event:CognitiveMeteringEvent={
           ...eventBase,model:'unknown',outcome:timedOut?'TIMEOUT':'FAILED',
           latencyMs:Math.max(0,this.clock()-started),cost:{status:'UNKNOWN'},
-        });
+        };
+        if(this.quota&&admission){try{await this.quota.record(admission,event);}catch{await finishUnknown();return unknown();}}
+        else await this.record(event);
         fallbackUsed=true;
       } finally {if(timer)clearTimeout(timer);}
     }
+    await finishUnknown();
     return createErrorResult('PROVIDER','AI_PROVIDER_UNAVAILABLE','All available AI routes failed.',true);
   }
 }

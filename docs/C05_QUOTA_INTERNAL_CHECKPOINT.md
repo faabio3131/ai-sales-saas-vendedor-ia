@@ -7,3 +7,6 @@ Gate: limites, concorrência em emulator, replay, isolamento, suspensão, corrup
 
 ## Integração local de atividades
 Follow-up: cada tentativa efetivamente registrada (COMPLETED/RETRY/FAILED) consome uma unidade no commit da atualização CAS; agendamento e cancelamento não consomem. Recovery: a preparação de uma nova ação consome uma unidade no mesmo commit da ação, tanto no operador quanto no worker T07; não há envio novo. Replays existentes preservados. Unidade apenas quando conhecida pelo caminho autorizado; legado sem atribuição permanece sem unitId. Estas semânticas de contagem são decisões técnicas propostas para a candidata, sujeitas à revisão do Diretor; não alteram preço nem contratos pagos.
+
+## Roteador multimodelo
+Runtime e smoke dedicados instalam FirestoreCognitiveQuota por padrão, sem flag de bypass. Reserva antes da primeira tentativa, registro STARTED antes de cada provedor, evento de metering no commit de finalização. Fallback conta tentativas internas separadas, não nova ação lógica. Rechecagem de assinatura/limite/período, replay bloqueia novo envio, falha de persistência impede chamadas seguintes. Capacidade retida em caso incerto. Sem prompts ou segredos persistidos. Snapshot de preço, reconciliação operacional, testes e contraparte Command/UI ainda precisam fechamento.

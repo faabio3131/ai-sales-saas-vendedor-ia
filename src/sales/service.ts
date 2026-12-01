@@ -5,6 +5,7 @@ import { PolicyEngine } from '../policies/policyEngine';
 import { TenantContext } from '../types/contracts';
 import { AutonomyMode, PolicyEngineInterface, SalesDecision } from './contracts';
 import { SalesEngine } from './engine';
+import {aiQuotaIdentity} from '../ai/quota';
 
 export interface AutonomyResolver {
   resolve(tenantId: string): Promise<AutonomyMode>;
@@ -59,6 +60,7 @@ export class SalesDecisionService {
       nextAction: lead.nextAction,
       confidence: lead.confidence,
       autonomyMode,
+      quotaOperationId:aiQuotaIdentity('sales',context.userId??'',context.requestId,lead.id,opportunityId??''),
     });
     if (!result.ok || !result.data) {
       throw new ApplicationError({

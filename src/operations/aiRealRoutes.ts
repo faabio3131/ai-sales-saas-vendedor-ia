@@ -1,3 +1,4 @@
+import {aiQuotaIdentity} from '../ai/quota';
 import { Request, Response } from 'express';
 import {runGeminiOperationalSmoke} from './geminiOperationalSmoke';
 import { ApplicationError } from '../infrastructure/errors';
@@ -29,6 +30,6 @@ export async function aiRealSmokeHandler(req: Request, res: Response): Promise<v
     });
   }
 
-  const report=await runGeminiOperationalSmoke(tenant.tenantId);
+  const report=await runGeminiOperationalSmoke(tenant.tenantId,undefined,aiQuotaIdentity('smoke',tenant.userId??'',tenant.requestId));
   res.status(200).json({ok:true,data:report});
 }

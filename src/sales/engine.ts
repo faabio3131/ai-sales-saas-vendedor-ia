@@ -73,6 +73,7 @@ export class SalesEngine implements SalesEngineInterface {
             nextAction: context.nextAction,
           }),
           responseSchema: { action: SALES_ACTIONS, reason: 'string', confidence: 'number 0..1?' },
+          ...(context.quotaOperationId?{quotaScope:{operationId:context.quotaOperationId}}:{}),
           metadata: { source: 'BLK-090_SALES_ENGINE' },
         });
         const suggestion = aiResult.ok && aiResult.data ? validateAiSuggestion(aiResult.data.structuredData) : null;

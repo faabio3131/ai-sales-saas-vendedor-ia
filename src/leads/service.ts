@@ -1,3 +1,4 @@
+import {aiQuotaIdentity} from '../ai/quota';
 import { randomUUID } from 'crypto';
 import { AIRouterInterface } from '../ai/contracts';
 import { ConversationRepository } from '../conversations/contracts';
@@ -152,6 +153,7 @@ export class LeadService {
       systemInstructions: 'Extract only supported commercial lead signals. Never invent price, product, budget or permission.',
       input: { conversationId: conversation.id, customerId: conversation.customerId },
       responseSchema: { interest: 'string?', purchaseIntent: 'string?', urgency: 'string?', budgetMinor: 'integer?', objection: 'string?', sentiment: 'string?', nextAction: 'string?', confidence: 'number 0..1?' },
+      quotaScope:{operationId:aiQuotaIdentity('lead',context.userId??'',context.requestId,conversation.id)},
       metadata: { source: 'BLK-080_LEAD_INTELLIGENCE' },
     });
     if (!result.ok || !result.data) {
