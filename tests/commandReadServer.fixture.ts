@@ -11,6 +11,7 @@ import {join,relative,resolve} from 'node:path';
 import {getFirestore,type CollectionReference} from 'firebase-admin/firestore';
 import {deleteApp} from 'firebase-admin/app';
 import {ensureFirebaseAdminApp} from '../src/infrastructure/firebaseAdmin';
+import {reserveUsageInTransaction} from '../src/plans/quotaFirestore';
 import {createCommandReadRouter} from '../src/command/router';
 import {COMMAND_BINDINGS_SCHEMA,COMMAND_READ_PATH,type CommandReadBinding} from '../src/command/contracts';
 
@@ -54,6 +55,7 @@ for(const [name,tenantId] of Object.entries(manifest.local_tenants)){
  await seed('orders','order_'+tenantId,{id:'order_'+tenantId,tenantId,status:'DRAFT',totalMinor:456789,privateNote:'C08_PRIVATE_ORDER'});
  await seed('payments','payment_'+tenantId,{id:'payment_'+tenantId,tenantId,status:'CONFIRMED',amountMinor:456789,privateNote:'C08_PRIVATE_PAYMENT'});
 }
+await db.runTransaction(tx=>reserveUsageInTransaction(db,tx,{tenantId:manifest.local_tenants.alpha,metric:'aiActions',operationId:'c05-cross-runtime-fixture',amount:7000,state:'CONSUMED'},now));
 async function usage(id:string,tenantId:string,extra:Record<string,unknown>){
  await seed('cognitiveUsageEvents',id,{tenantId,requestId:'C08_PRIVATE_REQUEST',capability:'FAST_CHAT',provider:'gemini',model:'c08-gemini',
   outcome:'SUCCESS',occurredAt:iso(-60000),inputTokens:100,outputTokens:40,cost:{status:'UNKNOWN'},privatePrompt:'C08_PRIVATE_PROMPT',...extra});
