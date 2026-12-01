@@ -34,7 +34,7 @@ export class FeatureEntitlementService implements FeatureEntitlementServiceInter
 }
 
 export class UsageService {
-  constructor(private readonly usage: UsageRepository, private readonly entitlements: FeatureEntitlementServiceInterface, private readonly now:()=>string=()=>new Date().toISOString()) {}
+  constructor(private readonly usage: UsageRepository, _entitlements: FeatureEntitlementServiceInterface, private readonly now:()=>string=()=>new Date().toISOString()) {}
 
   async get(tenantId:string, metric:string, periodKey:string): Promise<UsageCounter | null> {
     return this.usage.find(tenantId, metric, periodKey);
