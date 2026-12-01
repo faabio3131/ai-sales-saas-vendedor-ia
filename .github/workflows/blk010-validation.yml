@@ -379,6 +379,7 @@ jobs:
           run_fresh t12 npm test -- tests/t12FirestoreEmulator.test.ts
           run_fresh t13-workspace npm test -- tests/activityWorkspaceFirestore.test.ts tests/commercialOperationsFirestore.test.ts tests/revenueExpansionFirestore.test.ts tests/governanceWorkspaceFirestore.test.ts
           run_fresh command-c08 npm test -- tests/commandReadFirestore.test.ts
+          run_fresh command-c04 npm test -- tests/commandLicenseFirestore.test.ts
           run_fresh t13-recovery npm test -- tests/t13RecoveryFirestoreEmulator.test.ts
           run_fresh t13-evolution npm test -- tests/t13EvolutionFirestoreEmulator.test.ts --coverage --coverage.provider=v8 --coverage.include='src/channels/evolution*.ts' --coverage.reporter=json-summary --coverage.reportsDirectory=coverage/evolution-emulator
           node scripts/t13CoverageGate.mjs --evolution-emulator coverage/evolution-emulator/coverage-summary.json

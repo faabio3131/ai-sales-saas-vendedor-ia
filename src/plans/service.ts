@@ -1,6 +1,6 @@
 import { ApplicationError } from '../infrastructure/errors';
 import { FeatureEntitlementServiceInterface, SubscriptionRepository, UsageRepository } from './contracts';
-import { getPlanDefinition } from './catalog';
+import { getSubscriptionPlanDefinition } from './versionedCatalog';
 import { FeatureCode, PlanDefinition, UsageCounter } from './model';
 
 export class FeatureEntitlementService implements FeatureEntitlementServiceInterface {
@@ -17,7 +17,9 @@ export class FeatureEntitlementService implements FeatureEntitlementServiceInter
 
   async getPlan(tenantId: string): Promise<PlanDefinition> {
     const subscription = await this.activeSubscription(tenantId);
-    return getPlanDefinition(subscription.planCode);
+    const plan = getSubscriptionPlanDefinition(subscription);
+    if (!plan) throw new ApplicationError({ category:'FORBIDDEN', code:'SUBSCRIPTION_CATALOG_INVALID', message:'Subscription catalog reference is invalid.' });
+    return plan;
   }
 
   async canUse(tenantId: string, feature: FeatureCode): Promise<boolean> {
@@ -27,7 +29,9 @@ export class FeatureEntitlementService implements FeatureEntitlementServiceInter
 
   async getLimits(tenantId: string): Promise<Record<string, number>> {
     const subscription = await this.activeSubscription(tenantId);
-    return { ...getPlanDefinition(subscription.planCode).limits, ...(subscription.effectiveLimits ?? {}) };
+    const plan = getSubscriptionPlanDefinition(subscription);
+    if (!plan) throw new ApplicationError({ category:'FORBIDDEN', code:'SUBSCRIPTION_CATALOG_INVALID', message:'Subscription catalog reference is invalid.' });
+    return { ...plan.limits, ...(subscription.effectiveLimits ?? {}) };
   }
 }
 

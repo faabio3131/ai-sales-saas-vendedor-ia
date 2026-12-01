@@ -7,7 +7,7 @@ import {attendanceHash,attendanceIds,assertAttendanceJob,contactCommand,corePaym
 import type {Customer} from '../customers/model';
 import type {Conversation,Message} from '../conversations/model';
 import type {Subscription} from '../plans/model';
-import {getPlanDefinition} from '../plans/catalog';
+import {planAllows} from '../retail/plan';
 import {mergeEvolutionRisks} from '../governance/risk';
 import {receiptId} from '../governance/validation';
 import {recoveryConsentCommand,recoveryConsentUpdate} from './evolutionRecoveryConsent';
@@ -186,10 +186,7 @@ export class FirestoreEvolutionAttendanceStore implements AttendanceStore{
     await new FirestoreEvolutionContextReader(this.db).requireMemoryVersion(j,reply.memoryVersion,authorization.profile,now,tx);
    }
    const plan=sub.data() as Subscription|undefined;
-   if(!plan||plan.tenantId!==j.tenantId||plan.status!=='ACTIVE'||
-    !(Date.parse(plan.periodStart)<=now&&Date.parse(plan.periodEnd)>now)||
-    !['BASIC','STANDARD','PRO','PREMIUM'].includes(plan.planCode)||
-    !getPlanDefinition(plan.planCode).features.includes('AI_CHAT'))return 'SUPPRESSED';
+   if(!planAllows(plan,j.tenantId,now,'AI_CHAT'))return 'SUPPRESSED';
    if(b.get('leaseUntil')>now||b.get('outboundLeaseId'))return 'DEFERRED';
    // A CORE_CONFIRM candidate has no sendable text until the transaction commits.
    if((reply.source==='CORE_CONFIRM'||reply.source==='CORE_PAYMENT')&&!this.coreDraft)throw bad();

@@ -1,6 +1,6 @@
-import {closeSync,constants,fstatSync,openSync,readSync} from 'node:fs';
 import {isAbsolute,normalize} from 'node:path';
 import {createHash,createHmac,timingSafeEqual} from 'node:crypto';
+import {readPrivateControlFile} from '../infrastructure/privateControlFile';
 import {COMMAND_BINDINGS_SCHEMA,COMMAND_READ_KINDS,COMMAND_READ_LIMITS,COMMAND_READ_PATH,COMMAND_READ_SCHEMA,COMMAND_REQUEST_SIGNATURE_DOMAIN,COMMAND_RESPONSE_SIGNATURE_DOMAIN,type CommandReadBinding,type CommandReadKind,type CommandReadRequest} from './contracts';
 
 export class CommandReadError extends Error {
@@ -15,25 +15,7 @@ export function commandIso(v:unknown):v is string {
 }
 const exact=(o:Record<string,unknown>,keys:readonly string[])=>Object.keys(o).length===keys.length&&keys.every(k=>Object.hasOwn(o,k));
 
-/** A bounded descriptor read, private ownership/mode and no final symlink.
- * Neither parse errors nor paths/file contents are exposed to callers. */
-function privateFile(path:unknown,min:number,max:number):string {
- if(typeof path!=='string'||!isAbsolute(path)||normalize(path)!==path||path.length>4096||process.platform==='win32'||!constants.O_NOFOLLOW||!constants.O_NONBLOCK)
-  return commandFailure('COMMAND_READ_CONFIGURATION_INVALID');
- let fd:number;
- try{fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);}catch{return commandFailure('COMMAND_READ_CONFIGURATION_INVALID');}
- try{
-  const before=fstatSync(fd),privateMode=[0o400,0o600].includes(before.mode&0o777);
-  if(!before.isFile()||!privateMode||before.nlink!==1||typeof process.getuid!=='function'||before.uid!==process.getuid()||before.size<min||before.size>max)
-   return commandFailure('COMMAND_READ_CONFIGURATION_INVALID');
-  const buffer=Buffer.alloc(max+1);let bytes=0;
-  while(bytes<buffer.length){const n=readSync(fd,buffer,bytes,buffer.length-bytes,bytes);if(n===0)break;bytes+=n;}
-  const after=fstatSync(fd);
-  if(bytes<min||bytes>max||bytes!==before.size||after.size!==before.size||after.mtimeMs!==before.mtimeMs||after.ctimeMs!==before.ctimeMs||after.nlink!==1||after.mode!==before.mode||after.uid!==before.uid)
-   return commandFailure('COMMAND_READ_CONFIGURATION_INVALID');
-  return new TextDecoder('utf-8',{fatal:true}).decode(buffer.subarray(0,bytes));
- }catch{return commandFailure('COMMAND_READ_CONFIGURATION_INVALID');}finally{closeSync(fd);}
-}
+const privateFile=(path:unknown,min:number,max:number)=>readPrivateControlFile(path,min,max,()=>commandFailure('COMMAND_READ_CONFIGURATION_INVALID'));
 function privateSecret(path:string):string {
  const value=privateFile(path,32,COMMAND_READ_LIMITS.maxSecretBytes+1).trim();
  if(value.length<32||value.length>COMMAND_READ_LIMITS.maxSecretBytes||!/^[\x21-\x7e]+$/.test(value))return commandFailure('COMMAND_READ_CONFIGURATION_INVALID');
