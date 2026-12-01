@@ -22,7 +22,7 @@ export interface CommandLicensePlanBinding {
  local_plan_code:CommandLicensePlanCode;catalog_version:string;catalog_sha256:string;
 }
 export interface CommandLicensePrincipal {tenant:string;product:string;source:string;keyId:string;generation:number;}
-export interface CommandLicenseIdentity {tenant:string;product:string;source:string;keyId:string;timestamp:string;nonce:string;signature:string;}
+export interface CommandLicenseIdentity {tenant:string;product:string;source:string;keyId:string;generation:number;timestamp:string;nonce:string;signature:string;}
 export interface CommandLicenseApplyRequest {
  schema_version:typeof COMMAND_LICENSE_APPLY_SCHEMA;product_code:'ATENDEVENDEIA';command_id:string;scope:CommandLicenseScope;
  license_id:string;revision:number;expected_revision:number;expected_projection_sha256:string|null;plan_binding:CommandLicensePlanBinding;
@@ -142,7 +142,7 @@ export function parseCommandLicenseReceiptBody(raw:Buffer):CommandLicenseReceipt
 export function commandLicensePath(kind:CommandLicenseKind):string {return kind==='apply'?COMMAND_LICENSE_APPLY_PATH:COMMAND_LICENSE_RECEIPT_PATH;}
 export function commandLicenseRequestSignature(secret:string,kind:CommandLicenseKind,identity:Omit<CommandLicenseIdentity,'signature'>,raw:Buffer):string {
  const domain=kind==='apply'?'ATENDEVENDEIA-COMMAND-LICENSE-APPLY-V1':'ATENDEVENDEIA-COMMAND-LICENSE-RECEIPT-V1';
- return createHmac('sha256',Buffer.from(secret,'utf8')).update([domain,'POST',commandLicensePath(kind),identity.tenant,identity.product,identity.source,identity.keyId,identity.timestamp,identity.nonce,commandLicenseSha256(raw)].join('\n'),'utf8').digest('hex');
+ return createHmac('sha256',Buffer.from(secret,'utf8')).update([domain,'POST',commandLicensePath(kind),identity.tenant,identity.product,identity.source,identity.keyId,String(identity.generation),identity.timestamp,identity.nonce,commandLicenseSha256(raw)].join('\n'),'utf8').digest('hex');
 }
 export function commandLicenseResponseSignature(secret:string,kind:CommandLicenseKind,nonce:string,status:number,raw:Buffer):string {
  const domain=kind==='apply'?'ATENDEVENDEIA-COMMAND-LICENSE-APPLY-RESPONSE-V1':'ATENDEVENDEIA-COMMAND-LICENSE-RECEIPT-RESPONSE-V1';

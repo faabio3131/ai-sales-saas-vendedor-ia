@@ -108,7 +108,10 @@ describe('C04 private key registry and request authentication',()=>{
   f.binding.generation=2;f.save();const after=f.resolver.resolve(golden.identity);
   expect(after.fingerprint).not.toBe(before.fingerprint);
   expect(after.bindingId).toBe(before.bindingId);
-  expect(()=>authenticateCommandLicense(after,'apply',{...golden.identity,signature:golden.request_hmac_sha256},raw,now)).not.toThrow();
+  expect(()=>authenticateCommandLicense(after,'apply',{...golden.identity,signature:golden.request_hmac_sha256},raw,now)).toThrow('COMMAND_LICENSE_AUTH_DENIED');
+  const rotated={...golden.identity,generation:2};
+  expect(()=>authenticateCommandLicense(after,'apply',{...rotated,signature:golden.request_hmac_sha256},raw,now)).toThrow('COMMAND_LICENSE_AUTH_DENIED');
+  expect(()=>authenticateCommandLicense(after,'apply',{...rotated,signature:commandLicenseRequestSignature(golden.fixture_key,'apply',rotated,raw)},raw,now)).not.toThrow();
  });
  it('refuses a private file through a symlinked ancestor',()=>{
   const f=fixture(),alias=join(f.folder,'ancestor');symlinkSync(f.folder,alias);
@@ -139,8 +142,9 @@ describe('C04 private key registry and request authentication',()=>{
   read.keyId='c08-read-only';read.secretFile=f.binding.secretFile;save();expect(()=>resolver.resolve(golden.identity)).toThrow('COMMAND_LICENSE_CONFIGURATION_INVALID');
  });
  it('denies ambiguous or malformed authentication headers',()=>{
-  const headers={'x-fm-command-tenant':golden.identity.tenant,'x-fm-command-product':golden.identity.product,'x-fm-command-source':golden.identity.source,'x-fm-command-key-id':golden.identity.keyId,'x-fm-command-timestamp':golden.identity.timestamp,'x-fm-command-nonce':golden.identity.nonce,'x-fm-command-signature':golden.request_hmac_sha256};
+  const headers={'x-fm-command-tenant':golden.identity.tenant,'x-fm-command-product':golden.identity.product,'x-fm-command-source':golden.identity.source,'x-fm-command-key-id':golden.identity.keyId,'x-fm-command-generation':String(golden.identity.generation),'x-fm-command-timestamp':golden.identity.timestamp,'x-fm-command-nonce':golden.identity.nonce,'x-fm-command-signature':golden.request_hmac_sha256};
   expect(parseCommandLicenseIdentity(headers).nonce).toBe(golden.identity.nonce);
+  for(const generation of ['','0','01','1.0','9007199254740992'])expect(()=>parseCommandLicenseIdentity({...headers,'x-fm-command-generation':generation})).toThrow();
   expect(()=>parseCommandLicenseIdentity({...headers,'x-fm-command-tenant':[golden.identity.tenant,golden.identity.tenant]})).toThrow();
   expect(()=>parseCommandLicenseIdentity({...headers,'x-fm-command-timestamp':'0'+golden.identity.timestamp})).toThrow();
  });

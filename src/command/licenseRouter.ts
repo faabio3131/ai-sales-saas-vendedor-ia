@@ -38,7 +38,7 @@ export function createCommandLicenseRouter(options:CommandLicenseRouterOptions={
   attempts.set(res,{kind,identity,authority,raw});
   const request=kind==='apply'?parseCommandLicenseApplyBody(raw):parseCommandLicenseReceiptBody(raw);
   if(request.scope.command_tenant_id!==identity.tenant||request.scope.command_product_id!==identity.product||request.scope.command_source_id!==identity.source)licenseFailure('COMMAND_LICENSE_SCOPE_DENIED',403);
-  const principal:CommandLicensePrincipal={tenant:identity.tenant,product:identity.product,source:identity.source,keyId:identity.keyId,generation:authority.binding.generation};
+  const principal:CommandLicensePrincipal={tenant:identity.tenant,product:identity.product,source:identity.source,keyId:identity.keyId,generation:identity.generation};
   let expired=false,timer:ReturnType<typeof setTimeout>|undefined;
   const assertCurrentAuthority=()=>{
    if(expired)licenseFailure('COMMAND_LICENSE_UNAVAILABLE');

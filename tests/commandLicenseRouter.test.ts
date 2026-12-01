@@ -40,9 +40,9 @@ async function harness(options:{enabled?:boolean;timeout?:number;repository?:Com
  cleanup.push(async()=>{server.closeAllConnections();await new Promise<void>((resolve,reject)=>server.close(e=>e?reject(e):resolve()));rmSync(directory,{recursive:true,force:true});});
  const request=licenseRequest(structuredClone(scope));
  function signed(body:unknown=request,options:{kind?:CommandLicenseKind;nonce?:string;timestamp?:number;raw?:Buffer;identity?:Partial<CommandLicenseIdentity>;signature?:string}={}){
-  const kind=options.kind??'apply',raw=options.raw??Buffer.from(JSON.stringify(body),'utf8'),identity={tenant:scope.command_tenant_id,product:scope.command_product_id,source:scope.command_source_id,keyId:'license_key_fixture',timestamp:String(options.timestamp??Math.floor(licenseNow/1000)),nonce:options.nonce??randomBytes(16).toString('hex'),...options.identity};
+  const kind=options.kind??'apply',raw=options.raw??Buffer.from(JSON.stringify(body),'utf8'),identity={tenant:scope.command_tenant_id,product:scope.command_product_id,source:scope.command_source_id,keyId:'license_key_fixture',generation:registry.bindings[0].generation,timestamp:String(options.timestamp??Math.floor(licenseNow/1000)),nonce:options.nonce??randomBytes(16).toString('hex'),...options.identity};
   const signature=options.signature??commandLicenseRequestSignature(secret,kind,identity,raw);
-  return {kind,raw,identity,headers:{'content-type':'application/json','x-fm-command-tenant':identity.tenant,'x-fm-command-product':identity.product,'x-fm-command-source':identity.source,'x-fm-command-key-id':identity.keyId,'x-fm-command-timestamp':identity.timestamp,'x-fm-command-nonce':identity.nonce,'x-fm-command-signature':signature}};
+  return {kind,raw,identity,headers:{'content-type':'application/json','x-fm-command-tenant':identity.tenant,'x-fm-command-product':identity.product,'x-fm-command-source':identity.source,'x-fm-command-key-id':identity.keyId,'x-fm-command-generation':String(identity.generation),'x-fm-command-timestamp':identity.timestamp,'x-fm-command-nonce':identity.nonce,'x-fm-command-signature':signature}};
  }
  async function send(input=signed(),options:{path?:string;method?:string;headers?:Record<string,string>}={}){
   const method=options.method??'POST',path=options.path??(input.kind==='apply'?COMMAND_LICENSE_APPLY_PATH:COMMAND_LICENSE_RECEIPT_PATH),response=await fetch(origin+path,{method,headers:{...input.headers,...options.headers},...(method==='GET'?{}:{body:new Uint8Array(input.raw).buffer})}),raw=Buffer.from(await response.arrayBuffer());
@@ -81,8 +81,17 @@ describe('C04 signed HTTP boundary',()=>{
   const h=await harness(),captured=h.signed();expect((await h.send(captured)).status).toBe(200);
   h.registry.bindings[0].generation=2;h.save();
   const binding=h.memory.tenants.get(h.scope.local_tenant_id)!.binding as CommandLicenseWriteBinding;binding.generation=2;binding.version++;
-  const replay=await h.send(captured);expect(replay.status).toBe(409);expect(replay.body.error.code).toBe('COMMAND_LICENSE_REPLAY_DENIED');expect(h.applySpy).toHaveBeenCalledTimes(1);
+  const replay=await h.send(captured);expect(replay.status).toBe(401);expect(h.applySpy).toHaveBeenCalledTimes(1);
+  const resigned=await h.send(h.signed(h.request,{nonce:captured.identity.nonce}));expect(resigned.status).toBe(409);expect(resigned.body.error.code).toBe('COMMAND_LICENSE_REPLAY_DENIED');
   const fresh=await h.send(h.signed());expect(fresh.status).toBe(200);expect(fresh.body.data.outcome).toBe('ALREADY_APPLIED');expect(h.memory.writes).toBe(1);
+ });
+ it('rejects an unconsumed envelope from a revoked generation after reactivation',async()=>{
+  const h=await harness(),captured=h.signed();
+  const binding=h.memory.tenants.get(h.scope.local_tenant_id)!.binding as CommandLicenseWriteBinding;
+  binding.enabled=false;binding.version++;
+  h.registry.bindings[0].generation=2;h.save();binding.generation=2;binding.enabled=true;binding.version++;
+  expect((await h.send(captured)).status).toBe(401);expect(h.nonceSpy).not.toHaveBeenCalled();expect(h.memory.writes).toBe(0);
+  expect((await h.send(h.signed())).status).toBe(200);expect(h.memory.writes).toBe(1);
  });
  it('returns an authenticated conflict for same command id with changed immutable bytes',async()=>{
   const h=await harness();await h.send();const changed={...h.request,settlement_reference:{...h.request.settlement_reference,decision_id:'changed_decision'}};

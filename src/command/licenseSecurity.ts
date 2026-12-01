@@ -59,8 +59,7 @@ export class CommandLicenseBindingResolver {
    const secret=readSecret(b.secretFile),secretHash=commandLicenseSha256(secret);
    if(secrets.has(secretHash)||readSecrets.has(secretHash))return licenseFailure('COMMAND_LICENSE_CONFIGURATION_INVALID');secrets.add(secretHash);
    if(b.keyId===identity.keyId&&b.commandTenantId===identity.tenant&&b.commandProductId===identity.product&&b.commandSourceId===identity.source){
-    // A generation change does not change the signed request bytes. Keeping the
-    // nonce namespace stable prevents replay when the same key ID is retained.
+    // Generation is authenticated separately; keep nonce namespace stable across rotations.
     selected={binding:b,secret,fingerprint:commandLicenseSha256(commandLicenseCanonicalJson(b)+'\0'+secret),bindingId:commandLicenseSha256(commandLicenseCanonicalJson([b.commandTenantId,b.commandProductId,b.commandSourceId,b.keyId]))};
    }
   }
@@ -69,14 +68,14 @@ export class CommandLicenseBindingResolver {
 }
 export function parseCommandLicenseIdentity(headers:Record<string,string|string[]|undefined>):CommandLicenseIdentity {
  const get=(key:string)=>{const value=headers['x-fm-command-'+key];return typeof value==='string'?value:'';};
- const identity={tenant:get('tenant'),product:get('product'),source:get('source'),keyId:get('key-id'),timestamp:get('timestamp'),nonce:get('nonce'),signature:get('signature')};
- if(![identity.tenant,identity.product,identity.source,identity.keyId].every(licenseId)||!/^\d{1,12}$/.test(identity.timestamp)||String(Number(identity.timestamp))!==identity.timestamp||
+ const identity={tenant:get('tenant'),product:get('product'),source:get('source'),keyId:get('key-id'),generation:Number(get('generation')),timestamp:get('timestamp'),nonce:get('nonce'),signature:get('signature')};
+ if(!licenseVersion(identity.generation)||String(identity.generation)!==get('generation')||![identity.tenant,identity.product,identity.source,identity.keyId].every(licenseId)||!/^\d{1,12}$/.test(identity.timestamp)||String(Number(identity.timestamp))!==identity.timestamp||
   !Number.isSafeInteger(Number(identity.timestamp))||!licenseNonce(identity.nonce)||!/^[a-f0-9]{64}$/.test(identity.signature))return licenseFailure('COMMAND_LICENSE_AUTH_DENIED',401);
  return identity;
 }
 export function authenticateCommandLicense(authority:CommandLicenseAuthority,kind:CommandLicenseKind,identity:CommandLicenseIdentity,raw:Buffer,now:number):void {
  const current=Math.floor(now/1000),seconds=Number(identity.timestamp);
- if(!Number.isSafeInteger(current)||seconds<current-300||seconds>current+30||authority.binding.keyId!==identity.keyId||authority.binding.commandTenantId!==identity.tenant||
+ if(!Number.isSafeInteger(current)||seconds<current-300||seconds>current+30||authority.binding.keyId!==identity.keyId||authority.binding.generation!==identity.generation||authority.binding.commandTenantId!==identity.tenant||
   authority.binding.commandProductId!==identity.product||authority.binding.commandSourceId!==identity.source)return licenseFailure('COMMAND_LICENSE_AUTH_DENIED',401);
  const expected=Buffer.from(commandLicenseRequestSignature(authority.secret,kind,identity,raw),'hex'),actual=Buffer.from(identity.signature,'hex');
  if(expected.length!==actual.length||!timingSafeEqual(expected,actual))return licenseFailure('COMMAND_LICENSE_AUTH_DENIED',401);

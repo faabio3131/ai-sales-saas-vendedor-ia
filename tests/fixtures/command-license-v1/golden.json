@@ -43,8 +43,9 @@
     "product": "c0400000-0000-4000-8000-000000000101",
     "source": "c0400000-0000-4000-8000-000000000201",
     "keyId": "license-c04-fixture-a",
+    "generation": 1,
     "timestamp": "1894665600",
     "nonce": "00112233445566778899aabbccddeeff"
   },
-  "request_hmac_sha256": "fba2be9b568a01f9c8a7925d18ab137ae14d8a1a3cd300ad5cd403afc52a3958"
+  "request_hmac_sha256": "6d8125134e33a45895d1c0c4fc7eef17169bb99dbabc63ec2e7529163b3c9e5f"
 }
