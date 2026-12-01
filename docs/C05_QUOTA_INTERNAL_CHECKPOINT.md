@@ -1,0 +1,6 @@
+# C05 — Consumo e quotas — candidata de engenharia
+CURRENT confirmado 01/12/2026: Atende main cafae3defed90f13adaafe782c4f67f99378d947, Command main a1e2579d2824b094fe2704901373ebc6f21eb08e. C04 bilateral integrada e CI pós-merge verde. Escopo C05, não C06/produção.
+
+Autoridades: subscriptions e catálogo C04, usageCounters por tenant/métrica/período. Novo registro de operação subordinado ao contador, sem segunda autoridade de limite. Reserva mensal UTC (formato YYYY-MM existente), assinatura/vigência e teto local na mesma transação. Operação estável por tenant/métrica/id; replay não concede novo consumo e mudança de escopo é conflito. Capacidade reservada não é devolvida automaticamente na incerteza. Marcadores persistentes 70/90/100 por tenant/métrica/mês; não são entrega externa de notificação. Limite zero bloqueia. Consulta de uso não contém custos internos. Contadores existentes preservados. Regras server-only cobrem as novas coleções.
+
+Gate: limites, concorrência em emulator, replay, isolamento, suspensão, corrupção, rollover. Esta fundação ainda não certifica call sites IA/follow-up/recovery, reconciliação de tentativas e custos, telemetria Command ou UI. Nenhuma cobrança, deploy, IAM ou credencial real. C06 permanece bloqueada até conclusão C05.

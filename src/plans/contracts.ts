@@ -1,4 +1,5 @@
 import { FeatureCode, PlanDefinition, Subscription, UsageCounter } from './model';
+import type {QuotaInput,QuotaReservation} from './quotaModel';
 
 export interface SubscriptionRepository {
   findByTenant(tenantId: string): Promise<Subscription | null>;
@@ -7,7 +8,7 @@ export interface SubscriptionRepository {
 
 export interface UsageRepository {
   find(tenantId: string, metric: string, periodKey: string): Promise<UsageCounter | null>;
-  upsert(counter: UsageCounter): Promise<UsageCounter>;
+  reserve(input:QuotaInput,clock?:()=>number):Promise<QuotaReservation>;
 }
 
 export interface FeatureEntitlementServiceInterface {
