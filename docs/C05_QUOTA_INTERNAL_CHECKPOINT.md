@@ -17,3 +17,6 @@ Painel administrativo na home reutiliza sessão/tenant e consulta somente contag
 
 ## Gate de segurança superveniente (2026-12-01)
 CI 46740070388 falhou no npm audit por websocket-driver 0.8.0 (GHSA-7487-9gcw-9w8w / GHSA-v674-7268-hvqh), avisos publicados no banco GitHub em 01/12. Versão corrigida 0.8.1 confirmada no registro oficial npm; alteração pontual de versão, resolved e integrity do lock, dependências e engines inalterados. CI deve verificar npm ci e audit novamente. Não desabilitar audit.
+
+## Reconciliação e execução operacional
+Worker isolado run:cognitive-quota-reconciliation, desabilitado por padrão até configuração autorizada. Reserva de IA tem prazo técnico de 15 minutos para reconciliação (não é prazo comercial); query limitada de 100 registros e transação por operação, preservando contador. Sucesso durable com evento metrado e todas tentativas encerradas permite CONSUMED; sem prova, UNKNOWN sem estorno, cobrança extra ou novo envio. Atestado de custos permanece estimativa/UNKNOWN; não há conciliação de fatura externa. Arquivo de preços usa leitura privada canônica C04. Smoke real exige tenant autorizado com assinatura ativa (COGNITIVE_SMOKE_TENANT_ID), sem exceção à quota. Não há ativação/scheduler ou configuração de produção nesta candidata.

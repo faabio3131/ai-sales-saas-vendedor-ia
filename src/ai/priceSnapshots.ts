@@ -1,11 +1,11 @@
-import {readFileSync,statSync} from 'node:fs';
+import {readPrivateControlFile} from '../infrastructure/privateControlFile';
 import type {AIPriceSnapshot} from './cognitiveFinops';
 /** Private deployment projection of approved FM pricing. No default prices,
  * no external lookup, no customer-controlled input, no inference of settlement. */
 export function loadAIPriceSnapshots(env:NodeJS.ProcessEnv):readonly AIPriceSnapshot[]{
  const path=env.COGNITIVE_PRICE_SNAPSHOTS_FILE?.trim();if(!path)return [];
- if(!statSync(path).isFile()||statSync(path).size>65536)throw Error('COGNITIVE_PRICE_SNAPSHOTS_INVALID');
- const parsed:unknown=JSON.parse(readFileSync(path,'utf8'));
+ const invalid=():never=>{throw Error('COGNITIVE_PRICE_SNAPSHOTS_INVALID');};
+ let parsed:unknown;try{parsed=JSON.parse(readPrivateControlFile(path,2,65536,invalid));}catch{return invalid();}
  if(!Array.isArray(parsed)||parsed.length>100)throw Error('COGNITIVE_PRICE_SNAPSHOTS_INVALID');
  const seen=new Set<string>(),ids=new Set<string>(),result:AIPriceSnapshot[]=[];
  for(const raw of parsed){

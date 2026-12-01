@@ -1,4 +1,4 @@
-import {QUOTA_METRICS,type QuotaReadTenant} from './quotaModel';
+import {AI_QUOTA_RECONCILE_AFTER_MS,QUOTA_METRICS,type QuotaReadTenant} from './quotaModel';
 import type {Firestore,Transaction} from 'firebase-admin/firestore';
 import type {Subscription,UsageCounter} from './model';
 import {assertActiveSubscription} from './service';
@@ -29,7 +29,7 @@ export async function reserveUsageInTransaction(db:Firestore,tx:Transaction,i:Qu
  const operation:QuotaOperation={id,tenantId:i.tenantId,metric:i.metric,operationId:i.operationId,amount:i.amount,state:i.state,...(i.unitId===undefined?{}:{unitId:i.unitId}),...(i.capability===undefined?{}:{capability:i.capability}),periodKey:p,createdAt:at,subscriptionId:sub.id,limit};
  const markers=quotaSummary(i.metric,counter.value,limit).thresholds.map(threshold=>({threshold,ref:db.collection('usageThresholds').doc(quotaOperationId({tenantId:i.tenantId,metric:i.metric,operationId:p+':'+threshold}))}));
  const prior=markers.length?await tx.getAll(...markers.map(m=>m.ref)):[];
- tx.set(ref,counter);tx.create(opRef,operation);
+ tx.set(ref,counter);tx.create(opRef,i.metric==='aiActions'&&i.state==='RESERVED'?{...operation,reconcileAfter:new Date(now+AI_QUOTA_RECONCILE_AFTER_MS).toISOString()}:operation);
  for(let n=0;n<markers.length;n++){const m=markers[n];if(!prior[n].exists)tx.create(m.ref,{id:m.ref.id,tenantId:i.tenantId,metric:i.metric,periodKey:p,threshold:m.threshold,used:counter.value,limit,occurredAt:at});}
  return {fresh:true,operation,counter};
 }

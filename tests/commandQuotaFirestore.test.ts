@@ -1,4 +1,5 @@
 import {describe,it,expect,vi} from 'vitest';
+import {reconcileStaleAIQuota} from '../src/ai/quotaReconciliation';
 import {FirestoreCognitiveQuota} from '../src/ai/quota';
 import {ResilientAIRouter} from '../src/ai/resilientRouter';
 import type {AIProviderInterface,AIRequest} from '../src/ai/contracts';
@@ -97,6 +98,35 @@ describe.skipIf(!enabled)('C05 metered provider admission and recovery boundarie
   const router=new ResilientAIRouter([first,fallback],{quota,now:()=>now});
   expect(await router.execute(request(h.tenantId,'unavailable'))).toMatchObject({ok:false,error:{code:'AI_USAGE_RECONCILIATION_REQUIRED'}});
   expect(first.generate).not.toHaveBeenCalled();expect(fallback.generate).not.toHaveBeenCalled();
+  expect(await h.repository.find(h.tenantId,'aiActions','2026-12')).toMatchObject({value:1});
+ },60000);
+});
+
+describe.skipIf(!enabled)('C05 stale reservation reconciliation',()=>{
+ it('retains capacity and never redispatches an unacknowledged attempt',async()=>{
+  const h=await setup(2),quota=new FirestoreCognitiveQuota(()=>h.db,()=>now);
+  const req:AIRequest={tenantId:h.tenantId,capability:'FAST_CHAT',input:'synthetic',quotaScope:{operationId:'crash',unitId:'main'}};
+  const op=await quota.reserve(req);
+  await quota.begin(op,{tenantId:h.tenantId,requestId:'attempt-crash',provider:'gemini',capability:'FAST_CHAT',occurredAt:new Date(now).toISOString(),fallbackUsed:false});
+  const before=await h.repository.find(h.tenantId,'aiActions','2026-12');
+  const cutoff=now+15*60_000;
+  await reconcileStaleAIQuota(h.db,cutoff);
+  const row=await h.db.collection('usageOperations').doc(op.id).get();
+  expect(row.data()).toMatchObject({resolution:'UNKNOWN',reconciled:true});
+  expect(row.get('reconcileAfter')).toBeUndefined();
+  expect(await h.repository.find(h.tenantId,'aiActions','2026-12')).toEqual(before);
+  await expect(quota.reserve(req)).rejects.toMatchObject({code:'AI_QUOTA_REPLAY_REQUIRES_RECONCILIATION'});
+  await expect(quota.begin(op,{tenantId:h.tenantId,requestId:'new-attempt',provider:'openai',capability:'FAST_CHAT',occurredAt:new Date(now).toISOString(),fallbackUsed:true})).rejects.toThrow();
+  await reconcileStaleAIQuota(h.db,cutoff+1000);
+  expect((await h.db.collection('usageOperations').doc(op.id).get()).data()).toEqual(row.data());
+ },60000);
+ it('reconciles a durable success without counting another action',async()=>{
+  const h=await setup(1),quota=new FirestoreCognitiveQuota(()=>h.db,()=>now);
+  const req:AIRequest={tenantId:h.tenantId,capability:'FAST_CHAT',input:'synthetic',quotaScope:{operationId:'ack-lost'}};
+  const op=await quota.reserve(req),attempt={tenantId:h.tenantId,requestId:'ack-'+randomUUID(),provider:'gemini',capability:'FAST_CHAT' as const,occurredAt:new Date(now).toISOString(),fallbackUsed:false};
+  await quota.begin(op,attempt);await quota.record(op,{...attempt,model:'fixture',outcome:'SUCCESS',latencyMs:1,cost:{status:'UNKNOWN'}});
+  await reconcileStaleAIQuota(h.db,now+15*60_000);
+  expect((await h.db.collection('usageOperations').doc(op.id).get()).data()).toMatchObject({resolution:'CONSUMED',reconciled:true});
   expect(await h.repository.find(h.tenantId,'aiActions','2026-12')).toMatchObject({value:1});
  },60000);
 });

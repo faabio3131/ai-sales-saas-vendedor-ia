@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {ApplicationError} from '../infrastructure/errors';
 import type {FeatureCode,UsageCounter} from './model';
 const definitions={aiActions:{limitKey:'aiActionsPerMonth',feature:'AI_CHAT'},followUps:{limitKey:'followUpsPerMonth',feature:'FOLLOW_UP'},recoveryActions:{limitKey:'recoveryActionsPerMonth',feature:'SALES_RECOVERY'}} as const satisfies Record<string,{limitKey:string;feature:FeatureCode}>;
+export const AI_QUOTA_RECONCILE_AFTER_MS=15*60_000;
 export type QuotaMetric=keyof typeof definitions;
 export const QUOTA_METRICS=['aiActions','followUps','recoveryActions'] as const satisfies readonly QuotaMetric[];
 export interface QuotaReadMetric {metric:QuotaMetric;used:number;limit:number|null;remaining:number|null;thresholds:readonly number[];blocked:boolean;}

@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
-import {getFirestore,type Firestore,type DocumentData} from 'firebase-admin/firestore';
+import {getFirestore,FieldValue,type Firestore,type DocumentData} from 'firebase-admin/firestore';
 import {ensureFirebaseAdminApp} from '../infrastructure/firebaseAdmin';
 import {assertActiveSubscription} from '../plans/service';
 import {resolveSubscriptionPlan,resolveSubscriptionLimits} from '../plans/versionedCatalog';
@@ -39,7 +39,7 @@ export class FirestoreCognitiveQuota implements CognitiveQuotaPort{
   await db.runTransaction(async tx=>{
    const [operation,subscription,counter]=await tx.getAll(ref,db.collection('subscriptions').doc(op.tenantId),db.collection('usageCounters').doc(quotaCounterId(op.tenantId,op.metric,op.periodKey)));
    const now=this.clock(),row=this.same(operation.data(),op),sub=assertActiveSubscription(subscription.data() as Subscription|undefined,op.tenantId,now);
-   if(row.resolution!==undefined||sub.id!==op.subscriptionId||quotaPeriod(now)!==op.periodKey||!resolveSubscriptionPlan(sub).features.includes('AI_CHAT'))return quotaError('AI_QUOTA_AUTHORITY_CHANGED');
+   if(row.resolution!==undefined||typeof row.reconcileAfter!=='string'||!Number.isFinite(Date.parse(row.reconcileAfter))||Date.parse(row.reconcileAfter)<=now||sub.id!==op.subscriptionId||quotaPeriod(now)!==op.periodKey||!resolveSubscriptionPlan(sub).features.includes('AI_CHAT'))return quotaError('AI_QUOTA_AUTHORITY_CHANGED');
    const value=validateQuotaCounter(counter.data() as UsageCounter,op.tenantId,op.metric,op.periodKey).value,limit=resolveSubscriptionLimits(sub).aiActionsPerMonth;
    if(!Number.isSafeInteger(limit)||limit<1||value>limit||value<1)return quotaError('USAGE_LIMIT_EXCEEDED','RATE_LIMIT');
    tx.create(ref.collection('attempts').doc(attempt.requestId),{...attempt,operationId:op.id,state:'STARTED',startedAt:new Date(now).toISOString()});
@@ -62,7 +62,7 @@ export class FirestoreCognitiveQuota implements CognitiveQuotaPort{
    const row=this.same((await tx.get(ref)).data(),op);
    if(row.resolution===resolution)return;
    if(row.resolution!==undefined)return quotaError('AI_QUOTA_RESOLUTION_CONFLICT','CONFLICT');
-   tx.update(ref,{resolution,resolvedAt:new Date(this.clock()).toISOString()});
+   tx.update(ref,{resolution,resolvedAt:new Date(this.clock()).toISOString(),reconcileAfter:FieldValue.delete()});
   });
  }
 }
