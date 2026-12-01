@@ -13,3 +13,7 @@ Runtime e smoke dedicados instalam FirestoreCognitiveQuota por padrão, sem flag
 
 ## Visão local e FinOps
 Painel administrativo na home reutiliza sessão/tenant e consulta somente contagem, teto, saldo e thresholds; não expõe custo/margem. Falha ou escopo divergente ficam indisponíveis, não zero. `COGNITIVE_PRICE_SNAPSHOTS_FILE` é projeção privada opcional dos preços aprovados pela FM, sem preço default ou consulta externa; snapshot inválido não é aceito. Estimativa USD em micro-unidades não equivale a valor efetivamente faturado pelo provedor. A falta de snapshot/token continua UNKNOWN. Testes sintéticos de fallback, suspensão, bloqueio, contagem e UI adicionados. Testes de recuperação anteriores exigiram atualização do simulador para getAll e ID de assinatura; não foram retiradas asserções.
+
+
+## Gate de segurança superveniente (2026-12-01)
+CI 46740070388 falhou no npm audit por websocket-driver 0.8.0 (GHSA-7487-9gcw-9w8w / GHSA-v674-7268-hvqh), avisos publicados no banco GitHub em 01/12. Versão corrigida 0.8.1 confirmada no registro oficial npm; alteração pontual de versão, resolved e integrity do lock, dependências e engines inalterados. CI deve verificar npm ci e audit novamente. Não desabilitar audit.
