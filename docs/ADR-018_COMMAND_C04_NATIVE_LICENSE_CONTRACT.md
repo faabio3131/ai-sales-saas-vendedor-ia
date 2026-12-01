@@ -296,7 +296,7 @@ A aprovação humana refere-se à revisão documental `f7328026` da PR #47; a im
 | Transação Firestore | `commandLicenseBindings`, `commandLicenseAdoptions`, `commandLicenseState`, `commandLicenseInbox`, `commandLicenseAudit`; assinatura, recibo, revisão e consumo da adoção no mesmo commit |
 | Nonce | `commandLicenseNonces`, reserva persistida; namespace por organização/produto/source/keyId, preservado ao mudar geração da mesma chave |
 | Administração privada | `scripts/commandLicenseAdmin.ts`, manifesto estrito de alvo/operador/aprovação/versão, dry-run padrão; apply exige flag dedicada; sem endpoint público |
-| Command | Mapping imutável, decisão/prova comercial, binding nativo e outbox; migração `0028_atende_native_license_c04`, preservando a 0027 publicada; reutiliza billing e o cliente Asaas nativo validado |
+| Command | Mapping imutável, decisão/prova comercial, binding nativo e outbox; migração `0028_atende_native_license_consolidation`, preservando a 0027 publicada; reutiliza billing e o cliente Asaas nativo validado |
 | Operação administrativa Command | `/dashboard/products/[productId]/billing/licenses`, API de licenças e cadastro de fonte nativa; organização FM, RBAC e confirmação por senha |
 | Teste integrado | Fixture HTTPS deste repositório e `scripts/atendevendeia-license-cross-runtime.mjs` no Command, com PostgreSQL descartável e Firestore Emulator reais |
 
