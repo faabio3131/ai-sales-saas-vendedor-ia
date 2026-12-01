@@ -9,6 +9,8 @@ import {assertActivityWriteAuthority} from '../conversations/workspaceAuthority'
 import type {TenantContext} from '../types/contracts';
 import type {Opportunity} from '../leads/model';
 import {detectRecoverySignal} from './service';
+import {reserveUsageInTransaction} from '../plans/quotaFirestore';
+import {quotaError} from '../plans/quotaModel';
 
 function db() {
   if (!getApps().length) {
@@ -44,9 +46,11 @@ export async function recoveryActionsFor(database:Firestore,tx:Transaction,candi
 }
 /** All authority reads precede these writes. Shared by the existing human
  * RecoveryService and private T07 worker; never emits a message. */
-export function stageRecoveryPreparation(database:Firestore,tx:Transaction,candidate:RecoveryCandidate,action:RecoveryAction,createCandidate:boolean):RecoveryAction{
+export async function stageRecoveryPreparation(database:Firestore,tx:Transaction,candidate:RecoveryCandidate,action:RecoveryAction,createCandidate:boolean,unitId?:string,now:number=Date.now()):Promise<RecoveryAction>{
  if(candidate.status!=='OPEN'&&candidate.status!=='ACTION_PREPARED'||action.tenantId!==candidate.tenantId||action.customerId!==candidate.customerId||
   action.candidateId!==candidate.id||action.opportunityId!==candidate.opportunityId||action.status!==(action.requiresHumanApproval?'APPROVAL_REQUIRED':'PREPARED'))conflict();
+ const admission=await reserveUsageInTransaction(database,tx,{tenantId:candidate.tenantId,metric:'recoveryActions',operationId:'prepare:'+action.id,amount:1,state:'CONSUMED',...(unitId===undefined?{}:{unitId})},now);
+ if(!admission.fresh)return quotaError('USAGE_REPLAY_REQUIRES_RECONCILIATION','CONFLICT');
  const ref=database.collection('recoveryCandidates').doc(candidate.id),updated={...candidate,status:'ACTION_PREPARED' as const,updatedAt:action.updatedAt};
  tx.create(database.collection('recoveryActions').doc(action.id),action);
  if(createCandidate)tx.create(ref,updated);else tx.set(ref,updated);
@@ -103,7 +107,7 @@ export class FirestoreRecoveryActionRepository implements RecoveryActionReposito
       if(prior.length>1)conflict();
       if(prior.length)return prior[0];
       if(!isDeepStrictEqual(current,candidate))conflict();
-      const prepared=stageRecoveryPreparation(database,tx,current,action,false);
+      const prepared=await stageRecoveryPreparation(database,tx,current,action,false);
       if(operatorContext)tx.create(database.collection('activityAudit').doc('recovery_prepared_'+action.id),{tenantId:current.tenantId,entityId:current.id,action:'RECOVERY_PREPARED',actorId:operatorContext.userId,occurredAt:action.createdAt});
       return prepared;
     });

@@ -9,6 +9,8 @@ import {assertFollowUpRequest} from './service';
 import {readWorkspacePage,type WorkspacePageInput} from '../conversations/workspacePage';
 import {assertActivityWriteAuthority} from '../conversations/workspaceAuthority';
 import type {TenantContext} from '../types/contracts';
+import {reserveUsageInTransaction} from '../plans/quotaFirestore';
+import {quotaError} from '../plans/quotaModel';
 
 function db() {
   if (!getApps().length) {
@@ -46,6 +48,12 @@ export class FirestoreFollowUpRepository implements FollowUpRepository {
       if(!current||current.id!==followUp.id||current.tenantId!==followUp.tenantId||current.customerId!==followUp.customerId)throw new ApplicationError({category:'NOT_FOUND',code:'FOLLOWUP_NOT_FOUND',message:'Follow-up not found.'});
       if(operatorContext)await assertActivityWriteAuthority(database,tx,operatorContext,followUp.tenantId,followUp.status==='CANCELLED'?undefined:'FOLLOW_UP');
       assertCrmRevision(current,expectedUpdatedAt);
+      if(followUp.status!=='CANCELLED'){
+        if(!['SCHEDULED','RETRY'].includes(current.status)||!['COMPLETED','RETRY','FAILED'].includes(followUp.status)||!Number.isSafeInteger(current.attempt)||current.attempt<0||followUp.attempt!==current.attempt+1)
+          return quotaError('FOLLOWUP_TRANSITION_INVALID','CONFLICT');
+        const admission=await reserveUsageInTransaction(database,tx,{tenantId:current.tenantId,metric:'followUps',operationId:'execute:'+createHash('sha256').update(JSON.stringify([current.id,followUp.attempt])).digest('hex'),amount:1,state:'CONSUMED'},Date.now());
+        if(!admission.fresh)return quotaError('USAGE_REPLAY_REQUIRES_RECONCILIATION','CONFLICT');
+      }
       const next=definedFields({...followUp,...(operatorContext?{lastActorId:operatorContext.userId}:{})});tx.set(ref,next);
       tx.create(database.collection('activityAudit').doc(createHash('sha256').update(JSON.stringify([next.tenantId,next.id,next.updatedAt])).digest('hex')),{tenantId:next.tenantId,entityId:next.id,action:'FOLLOWUP_'+next.status,actorId:next.lastActorId??'internal',occurredAt:next.updatedAt});
       return next;

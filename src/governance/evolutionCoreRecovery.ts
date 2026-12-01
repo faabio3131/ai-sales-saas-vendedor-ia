@@ -167,7 +167,7 @@ export async function prepareCoreRecovery(db:Firestore,opportunityId:string,prin
    sourceEventId:proof.id,sessionEpoch:epoch,policyVersion:policy!.version,idempotencyKey:command.idempotencyKey,requestHash:hashRequest(unit,command),
    status:'COMPLETED',createdAt:at,updatedAt:at,result:{candidateId:candidate.id,recoveryActionId:action.id,opportunityId:opp.id,
     status:action.status,consentEventId:proof.id,capabilityVersion:capVersion,profileVersion,outboundSent:false}};
-  stageRecoveryPreparation(db,tx,candidate,action,!prior);
+  await stageRecoveryPreparation(db,tx,candidate,action,!prior,s.unitId,now);
   tx.create(target,receipt);
   return 'PREPARED';
  });

@@ -2,7 +2,7 @@ import type {Firestore,Transaction} from 'firebase-admin/firestore';
 import type {Subscription,UsageCounter} from './model';
 import {assertActiveSubscription} from './service';
 import {resolveSubscriptionPlan,resolveSubscriptionLimits} from './versionedCatalog';
-import {nextQuotaCounter,quotaCounterId,quotaDefinition,quotaError,quotaOperationId,quotaPeriod,quotaSummary,validateQuotaCounter,validateQuotaInput,type QuotaInput,type QuotaOperation,type QuotaReservation} from './quotaModel';
+import {nextQuotaCounter,quotaCounterId,quotaDefinition,quotaError,quotaOperationId,quotaPeriod,quotaSummary,scopeId,validateQuotaCounter,validateQuotaInput,type QuotaInput,type QuotaOperation,type QuotaReservation} from './quotaModel';
 
 /** Call after other domain reads, before writes. One transaction for subscription,
  * counter, idempotency record and threshold markers. Reserved capacity is held
@@ -13,6 +13,7 @@ export async function reserveUsageInTransaction(db:Firestore,tx:Transaction,i:Qu
  const id=quotaOperationId(i),opRef=db.collection('usageOperations').doc(id);
  const [subRow,opRow]=await tx.getAll(db.collection('subscriptions').doc(i.tenantId),opRef);
  const sub=assertActiveSubscription(subRow.data() as Subscription|undefined,i.tenantId,now);
+ if(!scopeId(sub.id))return quotaError('USAGE_SUBSCRIPTION_INVALID','CONFLICT');
  if(!resolveSubscriptionPlan(sub).features.includes(def.feature))return quotaError('USAGE_FEATURE_DENIED');
  const limit=resolveSubscriptionLimits(sub)[def.limitKey];quotaSummary(i.metric,0,limit);
  const previous=opRow.data() as QuotaOperation|undefined;
