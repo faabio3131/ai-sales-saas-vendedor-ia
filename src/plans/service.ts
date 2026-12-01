@@ -47,6 +47,6 @@ export class UsageService {
   async summary(tenantId:string){
     const periodKey=quotaPeriod(Date.parse(this.now())),limits=await this.entitlements.getLimits(tenantId);
     const metrics:QuotaMetric[]=['aiActions','followUps','recoveryActions'];
-    return {periodKey,metrics:await Promise.all(metrics.map(async metric=>quotaSummary(metric,(await this.usage.find(tenantId,metric,periodKey))?.value??0,limits[quotaDefinition(metric).limitKey])))};
+    return {tenantId,periodKey,metrics:await Promise.all(metrics.map(async metric=>quotaSummary(metric,(await this.usage.find(tenantId,metric,periodKey))?.value??0,limits[quotaDefinition(metric).limitKey])))};
   }
 }

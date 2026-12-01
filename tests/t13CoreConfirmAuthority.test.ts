@@ -65,6 +65,7 @@ function database(){
    const staged:Array<(next:Map<string,DocumentData>)=>void>=[];
    const tx={
     get:async(r:Ref|Query)=>{if(staged.length)throw Error('read after write');return r.get();},
+    getAll:async(...refs:Ref[])=>{if(staged.length)throw Error('read after write');return Promise.all(refs.map(r=>r.get()));},
     create:(r:Ref,v:DocumentData)=>staged.push(next=>{if(next.has(r.path))throw Error('create conflict');next.set(r.path,structuredClone(v));}),
     set:(r:Ref,v:DocumentData,opt?:{merge?:boolean})=>staged.push(next=>next.set(r.path,structuredClone(opt?.merge?{...next.get(r.path),...v}:v))),
     update:(r:Ref,v:DocumentData)=>staged.push(next=>{if(!next.has(r.path))throw Error('missing update');next.set(r.path,structuredClone({...next.get(r.path),...v}));}),
@@ -99,7 +100,7 @@ async function fixture(delivery=true,integrated=false){
  rows.set('merchantEvolutionConnections/'+key,{...s,instanceName,status:'CONNECTED',ownerPhone:owner,sessionEpoch:epoch,sessionStartedAt:at,leaseUntil:0,outboundLeaseId:'',outboundLeaseUntil:0});
  rows.set('evolutionPhoneReservations/'+attendanceHash(owner),{...s,instanceName,ownerPhone:owner});
  rows.set('governanceUnitPolicies/'+key,policy);
- rows.set('subscriptions/'+s.tenantId,{tenantId:s.tenantId,status:'ACTIVE',planCode:'PREMIUM',periodStart:at,periodEnd:iso(start+86400000)});
+ rows.set('subscriptions/'+s.tenantId,{id:'sub_'+s.tenantId,tenantId:s.tenantId,status:'ACTIVE',planCode:'PREMIUM',periodStart:at,periodEnd:iso(start+86400000)});
  rows.set('unitFulfillmentSettings/'+key,settings);
  const auth:AttendanceAuthorization={profile,capabilityVersion:1,foodCatalog:catalog,foodFulfillment:settings};
  const inbound=async(externalMessageId:string,text:string)=>{

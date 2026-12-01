@@ -1,4 +1,7 @@
-import {describe,it,expect} from 'vitest';
+import {describe,it,expect,vi} from 'vitest';
+import {FirestoreCognitiveQuota} from '../src/ai/quota';
+import {ResilientAIRouter} from '../src/ai/resilientRouter';
+import type {AIProviderInterface,AIRequest} from '../src/ai/contracts';
 import {randomUUID} from 'node:crypto';
 import {getFirestore} from 'firebase-admin/firestore';
 import {ensureFirebaseAdminApp} from '../src/infrastructure/firebaseAdmin';
@@ -54,6 +57,46 @@ describe.skipIf(!enabled)('C05 real Firestore quota admission',()=>{
  it('does not resurrect an operation on month rollover',async()=>{
   const h=await setup(1);await h.repository.reserve(h.input('prior'),()=>Date.parse('2026-11-30T23:59:59Z'));
   expect((await h.reserve('prior')).fresh).toBe(false);expect((await h.reserve('new')).fresh).toBe(true);
+  expect(await h.repository.find(h.tenantId,'aiActions','2026-12')).toMatchObject({value:1});
+ },60000);
+});
+
+describe.skipIf(!enabled)('C05 metered provider admission and recovery boundaries',()=>{
+ const request=(tenantId:string,id:string):AIRequest=>({tenantId,capability:'FAST_CHAT',input:'synthetic',quotaScope:{operationId:id,unitId:'main'}});
+ function provider(id:string,success:boolean):AIProviderInterface{
+  return {id,supports:()=>true,healthCheck:async()=>({ok:true}),generate:vi.fn(async()=>success?{ok:true,data:{provider:id,model:'fixture-model',content:'ok',inputTokens:3,outputTokens:5}}:{ok:false})};
+ }
+ it('reserves one logical action, meters each fallback, denies replay and ceiling before I/O',async()=>{
+  const h=await setup(1),first=provider('gemini',false),fallback=provider('openai',true),quota=new FirestoreCognitiveQuota(()=>h.db,()=>now);
+  const router=new ResilientAIRouter([first,fallback],{quota,now:()=>now,priceSnapshots:[{provider:'openai',model:'fixture-model',currency:'USD',priceSnapshotId:'synthetic-price-v1',inputMicroUsdPerMillionTokens:1000000,outputMicroUsdPerMillionTokens:2000000}]});
+  expect(await router.execute(request(h.tenantId,'action'))).toMatchObject({ok:true,data:{provider:'openai'}});
+  expect(await router.execute(request(h.tenantId,'action'))).toMatchObject({ok:false,error:{code:'AI_QUOTA_REPLAY_REQUIRES_RECONCILIATION'}});
+  expect(await router.execute(request(h.tenantId,'new'))).toMatchObject({ok:false,error:{code:'USAGE_LIMIT_EXCEEDED'}});
+  expect(first.generate).toHaveBeenCalledTimes(1);expect(fallback.generate).toHaveBeenCalledTimes(1);
+  expect(await h.repository.find(h.tenantId,'aiActions','2026-12')).toMatchObject({value:1});
+  const events=(await h.db.collection('cognitiveUsageEvents').where('tenantId','==',h.tenantId).get()).docs.map(d=>d.data());
+  expect(events).toHaveLength(2);
+  expect(events.find(x=>x.provider==='gemini')).toMatchObject({outcome:'FAILED',cost:{status:'UNKNOWN'},unitId:'main'});
+  expect(events.find(x=>x.provider==='openai')).toMatchObject({outcome:'SUCCESS',fallbackUsed:true,cost:{status:'ESTIMATED_CATALOG',modelCostMicroUsd:13,priceSnapshotId:'synthetic-price-v1'}});
+  const ops=(await h.db.collection('usageOperations').where('tenantId','==',h.tenantId).get()).docs;
+  expect(ops).toHaveLength(1);expect(ops[0].data()).toMatchObject({resolution:'CONSUMED'});
+  expect((await ops[0].ref.collection('attempts').get()).size).toBe(2);
+ },60000);
+ it('suspension during a failed first call prevents fallback',async()=>{
+  const h=await setup(2),first=provider('gemini',false),fallback=provider('openai',true);
+  first.generate=vi.fn(async()=>{await h.subscription.update({status:'PAST_DUE'});return {ok:false};});
+  const router=new ResilientAIRouter([first,fallback],{quota:new FirestoreCognitiveQuota(()=>h.db,()=>now),now:()=>now});
+  expect(await router.execute(request(h.tenantId,'suspend'))).toMatchObject({ok:false,error:{code:'SUBSCRIPTION_INACTIVE'}});
+  expect(fallback.generate).not.toHaveBeenCalled();
+  expect(await h.repository.find(h.tenantId,'aiActions','2026-12')).toMatchObject({value:1});
+ },60000);
+ it('denies a provider if durable attempt recording is unavailable and keeps capacity held',async()=>{
+  const h=await setup(2),first=provider('gemini',true),fallback=provider('openai',true);
+  const quota=new FirestoreCognitiveQuota(()=>h.db,()=>now);
+  vi.spyOn(quota,'begin').mockRejectedValueOnce(Error('fixture database failure'));
+  const router=new ResilientAIRouter([first,fallback],{quota,now:()=>now});
+  expect(await router.execute(request(h.tenantId,'unavailable'))).toMatchObject({ok:false,error:{code:'AI_USAGE_RECONCILIATION_REQUIRED'}});
+  expect(first.generate).not.toHaveBeenCalled();expect(fallback.generate).not.toHaveBeenCalled();
   expect(await h.repository.find(h.tenantId,'aiActions','2026-12')).toMatchObject({value:1});
  },60000);
 });

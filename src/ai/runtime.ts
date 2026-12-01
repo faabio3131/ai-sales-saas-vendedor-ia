@@ -7,6 +7,7 @@ import type { CognitiveMeteringSink } from './cognitiveFinops';
 import { ResilientAIRouter } from './resilientRouter';
 import {createOpenAIFallbackFromEnv} from './openaiAdapter';
 import {FirestoreCognitiveQuota,type CognitiveQuotaPort} from './quota';
+import {loadAIPriceSnapshots} from './priceSnapshots';
 
 export const GEMINI_RUNTIME_CAPABILITIES: readonly AICapability[] = [
   'FAST_CHAT',
@@ -18,7 +19,7 @@ export const GEMINI_RUNTIME_CAPABILITIES: readonly AICapability[] = [
 /** Dedicated operational smoke: never route to a fallback and call it Gemini. */
 export function createGeminiSmokeRouter(env:NodeJS.ProcessEnv=process.env,quota:CognitiveQuotaPort=new FirestoreCognitiveQuota()):AIRouterInterface {
   const transport=createGeminiHttpTransportFromEnv(env);
-  return new ResilientAIRouter(transport?[new GeminiAdapter(transport,GEMINI_RUNTIME_CAPABILITIES)]:[],{timeoutMs:15000,quota});
+  return new ResilientAIRouter(transport?[new GeminiAdapter(transport,GEMINI_RUNTIME_CAPABILITIES)]:[],{timeoutMs:15000,quota,priceSnapshots:loadAIPriceSnapshots(env)});
 }
 
 /** Gemini primary, opt-in OpenAI text fallback, then deterministic S2S baseline. Preserve the explicit COGNITIVE_FIRST test mode. */
@@ -40,7 +41,7 @@ export function createRuntimeAIRouter(
   if(openai)providers.push(openai);
   if (cognitiveAdapter && !providers.includes(cognitiveAdapter)) providers.push(cognitiveAdapter);
   return new ResilientAIRouter(providers,{
-    quota,
+    quota,priceSnapshots:loadAIPriceSnapshots(env),
     meter:meter??(env.COGNITIVE_METERING_ENABLED==='true'?new FirestoreCognitiveMeteringSink():undefined),
   });
 }
