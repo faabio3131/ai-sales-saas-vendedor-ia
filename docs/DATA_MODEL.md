@@ -16,6 +16,18 @@
 
 ## Entidades principais
 
+### CommandReadNonce — reserva técnica C08
+
+Coleção privada `commandReadNonces`, acessível somente pelo backend. O ID é
+SHA-256 do binding autenticado e do nonce; os campos são `bindingId`,
+`acceptedAt` e `expiresAt` (timestamps Firestore). A criação atômica impede
+replay entre instâncias. TTL pode remover registros após a janela aceita;
+um registro ainda existente é sempre negado, mesmo vencido. Não contém segredo,
+payload comercial nem dados de consumidor. A consulta C08 não modifica tenants,
+assinaturas, planos ou eventos cognitivos. Contrato e índices declarativos:
+[COMMAND_C08_READ_INTEGRATION.md](COMMAND_C08_READ_INTEGRATION.md) e
+`deploy/command-read.firestore-indexes.json`.
+
 ### Tenant
 Campos mínimos: `id`, `name`, `status`, `timezone`, `locale`, `currency`, `autonomyMode`, `createdAt`, `updatedAt`.
 

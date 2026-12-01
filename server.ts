@@ -4,6 +4,8 @@ import { createApiRouter } from './src/api/router';
 import { errorHandler } from './src/api/middleware/errorHandler';
 import { createRateLimiter, requestContext, securityHeaders } from './src/api/middleware/hardening';
 import { serverConfig } from './src/infrastructure/config';
+import {createCommandReadRouter} from './src/command/router';
+import {COMMAND_READ_PATH} from './src/command/contracts';
 
 export async function createApp() {
   const app = express();
@@ -12,6 +14,9 @@ export async function createApp() {
   app.use(securityHeaders);
   app.use(requestContext);
   app.use(createRateLimiter());
+  // C08 uses its own exact-scope HMAC authority and the unmodified body bytes.
+  // Mount before JSON decoding and independently of browser/Firebase sessions.
+  app.use(COMMAND_READ_PATH,createCommandReadRouter());
   app.use(express.json({ limit: '256kb', verify:(req,_res,buffer)=>{
     if((req as typeof req&{originalUrl?:string}).originalUrl?.startsWith('/api/payments/webhooks/')){
       (req as typeof req&{paymentRawBody?:Buffer}).paymentRawBody=Buffer.from(buffer);
