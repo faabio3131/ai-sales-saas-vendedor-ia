@@ -88,6 +88,22 @@ Registra `tenantId`, contexto da ação, capability, provider/model efetivo, tok
 ### Plan / Subscription
 Plan define catálogo de entitlements/limites. Subscription vincula tenant ao plano, estado de assinatura, período e limites efetivos.
 
+Na C04 aprovada pela [ADR-018](ADR-018_COMMAND_C04_NATIVE_LICENSE_CONTRACT.md),
+`subscriptions/{tenantId}` permanece a projeção autoritativa local. Concessões
+do Command carregam `source: COMMAND_C04` e `catalogRef: {version, sha256}`;
+ausência desses dois campos preserva a resolução legada. Referência inválida ou
+limite incompatível falha fechada. Adoção é específica, preserva o ID e
+`createdAt` locais e não converte registros em massa.
+
+Coleções privadas C04: `commandLicenseBindings` autoriza o emissor/escopo por
+tenant e versão; `commandLicenseAdoptions` registra a aprovação e consumo;
+`commandLicenseState` mantém origem/revisão/fingerprint, sem substituir a
+assinatura; `commandLicenseInbox` mantém recibos exatos; `commandLicenseAudit`
+registra aplicações/rejeições e administração; `commandLicenseNonces` reserva
+tentativas de transporte. Uma aplicação grava assinatura, state, inbox,
+auditoria e consumo da adoção no mesmo commit. Recibos e revisão não usam TTL de
+nonce. Nenhuma dessas coleções é acessível diretamente pelo cliente Firebase.
+
 ### Policy / TenantSettings
 Configura autonomia, limites comerciais, permissões de ações automáticas, descontos máximos, thresholds de aprovação humana e comportamento do canal/IA.
 

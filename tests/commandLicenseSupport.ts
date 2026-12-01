@@ -1,0 +1,25 @@
+import {randomUUID} from 'node:crypto';
+import {COMMAND_LICENSE_APPLY_SCHEMA,COMMAND_LICENSE_RECEIPT_SCHEMA,commandLicenseSha256,type CommandLicenseApplyRequest,type CommandLicenseReceiptRequest,type CommandLicenseScope,type CommandLicensePlanBinding,type CommandLicensePrincipal} from '../src/command/licenseContract';
+import {T12_CATALOG_V1_REFERENCE} from '../src/plans/versionedCatalog';
+import {licenseProjectionFingerprint,type CommandLicenseSnapshot,type CommandLicenseWriteBinding,type CommandLicenseAdoption,type CommandLicenseDecision} from '../src/command/licenseDomain';
+import type {Subscription} from '../src/plans/model';
+
+export const licenseNow=Date.parse('2026-11-30T12:00:00.000Z');
+export const licenseScope=(tenant='license_alpha'):CommandLicenseScope=>({command_tenant_id:'fm_fixture',command_product_id:'native_product_fixture',command_source_id:'native_license_source_fixture',command_customer_id:'customer_'+tenant,customer_binding_id:'customer_binding_'+tenant,command_subscription_id:'commercial_subscription_'+tenant,local_tenant_id:tenant});
+export const licensePlan=():CommandLicensePlanBinding=>({mapping_id:'mapping_pro_fixture',mapping_revision:1,commercial_plan_code:'ATENDE_PRO_FIXTURE',commercial_plan_revision:1,local_plan_code:'PRO',catalog_version:T12_CATALOG_V1_REFERENCE.version,catalog_sha256:T12_CATALOG_V1_REFERENCE.sha256});
+export const licensePrincipal=():CommandLicensePrincipal=>({tenant:'fm_fixture',product:'native_product_fixture',source:'native_license_source_fixture',keyId:'license_key_fixture',generation:1});
+export function licenseBinding(scope=licenseScope()):CommandLicenseWriteBinding{return {scope,version:1,generation:1,keyIds:['license_key_fixture'],enabled:true,expiresAt:'2027-12-31T00:00:00.000Z',planBinding:licensePlan(),updatedAt:'2026-11-30T11:00:00.000Z',updatedBy:'operator_fixture',approvalReference:'fixture:ADR-018-approved'};}
+export function licenseRequest(scope=licenseScope()):CommandLicenseApplyRequest{return {schema_version:COMMAND_LICENSE_APPLY_SCHEMA,product_code:'ATENDEVENDEIA',command_id:randomUUID(),scope,license_id:'native_license_'+scope.local_tenant_id,revision:1,expected_revision:0,expected_projection_sha256:null,plan_binding:licensePlan(),period_start:'2026-11-01T00:00:00.000Z',period_end:'2026-12-01T00:00:00.000Z',settlement_reference:{invoice_id:'invoice_initial_fixture',decision_id:'settlement_initial_fixture',period_start:'2026-11-01T00:00:00.000Z',period_end:'2026-12-01T00:00:00.000Z'},adoption_reference:null};}
+export const licenseBodyHash=(request:CommandLicenseApplyRequest)=>commandLicenseSha256(Buffer.from(JSON.stringify(request),'utf8'));
+export function licenseReceiptRequest(request:CommandLicenseApplyRequest):CommandLicenseReceiptRequest{return {schema_version:COMMAND_LICENSE_RECEIPT_SCHEMA,product_code:'ATENDEVENDEIA',scope:request.scope,command_id:request.command_id,license_id:request.license_id,body_sha256:licenseBodyHash(request)};}
+export function licenseEmptySnapshot(scope=licenseScope()):CommandLicenseSnapshot{return {tenant:{id:scope.local_tenant_id,status:'ACTIVE'},binding:licenseBinding(scope),state:null,subscription:null,receipt:null,adoption:null};}
+export function licenseAfter(snapshot:CommandLicenseSnapshot,decision:CommandLicenseDecision,includeReceipt=true):CommandLicenseSnapshot{
+ if(!decision.mutation)throw Error('Expected mutation fixture');
+ return {...snapshot,subscription:decision.mutation.subscription,state:decision.mutation.state,receipt:includeReceipt?decision.mutation.receipt:null,adoption:decision.mutation.adoption??snapshot.adoption};
+}
+export function licenseExtension(request:CommandLicenseApplyRequest,decision:CommandLicenseDecision):CommandLicenseApplyRequest{
+ if(!decision.mutation)throw Error('Expected mutation fixture');
+ return {...request,command_id:randomUUID(),revision:2,expected_revision:1,expected_projection_sha256:decision.mutation.receipt.projection_sha256,period_end:'2027-01-01T00:00:00.000Z',settlement_reference:{invoice_id:'invoice_extension_fixture',decision_id:'settlement_extension_fixture',period_start:'2026-12-01T00:00:00.000Z',period_end:'2027-01-01T00:00:00.000Z'}};
+}
+export function licenseLegacySubscription(scope=licenseScope()):Subscription{return {id:'local_subscription_'+scope.local_tenant_id,tenantId:scope.local_tenant_id,planCode:'PRO',status:'ACTIVE',periodStart:'2026-11-01T00:00:00.000Z',periodEnd:'2026-12-01T00:00:00.000Z',createdAt:'2026-10-31T00:00:00.000Z',updatedAt:'2026-11-01T00:00:00.000Z'};}
+export function licenseAdoption(request:CommandLicenseApplyRequest,subscription:Subscription):CommandLicenseAdoption{return {id:'adoption_'+request.scope.local_tenant_id,scope:request.scope,version:1,state:'APPROVED',licenseId:request.license_id,planBinding:request.plan_binding,expectedProjectionSha256:licenseProjectionFingerprint(subscription),approvedBy:'operator_fixture',approvalReference:'fixture:ADR-018-specific-adoption',approvedAt:'2026-11-30T11:00:00.000Z',expiresAt:'2026-12-01T00:00:00.000Z',consumedByCommandId:null,consumedAt:null};}

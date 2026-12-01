@@ -8,6 +8,12 @@ export interface PlanDefinition {
   limits: Readonly<Record<string, number>>;
 }
 
+/** A C04 grant pins the entire published catalogue, not the mutable default. */
+export interface PlanCatalogReference {
+  version: string;
+  sha256: string;
+}
+
 export interface Subscription {
   id: string;
   tenantId: string;
@@ -16,6 +22,9 @@ export interface Subscription {
   periodStart: string;
   periodEnd: string;
   effectiveLimits?: Record<string, number>;
+  /** Both selectors are absent for legacy records and required together for C04. */
+  source?: 'COMMAND_C04';
+  catalogRef?: PlanCatalogReference;
   createdAt: string;
   updatedAt: string;
 }

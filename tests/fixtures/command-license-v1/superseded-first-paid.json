@@ -1,0 +1,181 @@
+{
+  "description": "Synthetic protocol vectors only. No real customer, payment, key or grant.",
+  "apply": {
+    "schema_version": "atendevendeia.command.license.apply.v1",
+    "product_code": "ATENDEVENDEIA",
+    "command_id": "00000000-0000-4000-8000-000000000007",
+    "license_id": "00000000-0000-4000-8000-000000000008",
+    "scope": {
+      "command_tenant_id": "fm-preflight.contract",
+      "command_product_id": "00000000-0000-4000-8000-000000000001",
+      "command_source_id": "00000000-0000-4000-8000-000000000002",
+      "customer_id": "00000000-0000-4000-8000-000000000003",
+      "customer_binding_id": "00000000-0000-4000-8000-000000000004",
+      "subscription_id": "00000000-0000-4000-8000-000000000005",
+      "local_tenant_id": "local-c04:alpha",
+      "write_binding_id": "00000000-0000-4000-8000-000000000006",
+      "binding_generation": 1
+    },
+    "revision": 1,
+    "expected_revision": 0,
+    "expected_projection_sha256": null,
+    "adoption_reference": null,
+    "plan_binding": {
+      "mapping_id": "00000000-0000-4000-8000-000000000009",
+      "mapping_revision": 1,
+      "offer_code": "PAID_MONTHLY_BASIC",
+      "offer_revision": 1,
+      "plan_code": "BASIC",
+      "catalog_version": "atendevendeia.t12.v1",
+      "catalog_sha256": "b4af217b5a9d0ad7907bb3d79e6d7ac335242937e526bcfd08d07dc1045be918"
+    },
+    "period_start": "2026-11-30T12:00:00.000Z",
+    "period_end": "2026-12-30T12:00:00.000Z",
+    "settlement_reference": {
+      "evidence_id": "00000000-0000-4000-8000-000000000010",
+      "invoice_id": "00000000-0000-4000-8000-000000000011",
+      "observed_at": "2026-11-30T12:00:00.000Z",
+      "expires_at": "2026-11-30T12:15:00.000Z"
+    }
+  },
+  "apply_wire": "{\"adoption_reference\":null,\"command_id\":\"00000000-0000-4000-8000-000000000007\",\"expected_projection_sha256\":null,\"expected_revision\":0,\"license_id\":\"00000000-0000-4000-8000-000000000008\",\"period_end\":\"2026-12-30T12:00:00.000Z\",\"period_start\":\"2026-11-30T12:00:00.000Z\",\"plan_binding\":{\"catalog_sha256\":\"b4af217b5a9d0ad7907bb3d79e6d7ac335242937e526bcfd08d07dc1045be918\",\"catalog_version\":\"atendevendeia.t12.v1\",\"mapping_id\":\"00000000-0000-4000-8000-000000000009\",\"mapping_revision\":1,\"offer_code\":\"PAID_MONTHLY_BASIC\",\"offer_revision\":1,\"plan_code\":\"BASIC\"},\"product_code\":\"ATENDEVENDEIA\",\"revision\":1,\"schema_version\":\"atendevendeia.command.license.apply.v1\",\"scope\":{\"binding_generation\":1,\"command_product_id\":\"00000000-0000-4000-8000-000000000001\",\"command_source_id\":\"00000000-0000-4000-8000-000000000002\",\"command_tenant_id\":\"fm-preflight.contract\",\"customer_binding_id\":\"00000000-0000-4000-8000-000000000004\",\"customer_id\":\"00000000-0000-4000-8000-000000000003\",\"local_tenant_id\":\"local-c04:alpha\",\"subscription_id\":\"00000000-0000-4000-8000-000000000005\",\"write_binding_id\":\"00000000-0000-4000-8000-000000000006\"},\"settlement_reference\":{\"evidence_id\":\"00000000-0000-4000-8000-000000000010\",\"expires_at\":\"2026-11-30T12:15:00.000Z\",\"invoice_id\":\"00000000-0000-4000-8000-000000000011\",\"observed_at\":\"2026-11-30T12:00:00.000Z\"}}",
+  "apply_sha256": "c87cc1ec187546902b36e26d7a891ed7eae880368f0b884d45f9df3ef5d49179",
+  "receipt_query": {
+    "schema_version": "atendevendeia.command.license.receipt.v1",
+    "product_code": "ATENDEVENDEIA",
+    "command_id": "00000000-0000-4000-8000-000000000007",
+    "body_sha256": "c87cc1ec187546902b36e26d7a891ed7eae880368f0b884d45f9df3ef5d49179",
+    "scope": {
+      "command_tenant_id": "fm-preflight.contract",
+      "command_product_id": "00000000-0000-4000-8000-000000000001",
+      "command_source_id": "00000000-0000-4000-8000-000000000002",
+      "customer_id": "00000000-0000-4000-8000-000000000003",
+      "customer_binding_id": "00000000-0000-4000-8000-000000000004",
+      "subscription_id": "00000000-0000-4000-8000-000000000005",
+      "local_tenant_id": "local-c04:alpha",
+      "write_binding_id": "00000000-0000-4000-8000-000000000006",
+      "binding_generation": 1
+    }
+  },
+  "receipt_query_wire": "{\"body_sha256\":\"c87cc1ec187546902b36e26d7a891ed7eae880368f0b884d45f9df3ef5d49179\",\"command_id\":\"00000000-0000-4000-8000-000000000007\",\"product_code\":\"ATENDEVENDEIA\",\"schema_version\":\"atendevendeia.command.license.receipt.v1\",\"scope\":{\"binding_generation\":1,\"command_product_id\":\"00000000-0000-4000-8000-000000000001\",\"command_source_id\":\"00000000-0000-4000-8000-000000000002\",\"command_tenant_id\":\"fm-preflight.contract\",\"customer_binding_id\":\"00000000-0000-4000-8000-000000000004\",\"customer_id\":\"00000000-0000-4000-8000-000000000003\",\"local_tenant_id\":\"local-c04:alpha\",\"subscription_id\":\"00000000-0000-4000-8000-000000000005\",\"write_binding_id\":\"00000000-0000-4000-8000-000000000006\"}}",
+  "ack": {
+    "schema_version": "atendevendeia.command.license.response.v1",
+    "scope": {
+      "command_tenant_id": "fm-preflight.contract",
+      "command_product_id": "00000000-0000-4000-8000-000000000001",
+      "command_source_id": "00000000-0000-4000-8000-000000000002",
+      "customer_id": "00000000-0000-4000-8000-000000000003",
+      "customer_binding_id": "00000000-0000-4000-8000-000000000004",
+      "subscription_id": "00000000-0000-4000-8000-000000000005",
+      "local_tenant_id": "local-c04:alpha",
+      "write_binding_id": "00000000-0000-4000-8000-000000000006",
+      "binding_generation": 1
+    },
+    "command_id": "00000000-0000-4000-8000-000000000007",
+    "body_sha256": "c87cc1ec187546902b36e26d7a891ed7eae880368f0b884d45f9df3ef5d49179",
+    "license_id": "00000000-0000-4000-8000-000000000008",
+    "revision": 1,
+    "applied_at": "2026-11-30T12:00:01.000Z",
+    "projection_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "ack_wire": "{\"applied_at\":\"2026-11-30T12:00:01.000Z\",\"body_sha256\":\"c87cc1ec187546902b36e26d7a891ed7eae880368f0b884d45f9df3ef5d49179\",\"command_id\":\"00000000-0000-4000-8000-000000000007\",\"license_id\":\"00000000-0000-4000-8000-000000000008\",\"projection_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"revision\":1,\"schema_version\":\"atendevendeia.command.license.response.v1\",\"scope\":{\"binding_generation\":1,\"command_product_id\":\"00000000-0000-4000-8000-000000000001\",\"command_source_id\":\"00000000-0000-4000-8000-000000000002\",\"command_tenant_id\":\"fm-preflight.contract\",\"customer_binding_id\":\"00000000-0000-4000-8000-000000000004\",\"customer_id\":\"00000000-0000-4000-8000-000000000003\",\"local_tenant_id\":\"local-c04:alpha\",\"subscription_id\":\"00000000-0000-4000-8000-000000000005\",\"write_binding_id\":\"00000000-0000-4000-8000-000000000006\"}}",
+  "result": {
+    "schema_version": "atendevendeia.command.license.result.v1",
+    "result": "APPLIED",
+    "scope": {
+      "command_tenant_id": "fm-preflight.contract",
+      "command_product_id": "00000000-0000-4000-8000-000000000001",
+      "command_source_id": "00000000-0000-4000-8000-000000000002",
+      "customer_id": "00000000-0000-4000-8000-000000000003",
+      "customer_binding_id": "00000000-0000-4000-8000-000000000004",
+      "subscription_id": "00000000-0000-4000-8000-000000000005",
+      "local_tenant_id": "local-c04:alpha",
+      "write_binding_id": "00000000-0000-4000-8000-000000000006",
+      "binding_generation": 1
+    },
+    "command_id": "00000000-0000-4000-8000-000000000007",
+    "body_sha256": "c87cc1ec187546902b36e26d7a891ed7eae880368f0b884d45f9df3ef5d49179",
+    "receipt": {
+      "schema_version": "atendevendeia.command.license.response.v1",
+      "scope": {
+        "command_tenant_id": "fm-preflight.contract",
+        "command_product_id": "00000000-0000-4000-8000-000000000001",
+        "command_source_id": "00000000-0000-4000-8000-000000000002",
+        "customer_id": "00000000-0000-4000-8000-000000000003",
+        "customer_binding_id": "00000000-0000-4000-8000-000000000004",
+        "subscription_id": "00000000-0000-4000-8000-000000000005",
+        "local_tenant_id": "local-c04:alpha",
+        "write_binding_id": "00000000-0000-4000-8000-000000000006",
+        "binding_generation": 1
+      },
+      "command_id": "00000000-0000-4000-8000-000000000007",
+      "body_sha256": "c87cc1ec187546902b36e26d7a891ed7eae880368f0b884d45f9df3ef5d49179",
+      "license_id": "00000000-0000-4000-8000-000000000008",
+      "revision": 1,
+      "applied_at": "2026-11-30T12:00:01.000Z",
+      "projection_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "current": {
+      "revision": 1,
+      "projection_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  },
+  "result_wire": "{\"body_sha256\":\"c87cc1ec187546902b36e26d7a891ed7eae880368f0b884d45f9df3ef5d49179\",\"command_id\":\"00000000-0000-4000-8000-000000000007\",\"current\":{\"projection_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"revision\":1},\"receipt\":{\"applied_at\":\"2026-11-30T12:00:01.000Z\",\"body_sha256\":\"c87cc1ec187546902b36e26d7a891ed7eae880368f0b884d45f9df3ef5d49179\",\"command_id\":\"00000000-0000-4000-8000-000000000007\",\"license_id\":\"00000000-0000-4000-8000-000000000008\",\"projection_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"revision\":1,\"schema_version\":\"atendevendeia.command.license.response.v1\",\"scope\":{\"binding_generation\":1,\"command_product_id\":\"00000000-0000-4000-8000-000000000001\",\"command_source_id\":\"00000000-0000-4000-8000-000000000002\",\"command_tenant_id\":\"fm-preflight.contract\",\"customer_binding_id\":\"00000000-0000-4000-8000-000000000004\",\"customer_id\":\"00000000-0000-4000-8000-000000000003\",\"local_tenant_id\":\"local-c04:alpha\",\"subscription_id\":\"00000000-0000-4000-8000-000000000005\",\"write_binding_id\":\"00000000-0000-4000-8000-000000000006\"}},\"result\":\"APPLIED\",\"schema_version\":\"atendevendeia.command.license.result.v1\",\"scope\":{\"binding_generation\":1,\"command_product_id\":\"00000000-0000-4000-8000-000000000001\",\"command_source_id\":\"00000000-0000-4000-8000-000000000002\",\"command_tenant_id\":\"fm-preflight.contract\",\"customer_binding_id\":\"00000000-0000-4000-8000-000000000004\",\"customer_id\":\"00000000-0000-4000-8000-000000000003\",\"local_tenant_id\":\"local-c04:alpha\",\"subscription_id\":\"00000000-0000-4000-8000-000000000005\",\"write_binding_id\":\"00000000-0000-4000-8000-000000000006\"}}",
+  "receipt_result": {
+    "schema_version": "atendevendeia.command.license.result.v1",
+    "result": "ALREADY_APPLIED",
+    "scope": {
+      "command_tenant_id": "fm-preflight.contract",
+      "command_product_id": "00000000-0000-4000-8000-000000000001",
+      "command_source_id": "00000000-0000-4000-8000-000000000002",
+      "customer_id": "00000000-0000-4000-8000-000000000003",
+      "customer_binding_id": "00000000-0000-4000-8000-000000000004",
+      "subscription_id": "00000000-0000-4000-8000-000000000005",
+      "local_tenant_id": "local-c04:alpha",
+      "write_binding_id": "00000000-0000-4000-8000-000000000006",
+      "binding_generation": 1
+    },
+    "command_id": "00000000-0000-4000-8000-000000000007",
+    "body_sha256": "c87cc1ec187546902b36e26d7a891ed7eae880368f0b884d45f9df3ef5d49179",
+    "receipt": {
+      "schema_version": "atendevendeia.command.license.response.v1",
+      "scope": {
+        "command_tenant_id": "fm-preflight.contract",
+        "command_product_id": "00000000-0000-4000-8000-000000000001",
+        "command_source_id": "00000000-0000-4000-8000-000000000002",
+        "customer_id": "00000000-0000-4000-8000-000000000003",
+        "customer_binding_id": "00000000-0000-4000-8000-000000000004",
+        "subscription_id": "00000000-0000-4000-8000-000000000005",
+        "local_tenant_id": "local-c04:alpha",
+        "write_binding_id": "00000000-0000-4000-8000-000000000006",
+        "binding_generation": 1
+      },
+      "command_id": "00000000-0000-4000-8000-000000000007",
+      "body_sha256": "c87cc1ec187546902b36e26d7a891ed7eae880368f0b884d45f9df3ef5d49179",
+      "license_id": "00000000-0000-4000-8000-000000000008",
+      "revision": 1,
+      "applied_at": "2026-11-30T12:00:01.000Z",
+      "projection_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "current": {
+      "revision": 1,
+      "projection_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  },
+  "receipt_result_wire": "{\"body_sha256\":\"c87cc1ec187546902b36e26d7a891ed7eae880368f0b884d45f9df3ef5d49179\",\"command_id\":\"00000000-0000-4000-8000-000000000007\",\"current\":{\"projection_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"revision\":1},\"receipt\":{\"applied_at\":\"2026-11-30T12:00:01.000Z\",\"body_sha256\":\"c87cc1ec187546902b36e26d7a891ed7eae880368f0b884d45f9df3ef5d49179\",\"command_id\":\"00000000-0000-4000-8000-000000000007\",\"license_id\":\"00000000-0000-4000-8000-000000000008\",\"projection_sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"revision\":1,\"schema_version\":\"atendevendeia.command.license.response.v1\",\"scope\":{\"binding_generation\":1,\"command_product_id\":\"00000000-0000-4000-8000-000000000001\",\"command_source_id\":\"00000000-0000-4000-8000-000000000002\",\"command_tenant_id\":\"fm-preflight.contract\",\"customer_binding_id\":\"00000000-0000-4000-8000-000000000004\",\"customer_id\":\"00000000-0000-4000-8000-000000000003\",\"local_tenant_id\":\"local-c04:alpha\",\"subscription_id\":\"00000000-0000-4000-8000-000000000005\",\"write_binding_id\":\"00000000-0000-4000-8000-000000000006\"}},\"result\":\"ALREADY_APPLIED\",\"schema_version\":\"atendevendeia.command.license.result.v1\",\"scope\":{\"binding_generation\":1,\"command_product_id\":\"00000000-0000-4000-8000-000000000001\",\"command_source_id\":\"00000000-0000-4000-8000-000000000002\",\"command_tenant_id\":\"fm-preflight.contract\",\"customer_binding_id\":\"00000000-0000-4000-8000-000000000004\",\"customer_id\":\"00000000-0000-4000-8000-000000000003\",\"local_tenant_id\":\"local-c04:alpha\",\"subscription_id\":\"00000000-0000-4000-8000-000000000005\",\"write_binding_id\":\"00000000-0000-4000-8000-000000000006\"}}",
+  "signing": {
+    "test_secret": "synthetic-c04-contract-vector-never-deploy",
+    "identity": {
+      "tenant": "fm-preflight.contract",
+      "product": "00000000-0000-4000-8000-000000000001",
+      "source": "00000000-0000-4000-8000-000000000002",
+      "keyId": "c04-golden-key",
+      "timestamp": "1796040000",
+      "nonce": "0123456789abcdef0123456789abcdef"
+    },
+    "apply_signature": "8da9d2c173294fa5cfb8377e2fed8109e39b7ec9022596910f01074945eb7031",
+    "receipt_signature": "e454252f899cbf4f26eaa2ae094cc04e179d94f70222fddd0dfc8f57a4ca01cf",
+    "apply_response_signature": "7b99041aa7b41383b843ec513c7636edb0af3c7ad17c216eb6017df7b84a18da",
+    "receipt_response_signature": "9d0b061caa245983daf693aa2f0cb91e3bae97618136cf1f64e4fab0ce10da1a"
+  }
+}
