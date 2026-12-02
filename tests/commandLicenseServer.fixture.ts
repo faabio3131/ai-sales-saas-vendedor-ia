@@ -36,7 +36,8 @@ const registry=join(work,'consumer-bindings.json');
 if(existsSync(registry))privatePath(registry);
 else writeFileSync(registry,JSON.stringify({schema_version:COMMAND_LICENSE_BINDINGS_SCHEMA,bindings:manifest.bindings}),{mode:0o600,flag:'wx'});
 process.env.COMMAND_LICENSE_ENABLED='true';process.env.COMMAND_LICENSE_BINDINGS_FILE=registry;
-const firebase=ensureFirebaseAdminApp(),db=getFirestore(firebase),repository=new FirestoreCommandLicenseRepository(()=>db);
+let domainClock: number|null=null;
+const firebase=ensureFirebaseAdminApp(),db=getFirestore(firebase),repository=new FirestoreCommandLicenseRepository(()=>db,()=>domainClock??Date.now());
 const tenants=new Set((await db.collection('tenants').get()).docs.map(d=>d.id).filter(id=>/^c04_local_[a-f0-9-]{36}$/.test(id)));
 const actor={id:'synthetic-fm-operator',approvalReference:'fixture:ADR-018-C04'};
 let failBeforeCommit=false;
@@ -45,6 +46,7 @@ const wrapped:CommandLicenseRepository={
   if(failBeforeCommit){failBeforeCommit=false;throw new Error('synthetic-before-transaction-fault');}
   return repository.apply(...args);
  },
+ transition:(...args)=>repository.transition(...args),
  receipt:(...args)=>repository.receipt(...args),
 };
 const app=express();app.use('/internal/v1/command/licenses',createCommandLicenseRouter({repository:wrapped}));
@@ -59,6 +61,11 @@ async function shutdown(){
 }
 async function control(message:Record<string,unknown>):Promise<unknown>{
  if(message.action==='fail_before_commit'){failBeforeCommit=true;return {armed:true};}
+ if(message.action==='set_domain_clock'){
+  const value=message.now;
+  if(value!==null&&(typeof value!=='number'||!Number.isSafeInteger(value)||value<Date.now()-60000||value>Date.now()+31*86400000))fail();
+  domainClock=value as number|null;return {configured:true};
+ }
  if(message.action==='seed'){
   const id=message.tenantId;if(typeof id!=='string'||!/^c04_local_[a-f0-9-]{36}$/.test(id)||tenants.has(id))fail();
   await db.collection('tenants').doc(id).create({id,status:'ACTIVE',name:'Synthetic C04 tenant'});tenants.add(id);
@@ -94,6 +101,13 @@ async function control(message:Record<string,unknown>):Promise<unknown>{
   ]);
   return {subscription:subscription.data()??null,state:state.data()??null,binding:binding.data()??null,
    receipts:receipts.docs.map(d=>d.data()),adoptions:adoptions.docs.map(d=>d.data()),audit:audit.docs.map(d=>d.data())};
+ }
+ if(message.action==='authorize_cancellation'){
+  const current=(await db.collection(COMMAND_LICENSE_COLLECTIONS.bindings).doc(tenantId).get()).data();if(!current)fail();
+  const {scope,generation,keyIds,expiresAt,planBinding,enabled}=current;
+  if(typeof message.policyId!=='string'||!Number.isSafeInteger(message.policyVersion))fail();
+  return repository.configureBinding({scope,generation,keyIds,expiresAt,planBinding,enabled,
+   lifecyclePolicy:{policyId:message.policyId,policyVersion:message.policyVersion as number,actions:['CANCEL'],targetPlanBindings:[]}},current.version,actor);
  }
  if(message.action==='revoke_binding'){
   const current=(await db.collection(COMMAND_LICENSE_COLLECTIONS.bindings).doc(tenantId).get()).data();if(!current)fail();
