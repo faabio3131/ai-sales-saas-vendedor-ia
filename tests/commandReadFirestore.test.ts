@@ -59,7 +59,7 @@ describe.skipIf(!enabled)('Command C08 isolated Firestore boundary',()=>{
   await expect(h.service.read(binding,request)).rejects.toMatchObject({code:'COMMAND_READ_SCOPE_DENIED'});
   const authorized={...binding,kinds:['health','usage','quota'] as const};
   const read=await h.service.read(authorized,request);
-  expect(read.data).toMatchObject({schema_version:'atendevendeia.fmcc.quota.v1',period_key:'2026-11',tenants:[{tenantId:h.a,active:true,metrics:[{metric:'aiActions',used:0,limit:10000}]},{tenantId:h.b,active:false,metrics:[{metric:'aiActions',limit:null,blocked:true}]}]});
+  expect(read.data).toMatchObject({schema_version:'atendevendeia.fmcc.quota.v1',period_key:'2026-11',tenants:[{tenantId:h.a,active:true,metrics:[{metric:'aiActions',used:0,limit:10000,remaining:10000,thresholds:[],blocked:false},{metric:'followUps',used:0,limit:3000,remaining:3000,thresholds:[],blocked:false},{metric:'recoveryActions',used:0,limit:1000,remaining:1000,thresholds:[],blocked:false}]},{tenantId:h.b,active:false,metrics:['aiActions','followUps','recoveryActions'].map(metric=>({metric,used:0,limit:null,remaining:null,thresholds:[],blocked:true}))}]});
   await h.db.collection('tenants').doc(h.b).delete();await expect(h.service.read(authorized,request)).rejects.toThrow();
  },60000);
  it('claims one nonce durably across instances and denies an expired record without relying on TTL cleanup',async()=>{
