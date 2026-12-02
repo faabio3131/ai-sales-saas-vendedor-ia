@@ -34,7 +34,7 @@ async function harness(options:{enabled?:boolean;timeout?:number;repository?:Com
  const directory=mkdtempSync(join(tmpdir(),'c04-router-')),config=join(directory,'registry.json'),keyFile=join(directory,'license.key'),secret=randomBytes(32).toString('hex'),scope=licenseScope(),other=licenseScope('license_beta');
  const registry={schema_version:COMMAND_LICENSE_BINDINGS_SCHEMA,bindings:[{keyId:'license_key_fixture',commandTenantId:scope.command_tenant_id,commandProductId:scope.command_product_id,commandSourceId:scope.command_source_id,generation:1,enabled:true,expiresAt:'2027-12-31T00:00:00.000Z',secretFile:keyFile}]};
  writeFileSync(keyFile,secret,{mode:0o600});const save=()=>writeFileSync(config,JSON.stringify(registry),{mode:0o600});save();
- const env={COMMAND_LICENSE_ENABLED:options.enabled===false?'false':'true',COMMAND_LICENSE_BINDINGS_FILE:config},memory=new MemoryRepository([scope,other]),repository=options.repository??memory,nonces=options.nonces??new MemoryNonces();
+ const env={COMMAND_LICENSE_ENABLED:options.enabled===false?'false':'true',COMMAND_LICENSE_BINDINGS_FILE:config},memory=new MemoryRepository([scope,other]),repository:CommandLicenseRepository=options.repository??memory,nonces=options.nonces??new MemoryNonces();
  const originalApply=repository.apply.bind(repository),applySpy=vi.spyOn(repository,'apply'),receiptSpy=vi.spyOn(repository,'receipt'),nonceSpy=vi.spyOn(nonces,'claim');
  const app=express();app.use('/internal/v1/command/licenses',createCommandLicenseRouter({env,clock:()=>licenseNow,repository,nonceStore:nonces,timeoutMs:options.timeout}));
  const server=app.listen(0,'127.0.0.1');await once(server,'listening');const origin='http://127.0.0.1:'+(server.address() as AddressInfo).port;
