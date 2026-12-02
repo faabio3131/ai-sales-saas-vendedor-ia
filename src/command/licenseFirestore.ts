@@ -3,12 +3,12 @@ import {ensureFirebaseAdminApp} from '../infrastructure/firebaseAdmin';
 import type {Subscription} from '../plans/model';
 import {getVersionedPlanDefinition} from '../plans/versionedCatalog';
 import {
- parseCommandLicenseApplyBody,parseCommandLicenseReceiptBody,parseCommandLicenseTransitionBody,COMMAND_LICENSE_TRANSITION_SCHEMA,
+ parseCommandLicenseApplyBody,parseCommandLicenseReceiptBody,parseCommandLicenseTransitionBody,COMMAND_LICENSE_TRANSITION_SCHEMA,COMMAND_LICENSE_FENCE_RECORD_SCHEMA,isCommandLicenseFenceRecord,
  type CommandLicenseApplyRequest,type CommandLicenseReceiptRequest,type CommandLicenseScope,
- type CommandLicensePrincipal,type CommandLicenseResult,type CommandLicenseMutationRequest,type CommandLicenseTransitionRequest,
+ type CommandLicensePrincipal,type CommandLicenseResult,type CommandLicenseMutationRequest,type CommandLicenseTransitionRequest,type CommandLicenseFenceRecord,
 } from './licenseContract';
 import {
- authorizeLicenseBinding,authorizeLicenseSnapshot,evaluateLicenseApply,evaluateLicenseTransition,evaluateLicenseReceipt,licenseDomainFailure,CommandLicenseDomainError,
+ authorizeLicenseBinding,authorizeLicenseSnapshot,evaluateLicenseApply,evaluateLicenseTransition,evaluateLicenseReceipt,currentLicenseProjection,licenseDomainFailure,CommandLicenseDomainError,
  licenseHash,licenseId,licenseIso,licenseObject,licenseSha,licensePlanEqual,licenseProjectionFingerprint,licenseScopeEqual,
  validLicenseScope,validLicensePlanBinding,validLifecyclePolicy,validLicenseWriteBinding,validLicenseState,validLicenseAdoption,
  type CommandLicenseAdoption,type CommandLicenseWriteBinding,type CommandLicenseSnapshot,type CommandLicenseRepository,type CommandLicenseNonceStore,type CommandLicenseAttempt,type CommandLicenseDecision,
@@ -66,6 +66,7 @@ export class FirestoreCommandLicenseRepository implements CommandLicenseReposito
    // Only authorized domain rejections are persisted; an unknown caller cannot
    // use this as a cross-tenant audit-write endpoint.
    authorizeLicenseSnapshot(snapshot,request.scope,principal,now);
+   if(isCommandLicenseFenceRecord(snapshot.receipt))return licenseDomainFailure('COMMAND_LICENSE_FENCED');
    let decision:CommandLicenseDecision;
    try{decision=decide(snapshot,now);}catch(error){
     if(!(error instanceof CommandLicenseDomainError))throw error;
@@ -96,6 +97,44 @@ export class FirestoreCommandLicenseRepository implements CommandLicenseReposito
   if(result.error)return licenseDomainFailure(result.error.code,result.error.status);
   if(!result.result)return licenseDomainFailure('COMMAND_LICENSE_UNAVAILABLE',503);
   return result.result;
+ }
+ /** Same inbox key as APPLY: transaction contention makes receipt and fence
+  * mutually exclusive. A fence is permanent and does not advance revision. */
+ async fence(input:CommandLicenseTransitionRequest,principal:CommandLicensePrincipal,bodySha256:string,nowMs:number,attempt?:CommandLicenseAttempt):Promise<CommandLicenseResult>{
+  const request=parseCommandLicenseTransitionBody(Buffer.from(JSON.stringify(input),'utf8'));
+  if(request.action!=='SUSPEND'||!licenseSha(bodySha256))return licenseDomainFailure('COMMAND_LICENSE_BODY_INVALID',400);
+  const db=this.database();
+  return db.runTransaction(async tx=>{
+   const snapshot=await this.snapshot(tx,db,request.scope,request.command_id,null,principal,nowMs,attempt);
+   const now=this.now(nowMs),binding=authorizeLicenseSnapshot(snapshot,request.scope,principal,now);
+   const current=currentLicenseProjection(snapshot,request.scope);
+   const old=snapshot.receipt;
+   if(isCommandLicenseFenceRecord(old)){
+    if(old.command_id!==request.command_id||!licenseScopeEqual(old.scope,request.scope)||old.license_id!==request.license_id||
+      old.body_sha256!==bodySha256||old.revision!==request.revision||old.expected_revision!==request.expected_revision||
+      old.expected_projection_sha256!==request.expected_projection_sha256)return licenseDomainFailure('COMMAND_LICENSE_IDEMPOTENCY_CONFLICT');
+    attempt?.assertCurrentAuthority();return {outcome:'FENCED',receipt:null,current,fence:old};
+   }
+   if(old!==null){
+    const result=evaluateLicenseReceipt(snapshot,{schema_version:'atendevendeia.command.license.receipt.v1',product_code:'ATENDEVENDEIA',
+     scope:request.scope,command_id:request.command_id,license_id:request.license_id,body_sha256:bodySha256},principal,now);
+    attempt?.assertCurrentAuthority();return result;
+   }
+   // Only expired SUSPEND bytes; verify the predecessor, not a fresh payment.
+   if(!request.financial_reference||now-Date.parse(request.financial_reference.observed_at)<=300000||
+     !validLicenseState(snapshot.state)||snapshot.state.licenseId!==request.license_id||
+     current.integrity!=='CONSISTENT'||current.revision!==request.expected_revision||current.projection_sha256!==request.expected_projection_sha256||
+     !licensePlanEqual(snapshot.state.planBinding,request.plan_binding))return licenseDomainFailure('COMMAND_LICENSE_FENCE_DENIED');
+   const fence:CommandLicenseFenceRecord={schema_version:COMMAND_LICENSE_FENCE_RECORD_SCHEMA,command_id:request.command_id,scope:request.scope,
+    body_sha256:bodySha256,license_id:request.license_id,revision:request.revision,expected_revision:request.expected_revision,
+    expected_projection_sha256:request.expected_projection_sha256,fenced_at:new Date(now).toISOString(),binding_version:binding.version};
+   const id=commandLicenseInboxId(request.scope,request.command_id);
+   attempt?.assertCurrentAuthority();
+   tx.create(db.collection(COMMAND_LICENSE_COLLECTIONS.inbox).doc(id),fence);
+   tx.create(db.collection(COMMAND_LICENSE_COLLECTIONS.audit).doc('fenced_'+id),{event:'LICENSE_FENCED',scope:request.scope,commandId:request.command_id,bodySha256,fence});
+   authorizeLicenseSnapshot(snapshot,request.scope,principal,this.now(nowMs));attempt?.assertCurrentAuthority();
+   return {outcome:'FENCED',receipt:null,current,fence};
+  });
  }
  async receipt(input:CommandLicenseReceiptRequest,principal:CommandLicensePrincipal,nowMs:number,attempt?:CommandLicenseAttempt):Promise<CommandLicenseResult>{
   const request=parseCommandLicenseReceiptBody(Buffer.from(JSON.stringify(input),'utf8')),db=this.database();

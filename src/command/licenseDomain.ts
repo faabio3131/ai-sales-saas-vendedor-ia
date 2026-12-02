@@ -76,6 +76,7 @@ export interface CommandLicenseAttempt {assertCurrentAuthority():void;}
 export interface CommandLicenseRepository {
  apply(request:CommandLicenseApplyRequest,principal:CommandLicensePrincipal,bodySha256:string,nowMs:number,attempt?:CommandLicenseAttempt):Promise<CommandLicenseResult>;
  transition?(request:CommandLicenseTransitionRequest,principal:CommandLicensePrincipal,bodySha256:string,nowMs:number,attempt?:CommandLicenseAttempt):Promise<CommandLicenseResult>;
+ fence?(request:CommandLicenseTransitionRequest,principal:CommandLicensePrincipal,bodySha256:string,nowMs:number,attempt?:CommandLicenseAttempt):Promise<CommandLicenseResult>;
  receipt(request:CommandLicenseReceiptRequest,principal:CommandLicensePrincipal,nowMs:number,attempt?:CommandLicenseAttempt):Promise<CommandLicenseResult>;
 }
 export interface CommandLicenseNonceStore {claim(bindingId:string,nonce:string,acceptedAtMs:number,retainUntilMs:number):Promise<boolean>;}

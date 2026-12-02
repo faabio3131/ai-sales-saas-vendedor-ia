@@ -57,6 +57,30 @@ describe('C04 private admin validation before storage',()=>{
 });
 
 describe.skipIf(!enabled)('C04 isolated transactional Firestore receiver',()=>{
+ it('C06 fences expired suspension durably and refuses late apply without advancing the predecessor',async()=>{
+  const h=await setup(),grant=await h.apply(),at=Date.parse(h.request.period_end);
+  await h.repository.configureBinding({...h.config,lifecyclePolicy:lifecyclePolicy()},1,actor);
+  const request=licenseTransition(h.request,grant,'SUSPEND',at),hash=commandLicenseSha256(JSON.stringify(request));
+  h.setTime(at);
+  await expect(h.repository.fence(request,h.principal,hash,at)).rejects.toMatchObject({code:'COMMAND_LICENSE_FENCE_DENIED'});
+  h.setTime(at+300001);const before=await h.current();
+  const [one,two]=await Promise.all([h.repository.fence(request,h.principal,hash,h.clock()),h.repository.fence(request,h.principal,hash,h.clock())]);
+  expect(one).toEqual(two);expect(one).toMatchObject({outcome:'FENCED',receipt:null,current:{revision:1},fence:{body_sha256:hash,command_id:request.command_id}});
+  await expect(h.repository.transition(request,h.principal,hash,h.clock())).rejects.toMatchObject({code:'COMMAND_LICENSE_FENCED'});
+  await expect(h.repository.fence(request,h.principal,'a'.repeat(64),h.clock())).rejects.toMatchObject({code:'COMMAND_LICENSE_IDEMPOTENCY_CONFLICT'});
+  expect(await h.current()).toEqual(before);
+  expect((await h.audits()).filter(a=>a.event==='LICENSE_FENCED')).toHaveLength(1);
+  const next=licenseTransition(h.request,grant,'SUSPEND',h.clock());
+  expect(await h.repository.transition(next,h.principal,commandLicenseSha256(JSON.stringify(next)),h.clock())).toMatchObject({outcome:'APPLIED',receipt:{revision:2}});
+ },60000);
+ it('C06 a committed suspension wins over a later fence and retains its receipt',async()=>{
+  const h=await setup(),grant=await h.apply(),at=Date.parse(h.request.period_end);
+  await h.repository.configureBinding({...h.config,lifecyclePolicy:lifecyclePolicy()},1,actor);h.setTime(at);
+  const request=licenseTransition(h.request,grant,'SUSPEND',at),hash=commandLicenseSha256(JSON.stringify(request));
+  const applied=await h.repository.transition(request,h.principal,hash,at);h.setTime(at+300001);
+  expect(await h.repository.fence(request,h.principal,hash,h.clock())).toMatchObject({outcome:'ALREADY_APPLIED',receipt:applied.receipt});
+  expect((await h.audits()).filter(a=>a.event==='LICENSE_FENCED')).toHaveLength(0);
+ },60000);
  it('exposes the committed pinned grant through canonical service, T12/Evolution gating and C08 readers',async()=>{
   const h=await setup(),now=Date.now();h.setTime(now);
   await h.repository.configureBinding({...h.config,expiresAt:new Date(now+365*86400000).toISOString()},1,actor);

@@ -47,6 +47,7 @@ const wrapped:CommandLicenseRepository={
   return repository.apply(...args);
  },
  transition:(...args)=>repository.transition(...args),
+ fence:(...args)=>repository.fence(...args),
  receipt:(...args)=>repository.receipt(...args),
 };
 const app=express();app.use('/internal/v1/command/licenses',createCommandLicenseRouter({repository:wrapped}));

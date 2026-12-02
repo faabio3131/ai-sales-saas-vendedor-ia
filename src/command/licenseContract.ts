@@ -3,6 +3,8 @@
 import {createHash,createHmac} from 'node:crypto';
 
 export const COMMAND_LICENSE_APPLY_PATH='/internal/v1/command/licenses/apply';
+export const COMMAND_LICENSE_FENCE_PATH='/internal/v1/command/licenses/fence';
+export const COMMAND_LICENSE_FENCE_RECORD_SCHEMA='atendevendeia.command.license.fence-record.v1';
 export const COMMAND_LICENSE_RECEIPT_PATH='/internal/v1/command/licenses/receipt';
 export const COMMAND_LICENSE_APPLY_SCHEMA='atendevendeia.command.license.apply.v1';
 export const COMMAND_LICENSE_TRANSITION_SCHEMA='atendevendeia.command.license.transition.v1';
@@ -15,7 +17,7 @@ export const COMMAND_LICENSE_RECEIPT_RECORD_SCHEMA='atendevendeia.command.licens
 export const COMMAND_LICENSE_BINDINGS_SCHEMA='atendevendeia.command.license.bindings.v1';
 export const COMMAND_LICENSE_NONCE_BYTES=16;
 export const COMMAND_LICENSE_LIMITS={maxBodyBytes:16384,maxResponseBytes:16384,maxRegistryBytes:262144,maxBindings:100,maxSecretBytes:4096,timeoutMs:15000,maxDepth:12} as const;
-export type CommandLicenseKind='apply'|'receipt';
+export type CommandLicenseKind='apply'|'receipt'|'fence';
 export type CommandLicensePlanCode='BASIC'|'STANDARD'|'PRO'|'PREMIUM';
 export interface CommandLicenseScope {
  command_tenant_id:string;command_product_id:string;command_source_id:string;
@@ -54,8 +56,14 @@ export interface CommandLicenseReceiptRecord {
  schema_version:typeof COMMAND_LICENSE_RECEIPT_RECORD_SCHEMA;command_id:string;scope:CommandLicenseScope;
  body_sha256:string;license_id:string;revision:number;applied_at:string;projection_sha256:string;binding_version:number;
 }
+export interface CommandLicenseFenceRecord {
+ schema_version:typeof COMMAND_LICENSE_FENCE_RECORD_SCHEMA;command_id:string;scope:CommandLicenseScope;
+ body_sha256:string;license_id:string;revision:number;expected_revision:number;expected_projection_sha256:string;
+ fenced_at:string;binding_version:number;
+}
 export interface CommandLicenseResult {
- outcome:'APPLIED'|'ALREADY_APPLIED'|'NOT_FOUND';receipt:CommandLicenseReceiptRecord|null;
+ outcome:'APPLIED'|'ALREADY_APPLIED'|'NOT_FOUND'|'FENCED';receipt:CommandLicenseReceiptRecord|null;
+ fence?:CommandLicenseFenceRecord;
  current:{revision:number|null;projection_sha256:string|null;integrity:'CONSISTENT'|'MISMATCH'|'UNMANAGED'|'ABSENT'};
 }
 export interface CommandLicenseResponse {
@@ -179,26 +187,33 @@ export function parseCommandLicenseReceiptBody(raw:Buffer):CommandLicenseReceipt
   !licenseUuid(v.command_id)||!isCommandLicenseScope(v.scope)||!licenseId(v.license_id)||!licenseHash(v.body_sha256))return licenseFailure('COMMAND_LICENSE_BODY_INVALID',400);
  return v as unknown as CommandLicenseReceiptRequest;
 }
-export function commandLicensePath(kind:CommandLicenseKind):string {return kind==='apply'?COMMAND_LICENSE_APPLY_PATH:COMMAND_LICENSE_RECEIPT_PATH;}
+export function commandLicensePath(kind:CommandLicenseKind):string {return kind==='apply'?COMMAND_LICENSE_APPLY_PATH:kind==='fence'?COMMAND_LICENSE_FENCE_PATH:COMMAND_LICENSE_RECEIPT_PATH;}
 export function commandLicenseRequestSignature(secret:string,kind:CommandLicenseKind,identity:Omit<CommandLicenseIdentity,'signature'>,raw:Buffer):string {
- const domain=kind==='apply'?'ATENDEVENDEIA-COMMAND-LICENSE-APPLY-V1':'ATENDEVENDEIA-COMMAND-LICENSE-RECEIPT-V1';
+ const domain=kind==='apply'?'ATENDEVENDEIA-COMMAND-LICENSE-APPLY-V1':kind==='fence'?'ATENDEVENDEIA-COMMAND-LICENSE-FENCE-V1':'ATENDEVENDEIA-COMMAND-LICENSE-RECEIPT-V1';
  return createHmac('sha256',Buffer.from(secret,'utf8')).update([domain,'POST',commandLicensePath(kind),identity.tenant,identity.product,identity.source,identity.keyId,String(identity.generation),identity.timestamp,identity.nonce,commandLicenseSha256(raw)].join('\n'),'utf8').digest('hex');
 }
 export function commandLicenseResponseSignature(secret:string,kind:CommandLicenseKind,nonce:string,status:number,raw:Buffer):string {
- const domain=kind==='apply'?'ATENDEVENDEIA-COMMAND-LICENSE-APPLY-RESPONSE-V1':'ATENDEVENDEIA-COMMAND-LICENSE-RECEIPT-RESPONSE-V1';
+ const domain=kind==='apply'?'ATENDEVENDEIA-COMMAND-LICENSE-APPLY-RESPONSE-V1':kind==='fence'?'ATENDEVENDEIA-COMMAND-LICENSE-FENCE-RESPONSE-V1':'ATENDEVENDEIA-COMMAND-LICENSE-RECEIPT-RESPONSE-V1';
  return createHmac('sha256',Buffer.from(secret,'utf8')).update([domain,nonce,String(status),commandLicenseSha256(raw)].join('\n'),'utf8').digest('hex');
 }
-export interface CommandLicenseResponseExpectation {kind:CommandLicenseKind;scope:CommandLicenseScope;commandId:string;nonce:string;licenseId:string;bodySha256:string;revision?:number;}
+export function isCommandLicenseFenceRecord(v:unknown):v is CommandLicenseFenceRecord {
+ return licenseExact(v,['schema_version','command_id','scope','body_sha256','license_id','revision','expected_revision','expected_projection_sha256','fenced_at','binding_version'])&&v.schema_version===COMMAND_LICENSE_FENCE_RECORD_SCHEMA&&licenseUuid(v.command_id)&&isCommandLicenseScope(v.scope)&&licenseHash(v.body_sha256)&&licenseId(v.license_id)&&licenseVersion(v.revision)&&licenseVersion(v.expected_revision)&&v.revision===Number(v.expected_revision)+1&&licenseHash(v.expected_projection_sha256)&&licenseIso(v.fenced_at)&&licenseVersion(v.binding_version);
+}
+export interface CommandLicenseResponseExpectation {kind:CommandLicenseKind;scope:CommandLicenseScope;commandId:string;nonce:string;licenseId:string;bodySha256:string;revision?:number;expectedRevision?:number;expectedProjectionSha256?:string;}
 export function parseCommandLicenseResponse(raw:Buffer,expected:CommandLicenseResponseExpectation):CommandLicenseResponse {
  const v=parseCommandLicenseJson(raw,COMMAND_LICENSE_LIMITS.maxResponseBytes);
  const bad=():never=>licenseFailure('COMMAND_LICENSE_RESPONSE_INVALID',502);
  if(!licenseExact(v,['schema_version','kind','scope','command_id','request_nonce','data'])||v.schema_version!==COMMAND_LICENSE_RESPONSE_SCHEMA||v.kind!==expected.kind||
   !isCommandLicenseScope(v.scope)||!sameCommandLicenseScope(v.scope,expected.scope)||v.command_id!==expected.commandId||v.request_nonce!==expected.nonce||
-  !licenseExact(v.data,['outcome','receipt','current'])||typeof v.data.outcome!=='string'||!['APPLIED','ALREADY_APPLIED','NOT_FOUND'].includes(v.data.outcome)||
+  !licenseObject(v.data)||!licenseExact(v.data,['outcome','receipt','current',...(v.data.outcome==='FENCED'?['fence']:[])])||typeof v.data.outcome!=='string'||!['APPLIED','ALREADY_APPLIED','NOT_FOUND','FENCED'].includes(v.data.outcome)||
   !licenseExact(v.data.current,['revision','projection_sha256','integrity'])||!(v.data.current.revision===null||licenseVersion(v.data.current.revision))||
   !(v.data.current.projection_sha256===null||licenseHash(v.data.current.projection_sha256))||typeof v.data.current.integrity!=='string'||!['CONSISTENT','MISMATCH','UNMANAGED','ABSENT'].includes(v.data.current.integrity))return bad();
+ if(expected.kind==='fence'&&!['FENCED','ALREADY_APPLIED'].includes(v.data.outcome))return bad();
  const r=v.data.receipt;
- if(v.data.outcome==='NOT_FOUND'){
+ if(v.data.outcome==='FENCED'){
+  const f=v.data.fence;
+  if(expected.kind!=='fence'||r!==null||!isCommandLicenseFenceRecord(f)||f.command_id!==expected.commandId||!sameCommandLicenseScope(f.scope,expected.scope)||f.body_sha256!==expected.bodySha256||f.license_id!==expected.licenseId||f.revision!==expected.revision||f.expected_revision!==expected.expectedRevision||f.expected_projection_sha256!==expected.expectedProjectionSha256)return bad();
+ }else if(v.data.outcome==='NOT_FOUND'){
   if(expected.kind!=='receipt'||r!==null)return bad();
  }else{
   if(!licenseExact(r,['schema_version','command_id','scope','body_sha256','license_id','revision','applied_at','projection_sha256','binding_version'])||
