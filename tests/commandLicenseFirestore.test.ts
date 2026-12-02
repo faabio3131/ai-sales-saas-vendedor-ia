@@ -10,7 +10,7 @@ import type {CommandLicenseBindingInput,CommandLicenseAdoptionInput,CommandLicen
 import {licenseProjectionFingerprint,licenseHash} from '../src/command/licenseDomain';
 import {licenseNow,licenseScope,licensePrincipal,licensePlan,licenseRequest,licenseBodyHash,licenseReceiptRequest,licenseLegacySubscription} from './commandLicenseSupport';
 import type {CommandLicenseApplyRequest,CommandLicenseResult} from '../src/command/licenseContract';
-import {CommandLicenseError} from '../src/command/licenseContract';
+import {CommandLicenseError,COMMAND_LICENSE_RENEW_SCHEMA} from '../src/command/licenseContract';
 import {COMMAND_LICENSE_ADMIN_SCHEMA,runCommandLicenseAdmin} from '../src/command/licenseAdmin';
 import type {Subscription} from '../src/plans/model';
 import {FeatureEntitlementService} from '../src/plans/service';
@@ -138,6 +138,16 @@ describe.skipIf(!enabled)('C04 isolated transactional Firestore receiver',()=>{
  it('does not call an expired ACTIVE projection a renewable or reactivate it',async()=>{
   const h=await setup(),first=await h.apply(),next=extension(h.request,first),before=await h.current();h.setTime(Date.parse(h.request.period_end));
   await expect(h.apply(next)).rejects.toMatchObject({code:'COMMAND_LICENSE_REVISION_CONFLICT'});expect(await h.current()).toEqual(before);expect(await h.inbox()).toHaveLength(1);
+ },60000);
+ it('C06 renews paid contiguous coverage after expiration once, preserving old receipt and rejecting competing revision',async()=>{
+  const h=await setup(),first=await h.apply(),renewal={...extension(h.request,first),schema_version:COMMAND_LICENSE_RENEW_SCHEMA};
+  h.setTime(Date.parse(h.request.period_end)+1);
+  const before=await h.current(),results=await Promise.all([h.apply(renewal),h.apply(renewal)]);
+  expect(results.map(r=>r.outcome).sort()).toEqual(['ALREADY_APPLIED','APPLIED']);
+  expect(await h.current()).toMatchObject({id:before?.id,createdAt:before?.createdAt,periodEnd:renewal.period_end,status:'ACTIVE'});
+  expect(await h.inbox()).toHaveLength(2);
+  expect(await h.receipt(h.request)).toMatchObject({receipt:{revision:1},current:{revision:2,integrity:'CONSISTENT'}});
+  await expect(h.apply({...renewal,command_id:randomUUID()})).rejects.toMatchObject({code:'COMMAND_LICENSE_PROJECTION_CONFLICT'});
  },60000);
  it('detects out-of-band edits and reports historical proof separately from current integrity',async()=>{
   const h=await setup(),first=await h.apply(),next=extension(h.request,first);await h.db.collection('subscriptions').doc(h.scope.local_tenant_id).update({updatedAt:'2026-11-30T12:00:01.000Z'});

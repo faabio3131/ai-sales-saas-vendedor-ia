@@ -74,7 +74,7 @@ export class FirestoreCommandLicenseRepository implements CommandLicenseReposito
     tx.set(db.collection('subscriptions').doc(request.scope.local_tenant_id),write.subscription);
     tx.set(db.collection(COMMAND_LICENSE_COLLECTIONS.state).doc(request.scope.local_tenant_id),write.state);
     tx.create(db.collection(COMMAND_LICENSE_COLLECTIONS.inbox).doc(commandLicenseInboxId(request.scope,request.command_id)),write.receipt);
-    tx.create(db.collection(COMMAND_LICENSE_COLLECTIONS.audit).doc('applied_'+commandLicenseInboxId(request.scope,request.command_id)),{event:'LICENSE_APPLIED',scope:request.scope,commandId:request.command_id,licenseId:request.license_id,bodySha256,revision:request.revision,projectionSha256:write.receipt.projection_sha256,at:write.receipt.applied_at,bindingVersion:write.receipt.binding_version});
+    tx.create(db.collection(COMMAND_LICENSE_COLLECTIONS.audit).doc('applied_'+commandLicenseInboxId(request.scope,request.command_id)),{event:'LICENSE_APPLIED',scope:request.scope,commandId:request.command_id,licenseId:request.license_id,bodySha256,revision:request.revision,projectionSha256:write.receipt.projection_sha256,at:write.receipt.applied_at,bindingVersion:write.receipt.binding_version,commandSchema:request.schema_version});
     if(write.adoption)tx.set(db.collection(COMMAND_LICENSE_COLLECTIONS.adoptions).doc(commandLicenseAdoptionId(request.scope,write.adoption.id)),write.adoption);
    }
    // Outside the domain-error catch: failure here rolls back every staged

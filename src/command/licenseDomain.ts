@@ -4,7 +4,7 @@ import type {
  CommandLicenseApplyRequest,CommandLicenseReceiptRequest,CommandLicenseScope,CommandLicensePlanBinding,
  CommandLicensePrincipal,CommandLicenseResult,CommandLicenseReceiptRecord,
 } from './licenseContract';
-import {commandLicenseCanonicalJson,commandLicenseSha256,isCommandLicensePlanBinding,licenseUuid} from './licenseContract';
+import {COMMAND_LICENSE_APPLY_SCHEMA,COMMAND_LICENSE_RENEW_SCHEMA,commandLicenseCanonicalJson,commandLicenseSha256,isCommandLicensePlanBinding,licenseUuid} from './licenseContract';
 
 export type {CommandLicenseResult,CommandLicenseReceiptRecord} from './licenseContract';
 export class CommandLicenseDomainError extends Error {
@@ -127,6 +127,9 @@ export function evaluateLicenseApply(snapshot:CommandLicenseSnapshot,request:Com
  // Historical fact is independent from expiration, subsequent revisions or a
  // consumed adoption. Only the current authorization is required to expose it.
  if(receipt)return {result:{outcome:'ALREADY_APPLIED',receipt,current:currentLicenseProjection(snapshot,request.scope)},mutation:null};
+ const renewal=request.schema_version===COMMAND_LICENSE_RENEW_SCHEMA;
+ if(request.schema_version!==COMMAND_LICENSE_APPLY_SCHEMA&&!renewal)return licenseDomainFailure('COMMAND_LICENSE_BODY_INVALID',400);
+ if(renewal&&(snapshot.state===null||!positive(request.expected_revision)||!licenseSha(request.expected_projection_sha256)||request.adoption_reference!==null))return licenseDomainFailure('COMMAND_LICENSE_RENEWAL_INVALID');
  if(!validLicensePlanBinding(request.plan_binding)||!licensePlanEqual(binding.planBinding,request.plan_binding))return licenseDomainFailure('COMMAND_LICENSE_PLAN_CONFLICT');
  if(!positive(request.revision)||!Number.isSafeInteger(request.expected_revision)||request.expected_revision<0||request.revision!==request.expected_revision+1)return licenseDomainFailure('COMMAND_LICENSE_REVISION_CONFLICT');
  if(!licenseIso(request.period_start)||!licenseIso(request.period_end)||request.period_start>=request.period_end||Date.parse(request.period_start)>nowMs||Date.parse(request.period_end)<=nowMs)return licenseDomainFailure('COMMAND_LICENSE_PERIOD_INVALID');
@@ -137,7 +140,7 @@ export function evaluateLicenseApply(snapshot:CommandLicenseSnapshot,request:Com
  const previous=snapshot.subscription as Subscription|null,state=snapshot.state as CommandLicenseState|null;
  let adoption:CommandLicenseAdoption|null=null;
  if(state!==null){
-  if(current.integrity!=='CONSISTENT'||state.licenseId!==request.license_id||state.revision!==request.expected_revision||!licensePlanEqual(state.planBinding,request.plan_binding)||!previous||!activeNow(previous,nowMs)||request.adoption_reference!==null)return licenseDomainFailure('COMMAND_LICENSE_REVISION_CONFLICT');
+  if(current.integrity!=='CONSISTENT'||state.licenseId!==request.license_id||state.revision!==request.expected_revision||!licensePlanEqual(state.planBinding,request.plan_binding)||!previous||!(renewal?previous.status==='ACTIVE'&&Date.parse(previous.periodStart)<=nowMs:activeNow(previous,nowMs))||request.adoption_reference!==null)return licenseDomainFailure('COMMAND_LICENSE_REVISION_CONFLICT');
   if(request.period_start!==previous.periodStart||request.period_end<=previous.periodEnd||settlement.period_start!==previous.periodEnd||settlement.period_end<=previous.periodEnd)return licenseDomainFailure('COMMAND_LICENSE_EXTENSION_INVALID');
  }else{
   if(request.expected_revision!==0)return licenseDomainFailure('COMMAND_LICENSE_REVISION_CONFLICT');

@@ -5,6 +5,7 @@ import {createHash,createHmac} from 'node:crypto';
 export const COMMAND_LICENSE_APPLY_PATH='/internal/v1/command/licenses/apply';
 export const COMMAND_LICENSE_RECEIPT_PATH='/internal/v1/command/licenses/receipt';
 export const COMMAND_LICENSE_APPLY_SCHEMA='atendevendeia.command.license.apply.v1';
+export const COMMAND_LICENSE_RENEW_SCHEMA='atendevendeia.command.license.renew.v1';
 export const COMMAND_LICENSE_RECEIPT_SCHEMA='atendevendeia.command.license.receipt.v1';
 export const COMMAND_LICENSE_RESPONSE_SCHEMA='atendevendeia.command.license.response.v1';
 export const COMMAND_LICENSE_RECEIPT_RECORD_SCHEMA='atendevendeia.command.license.receipt-record.v1';
@@ -24,7 +25,7 @@ export interface CommandLicensePlanBinding {
 export interface CommandLicensePrincipal {tenant:string;product:string;source:string;keyId:string;generation:number;}
 export interface CommandLicenseIdentity {tenant:string;product:string;source:string;keyId:string;generation:number;timestamp:string;nonce:string;signature:string;}
 export interface CommandLicenseApplyRequest {
- schema_version:typeof COMMAND_LICENSE_APPLY_SCHEMA;product_code:'ATENDEVENDEIA';command_id:string;scope:CommandLicenseScope;
+ schema_version:typeof COMMAND_LICENSE_APPLY_SCHEMA|typeof COMMAND_LICENSE_RENEW_SCHEMA;product_code:'ATENDEVENDEIA';command_id:string;scope:CommandLicenseScope;
  license_id:string;revision:number;expected_revision:number;expected_projection_sha256:string|null;plan_binding:CommandLicensePlanBinding;
  period_start:string;period_end:string;
  settlement_reference:{invoice_id:string;decision_id:string;period_start:string;period_end:string};
@@ -123,7 +124,7 @@ export function isCommandLicensePlanBinding(v:unknown):v is CommandLicensePlanBi
 export function parseCommandLicenseApplyBody(raw:Buffer):CommandLicenseApplyRequest {
  const v=parseCommandLicenseJson(raw);
  if(!licenseExact(v,['schema_version','product_code','command_id','scope','license_id','revision','expected_revision','expected_projection_sha256','plan_binding','period_start','period_end','settlement_reference','adoption_reference'])||
-  v.schema_version!==COMMAND_LICENSE_APPLY_SCHEMA||v.product_code!=='ATENDEVENDEIA'||!licenseUuid(v.command_id)||!isCommandLicenseScope(v.scope)||!licenseId(v.license_id)||
+  (v.schema_version!==COMMAND_LICENSE_APPLY_SCHEMA&&v.schema_version!==COMMAND_LICENSE_RENEW_SCHEMA)||v.product_code!=='ATENDEVENDEIA'||!licenseUuid(v.command_id)||!isCommandLicenseScope(v.scope)||!licenseId(v.license_id)||
   !licenseVersion(v.revision)||!Number.isSafeInteger(v.expected_revision)||Number(v.expected_revision)<0||v.revision!==Number(v.expected_revision)+1||
   !(v.expected_projection_sha256===null||licenseHash(v.expected_projection_sha256))||!isCommandLicensePlanBinding(v.plan_binding)||
   !licenseIso(v.period_start)||!licenseIso(v.period_end)||v.period_start>=v.period_end||
@@ -131,6 +132,7 @@ export function parseCommandLicenseApplyBody(raw:Buffer):CommandLicenseApplyRequ
   !licenseIso(v.settlement_reference.period_start)||!licenseIso(v.settlement_reference.period_end)||v.settlement_reference.period_start>=v.settlement_reference.period_end||
   !(v.adoption_reference===null||licenseExact(v.adoption_reference,['adoption_id','version'])&&licenseId(v.adoption_reference.adoption_id)&&licenseVersion(v.adoption_reference.version)))
    return licenseFailure('COMMAND_LICENSE_BODY_INVALID',400);
+ if(v.schema_version===COMMAND_LICENSE_RENEW_SCHEMA&&(!licenseVersion(v.expected_revision)||!licenseHash(v.expected_projection_sha256)||v.adoption_reference!==null))return licenseFailure('COMMAND_LICENSE_BODY_INVALID',400);
  return v as unknown as CommandLicenseApplyRequest;
 }
 export function parseCommandLicenseReceiptBody(raw:Buffer):CommandLicenseReceiptRequest {
