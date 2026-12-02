@@ -5,6 +5,9 @@ import {createHash,createHmac} from 'node:crypto';
 export const COMMAND_LICENSE_APPLY_PATH='/internal/v1/command/licenses/apply';
 export const COMMAND_LICENSE_RECEIPT_PATH='/internal/v1/command/licenses/receipt';
 export const COMMAND_LICENSE_APPLY_SCHEMA='atendevendeia.command.license.apply.v1';
+export const COMMAND_LICENSE_TRANSITION_SCHEMA='atendevendeia.command.license.transition.v1';
+export const COMMAND_LICENSE_LIFECYCLE_ACTIONS=['MIGRATE_PLAN','SUSPEND','CANCEL','REACTIVATE','REFUND_REVOKE'] as const;
+export type CommandLicenseLifecycleAction=typeof COMMAND_LICENSE_LIFECYCLE_ACTIONS[number];
 export const COMMAND_LICENSE_RENEW_SCHEMA='atendevendeia.command.license.renew.v1';
 export const COMMAND_LICENSE_RECEIPT_SCHEMA='atendevendeia.command.license.receipt.v1';
 export const COMMAND_LICENSE_RESPONSE_SCHEMA='atendevendeia.command.license.response.v1';
@@ -31,6 +34,18 @@ export interface CommandLicenseApplyRequest {
  settlement_reference:{invoice_id:string;decision_id:string;period_start:string;period_end:string};
  adoption_reference:{adoption_id:string;version:number}|null;
 }
+/** One existing apply endpoint and receipt chain; non-grant facts cannot be
+ * encoded as settled invoices. The local write binding must explicitly
+ * authorize this policy revision and action. */
+export interface CommandLicenseTransitionRequest {
+ schema_version:typeof COMMAND_LICENSE_TRANSITION_SCHEMA;product_code:'ATENDEVENDEIA';command_id:string;scope:CommandLicenseScope;
+ license_id:string;revision:number;expected_revision:number;expected_projection_sha256:string;
+ action:CommandLicenseLifecycleAction;plan_binding:CommandLicensePlanBinding;period_start:string;period_end:string;
+ effective_at:string;decision_id:string;policy_id:string;policy_version:number;approval_reference:string;
+ consent_reference:string|null;
+ financial_reference:{kind:'settled_verified'|'unpaid_verified'|'reversed_verified';invoice_id:string;observation_id:string;observed_at:string}|null;
+}
+export type CommandLicenseMutationRequest=CommandLicenseApplyRequest|CommandLicenseTransitionRequest;
 export interface CommandLicenseReceiptRequest {
  schema_version:typeof COMMAND_LICENSE_RECEIPT_SCHEMA;product_code:'ATENDEVENDEIA';command_id:string;scope:CommandLicenseScope;
  license_id:string;body_sha256:string;
@@ -134,6 +149,29 @@ export function parseCommandLicenseApplyBody(raw:Buffer):CommandLicenseApplyRequ
    return licenseFailure('COMMAND_LICENSE_BODY_INVALID',400);
  if(v.schema_version===COMMAND_LICENSE_RENEW_SCHEMA&&(!licenseVersion(v.expected_revision)||!licenseHash(v.expected_projection_sha256)||v.adoption_reference!==null))return licenseFailure('COMMAND_LICENSE_BODY_INVALID',400);
  return v as unknown as CommandLicenseApplyRequest;
+}
+export function parseCommandLicenseTransitionBody(raw:Buffer):CommandLicenseTransitionRequest {
+ const v=parseCommandLicenseJson(raw);
+ const ref=(x:unknown):x is string=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:/#-]{2,255}$/.test(x);
+ if(!licenseExact(v,['schema_version','product_code','command_id','scope','license_id','revision','expected_revision','expected_projection_sha256','action','plan_binding','period_start','period_end','effective_at','decision_id','policy_id','policy_version','approval_reference','consent_reference','financial_reference'])||
+  v.schema_version!==COMMAND_LICENSE_TRANSITION_SCHEMA||v.product_code!=='ATENDEVENDEIA'||!licenseUuid(v.command_id)||!isCommandLicenseScope(v.scope)||!licenseId(v.license_id)||
+  !licenseVersion(v.expected_revision)||!licenseVersion(v.revision)||v.revision!==Number(v.expected_revision)+1||!licenseHash(v.expected_projection_sha256)||
+  typeof v.action!=='string'||!COMMAND_LICENSE_LIFECYCLE_ACTIONS.includes(v.action as CommandLicenseLifecycleAction)||!isCommandLicensePlanBinding(v.plan_binding)||
+  !licenseIso(v.period_start)||!licenseIso(v.period_end)||v.period_start>=v.period_end||!licenseIso(v.effective_at)||!licenseId(v.decision_id)||!licenseId(v.policy_id)||!licenseVersion(v.policy_version)||!ref(v.approval_reference)||
+  !(v.consent_reference===null||ref(v.consent_reference)))return licenseFailure('COMMAND_LICENSE_BODY_INVALID',400);
+ const financial=v.financial_reference;
+ if(v.action==='CANCEL'){
+  if(financial!==null||v.consent_reference===null)return licenseFailure('COMMAND_LICENSE_BODY_INVALID',400);
+ }else{
+  const kind=v.action==='SUSPEND'?'unpaid_verified':v.action==='REFUND_REVOKE'?'reversed_verified':'settled_verified';
+  if(!licenseExact(financial,['kind','invoice_id','observation_id','observed_at'])||financial.kind!==kind||!licenseId(financial.invoice_id)||!licenseId(financial.observation_id)||!licenseIso(financial.observed_at))return licenseFailure('COMMAND_LICENSE_BODY_INVALID',400);
+  if((v.action==='MIGRATE_PLAN'||v.action==='REACTIVATE')&&v.consent_reference===null)return licenseFailure('COMMAND_LICENSE_BODY_INVALID',400);
+ }
+ return v as unknown as CommandLicenseTransitionRequest;
+}
+export function parseCommandLicenseMutationBody(raw:Buffer):CommandLicenseMutationRequest{
+ const v=parseCommandLicenseJson(raw);
+ return licenseObject(v)&&v.schema_version===COMMAND_LICENSE_TRANSITION_SCHEMA?parseCommandLicenseTransitionBody(raw):parseCommandLicenseApplyBody(raw);
 }
 export function parseCommandLicenseReceiptBody(raw:Buffer):CommandLicenseReceiptRequest {
  const v=parseCommandLicenseJson(raw);
