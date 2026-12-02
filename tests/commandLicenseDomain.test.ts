@@ -115,7 +115,7 @@ describe('C04 native license projection and authority',()=>{
  describe('C06 explicit paid renewal',()=>{
  it('renews a managed same-plan license at and after exclusive expiration without extending unpaid coverage',()=>{
   const initial=licenseRequest(),snapshot=licenseEmptySnapshot(),first=evaluateLicenseApply(snapshot,initial,licensePrincipal(),licenseBodyHash(initial),licenseNow),after=licenseAfter(snapshot,first,false);
-  const renewal={...licenseExtension(initial,first),schema_version:COMMAND_LICENSE_RENEW_SCHEMA};
+  const renewal={...licenseExtension(initial,first),schema_version:COMMAND_LICENSE_RENEW_SCHEMA as typeof COMMAND_LICENSE_RENEW_SCHEMA};
   for(const now of [Date.parse(initial.period_end),Date.parse(initial.period_end)+86400000]){
    const next=evaluateLicenseApply(after,renewal,licensePrincipal(),licenseBodyHash(renewal),now);
    expect(next.mutation?.subscription).toMatchObject({id:first.mutation?.subscription.id,status:'ACTIVE',periodStart:initial.period_start,periodEnd:renewal.period_end});
@@ -127,7 +127,7 @@ describe('C04 native license projection and authority',()=>{
  });
  it('refuses first grant, adoption, changed fingerprint and explicit inactive states',()=>{
   const initial=licenseRequest(),snapshot=licenseEmptySnapshot(),first=evaluateLicenseApply(snapshot,initial,licensePrincipal(),licenseBodyHash(initial),licenseNow),after=licenseAfter(snapshot,first,false);
-  const renewal={...licenseExtension(initial,first),schema_version:COMMAND_LICENSE_RENEW_SCHEMA};
+  const renewal={...licenseExtension(initial,first),schema_version:COMMAND_LICENSE_RENEW_SCHEMA as typeof COMMAND_LICENSE_RENEW_SCHEMA};
   expect(()=>evaluateLicenseApply(snapshot,{...initial,schema_version:COMMAND_LICENSE_RENEW_SCHEMA},licensePrincipal(),licenseBodyHash(initial),licenseNow)).toThrow('COMMAND_LICENSE_RENEWAL_INVALID');
   for(const status of ['PAST_DUE','CANCELLED','EXPIRED'] as const){
    const subscription={...(after.subscription as Subscription),status};

@@ -140,7 +140,7 @@ describe.skipIf(!enabled)('C04 isolated transactional Firestore receiver',()=>{
   await expect(h.apply(next)).rejects.toMatchObject({code:'COMMAND_LICENSE_REVISION_CONFLICT'});expect(await h.current()).toEqual(before);expect(await h.inbox()).toHaveLength(1);
  },60000);
  it('C06 renews paid contiguous coverage after expiration once, preserving old receipt and rejecting competing revision',async()=>{
-  const h=await setup(),first=await h.apply(),renewal={...extension(h.request,first),schema_version:COMMAND_LICENSE_RENEW_SCHEMA};
+  const h=await setup(),first=await h.apply(),renewal={...extension(h.request,first),schema_version:COMMAND_LICENSE_RENEW_SCHEMA as typeof COMMAND_LICENSE_RENEW_SCHEMA};
   h.setTime(Date.parse(h.request.period_end)+1);
   const before=await h.current(),results=await Promise.all([h.apply(renewal),h.apply(renewal)]);
   expect(results.map(r=>r.outcome).sort()).toEqual(['ALREADY_APPLIED','APPLIED']);

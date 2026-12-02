@@ -7,3 +7,5 @@ Novo discriminante estrito `atendevendeia.command.license.renew.v1` no MESMO tra
 
 ## Restante C06 (interno)
 C06-02: política nativa versionada de migração (upgrade/downgrade e termos sem prorrata implícita), binding e mudança de mapping atômica, comprovantes; C06-03: suspensão por inadimplência e cancelamento com política específica deste produto, effective date e leitura PSP autoritativa; C06-04: reativação paga sem reusar cancelamento definitivo, refund verificado e efeitos de entitlement/ledger; C06-05: jobs idempotentes, reconciliação de estados incertos, API e UI, testes cruzados adversariais. Regras de IRON/Assistant legado não são automaticamente aplicáveis ao AtendeVendeIA. Nenhum preço, prazo de tolerância, desconto, obrigação de refund ou política de prorrata inferidos. Sem deploy, cliente ou dinheiro real. C07 bloqueada até fechamento C06. Claude Code independente somente ao final da V1.
+
+CI 46810234400 falhou em typecheck por widening do literal schema_version em fixtures novas; corrigida tipagem para o literal de renovação, sem alterar asserções ou runtime. Revalidar HEAD exato.
