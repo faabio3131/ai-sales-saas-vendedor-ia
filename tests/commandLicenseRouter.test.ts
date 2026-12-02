@@ -9,12 +9,12 @@ import {join} from 'node:path';
 import {
  COMMAND_LICENSE_APPLY_PATH,COMMAND_LICENSE_RECEIPT_PATH,COMMAND_LICENSE_BINDINGS_SCHEMA,
  commandLicenseSha256,commandLicenseRequestSignature,commandLicenseResponseSignature,
- type CommandLicenseApplyRequest,type CommandLicenseReceiptRequest,type CommandLicensePrincipal,type CommandLicenseKind,type CommandLicenseIdentity,type CommandLicenseScope,
+ type CommandLicenseApplyRequest,type CommandLicenseTransitionRequest,type CommandLicenseReceiptRequest,type CommandLicensePrincipal,type CommandLicenseKind,type CommandLicenseIdentity,type CommandLicenseScope,
 } from '../src/command/licenseContract';
 import {createCommandLicenseRouter} from '../src/command/licenseRouter';
-import {evaluateLicenseApply,evaluateLicenseReceipt,type CommandLicenseRepository,type CommandLicenseNonceStore,type CommandLicenseSnapshot,type CommandLicenseWriteBinding} from '../src/command/licenseDomain';
+import {evaluateLicenseApply,evaluateLicenseTransition,evaluateLicenseReceipt,type CommandLicenseRepository,type CommandLicenseNonceStore,type CommandLicenseSnapshot,type CommandLicenseWriteBinding} from '../src/command/licenseDomain';
 import {commandLicenseInboxId} from '../src/command/licenseFirestore';
-import {licenseNow,licenseScope,licenseRequest,licenseReceiptRequest,licenseEmptySnapshot} from './commandLicenseSupport';
+import {licenseNow,licenseScope,licenseRequest,licenseReceiptRequest,licenseEmptySnapshot,licenseTransition,lifecyclePolicy} from './commandLicenseSupport';
 
 const cleanup:Array<()=>Promise<void>>=[];
 afterEach(async()=>{for(const close of cleanup.splice(0).reverse())await close();});
@@ -27,6 +27,7 @@ class MemoryRepository implements CommandLicenseRepository {
  constructor(scopes:CommandLicenseScope[]){for(const scope of scopes)this.tenants.set(scope.local_tenant_id,licenseEmptySnapshot(structuredClone(scope)));}
  private snapshot(scope:CommandLicenseScope,id:string){const source=this.tenants.get(scope.local_tenant_id)??{tenant:null,binding:null,state:null,subscription:null,receipt:null,adoption:null};return {...source,receipt:this.receipts.get(commandLicenseInboxId(scope,id))??null};}
  async apply(request:CommandLicenseApplyRequest,principal:CommandLicensePrincipal,hash:string,now:number){const snapshot=this.snapshot(request.scope,request.command_id),decision=evaluateLicenseApply(snapshot,request,principal,hash,now);if(decision.mutation){this.writes++;this.tenants.set(request.scope.local_tenant_id,{...snapshot,subscription:decision.mutation.subscription,state:decision.mutation.state,receipt:null,adoption:decision.mutation.adoption??snapshot.adoption});this.receipts.set(commandLicenseInboxId(request.scope,request.command_id),decision.mutation.receipt);}return decision.result;}
+ async transition(request:CommandLicenseTransitionRequest,principal:CommandLicensePrincipal,hash:string,now:number){const snapshot=this.snapshot(request.scope,request.command_id),decision=evaluateLicenseTransition(snapshot,request,principal,hash,now);if(decision.mutation){this.writes++;this.tenants.set(request.scope.local_tenant_id,{...snapshot,subscription:decision.mutation.subscription,state:decision.mutation.state,binding:decision.mutation.binding??snapshot.binding,receipt:null});this.receipts.set(commandLicenseInboxId(request.scope,request.command_id),decision.mutation.receipt);}return decision.result;}
  async receipt(request:CommandLicenseReceiptRequest,principal:CommandLicensePrincipal,now:number){return evaluateLicenseReceipt(this.snapshot(request.scope,request.command_id),request,principal,now);}
 }
 async function harness(options:{enabled?:boolean;timeout?:number;repository?:CommandLicenseRepository;nonces?:MemoryNonces}={}){
@@ -60,6 +61,14 @@ describe('C04 signed HTTP boundary',()=>{
   const duplicate=await h.send(h.signed());expect(duplicate.body.data.outcome).toBe('ALREADY_APPLIED');expect(h.memory.writes).toBe(1);
   const receiptInput=h.signed(licenseReceiptRequest(h.request),{kind:'receipt'}),receipt=await h.send(receiptInput);expect(receipt.body.data).toMatchObject({outcome:'ALREADY_APPLIED',receipt:{command_id:h.request.command_id}});expect(receipt.headers.get('x-fm-command-response-signature')).toBe(commandLicenseResponseSignature(h.secret,'receipt',receiptInput.identity.nonce,200,receipt.raw));
   for(const value of [h.secret,h.directory])expect(applied.raw.toString()).not.toContain(value);
+ });
+ it('C06 signed refund revocation requires local policy and retains exact receipt idempotency',async()=>{
+  const h=await harness(),initial=await h.send(),request=licenseTransition(h.request,initial.body.data,'REFUND_REVOKE',licenseNow);
+  expect((await h.send(h.signed(request))).status).toBe(403);expect(h.memory.writes).toBe(1);
+  const binding=h.memory.tenants.get(h.scope.local_tenant_id)!.binding as CommandLicenseWriteBinding;binding.lifecyclePolicy=lifecyclePolicy();binding.version++;
+  const response=await h.send(h.signed(request));expect(response.status).toBe(200);expect(response.body.data).toMatchObject({outcome:'APPLIED',receipt:{revision:2}});
+  expect((await h.send(h.signed(request))).body.data.outcome).toBe('ALREADY_APPLIED');expect(h.memory.writes).toBe(2);
+  expect(h.memory.tenants.get(h.scope.local_tenant_id)!.subscription).toMatchObject({status:'CANCELLED'});
  });
  it('permits an independently bound tenant and rejects a crossed customer/tenant binding',async()=>{
   const h=await harness(),other=licenseRequest(h.other);expect((await h.send(h.signed(other))).status).toBe(200);
