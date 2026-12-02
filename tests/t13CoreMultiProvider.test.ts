@@ -1,3 +1,4 @@
+import type {CognitiveQuotaPort} from '../src/ai/quota';
 import {afterEach,describe,expect,it,vi} from 'vitest';
 import {mkdtempSync,writeFileSync,chmodSync,rmSync,symlinkSync} from 'node:fs';
 import {join} from 'node:path';
@@ -10,6 +11,10 @@ import {commercialProviderInput} from '../src/ai/commercialProviderInput';
 const SECRET='synthetic-openai-fixture-only-123456789';
 const MODEL='openai-fixture';
 const req:AIRequest={tenantId:'tenant-a',capability:'FAST_CHAT',systemInstructions:'Classifique somente a pergunta.',input:{question:'Qual horário?',phone:'5511999999999',apiKey:'do-not-transmit'},responseSchema:{factId:'string',confidence:'number'},maxOutputTokens:512};
+const quota:CognitiveQuotaPort={
+ reserve:async request=>({id:'fixture',tenantId:request.tenantId,metric:'aiActions',operationId:'fixture',amount:1,state:'RESERVED',periodKey:'2026-12',createdAt:'2026-12-01T00:00:00.000Z',subscriptionId:'fixture',limit:10,capability:request.capability}),
+ begin:async()=>{},record:async()=>{},finish:async()=>{},
+};
 const content=JSON.stringify({factId:'hours',confidence:0.97});
 const good=()=>({model:MODEL,status:'completed',output:[{type:'reasoning',summary:[]},{type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text:content}]}],usage:{input_tokens:5,output_tokens:7}});
 const reply=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status});
@@ -48,7 +53,7 @@ describe('T13.7 multi-provider cognitive runtime',()=>{
     return reply(good());
    });
    vi.stubGlobal('fetch',fetcher);
-   const router=createRuntimeAIRouter(env);expect(await router.resolveProvider('FAST_CHAT')).toMatchObject({ok:true,data:'gemini'});
+   const router=createRuntimeAIRouter(env,undefined,quota);expect(await router.resolveProvider('FAST_CHAT')).toMatchObject({ok:true,data:'gemini'});
    const r=await router.execute(req);
    expect(r).toMatchObject({ok:true,data:{provider:status==='completed'?'gemini':'openai',structuredData:{factId:'hours'}}});
    expect(fetcher).toHaveBeenCalledTimes(status==='completed'?1:2);
@@ -67,8 +72,8 @@ describe('T13.7 multi-provider cognitive runtime',()=>{
    chmodSync(file,0o644);expect(()=>openAIRuntimeSecret({OPENAI_API_KEY_FILE:file})).toThrow('OPENAI_SECRET_FILE_INVALID');
   }finally{rmSync(dir,{recursive:true,force:true});}
   const fetcher=vi.fn(async()=>reply({},503));vi.stubGlobal('fetch',fetcher);
-  expect((await createGeminiSmokeRouter(env).execute(req)).ok).toBe(false);expect(fetcher).toHaveBeenCalledTimes(1);
-  expect((await createRuntimeAIRouter({...env,OPENAI_FALLBACK_ENABLED:'false'}).execute(req)).ok).toBe(false);expect(fetcher).toHaveBeenCalledTimes(2);
+  expect((await createGeminiSmokeRouter(env,quota).execute(req)).ok).toBe(false);expect(fetcher).toHaveBeenCalledTimes(1);
+  expect((await createRuntimeAIRouter({...env,OPENAI_FALLBACK_ENABLED:'false'},undefined,quota).execute(req)).ok).toBe(false);expect(fetcher).toHaveBeenCalledTimes(2);
  });
  it('transmits scoped T02 evidence to both providers but rejects foreign or fake evidence before network',async()=>{
   const input:AIRequest={...req,context:{unitId:'main',evidence:[{id:'business:hours',tenantId:'tenant-a',unitId:'main',trusted:true,origin:'OWNER_APPROVED',body:'Aberto das 8h às 18h.'}]}};

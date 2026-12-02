@@ -20,7 +20,7 @@ T13.7 permanece entregue internamente pela [PR #44](https://github.com/faabio313
 |---|---|
 | C01–C03 | Reconciliar os vínculos existentes de organização, produto, cliente/tenant, plano e assinatura antes de implementar o licenciamento nativo. Preservar a identidade própria de `atendevendeia`; o legado `vendeatendeia`/Assistant não é um alias nem prova de vínculo. |
 | C04 | D1–D4 da [ADR-018](ADR-018_COMMAND_C04_NATIVE_LICENSE_CONTRACT.md) aprovadas expressamente pelo Diretor em 30/11/2026. A PR #47 consolida catálogo T12 congelado, receptor transacional, recibos, nonce durável, adoção/CAS e CLI privada. A contraparte Command inclui mapping, prova de liquidação, outbox, painel, reconciliação e retry do mesmo comando. A matriz e o teste cruzado real estão implementados; a entrega interna depende dos gates verdes nos dois SHAs exatos, registrados nas PRs. [Runbook](RUNBOOK_COMMAND_C04_NATIVE_LICENSE.md). |
-| C05 | Consumo/quota posterior ao contrato e aos gates C04; leitura de limites pelo C07 não comprova enforcement. |
+| C05 | C04 certificada; candidata C05 em construção, [checkpoint técnico](C05_QUOTA_INTERNAL_CHECKPOINT.md). Não declarar enforcement integral antes dos call sites e CI. |
 | C06 | Lifecycle posterior, com transições, reconciliação e gates próprios; nenhum estado comercial é inferido de health, leitura ou mera entrega. |
 | Certificação total V1.0 | Claude Code permanece **PENDENTE**, exclusivamente após toda a construção interna e integrações previstas, com parecer sobre o SHA final e correção/revalidação dos achados. |
 

@@ -144,6 +144,10 @@ describe.skipIf(!enabled)('Central authenticated HTTP and Firestore journeys',()
    const detected=await h.req('/recovery/detect','POST',{});expect(detected.status).toBe(200);expect(detected.body.data).toHaveLength(1);const candidate=detected.body.data[0];
    const prepared=await h.req('/recovery/'+candidate.id+'/actions','POST',{expectedUpdatedAt:candidate.updatedAt});expect(prepared.status).toBe(201);expect(prepared.body.data).toMatchObject({candidateId:candidate.id,status:'APPROVAL_REQUIRED',requiresHumanApproval:true});
    const candidates=await h.req('/recovery?limit=25');expect(candidates.body.data.items[0].status).toBe('ACTION_PREPARED');
+   const usage=(await h.db.collection('usageCounters').where('tenantId','==',h.tenant).get()).docs.map(d=>d.data());
+   expect(usage.find(d=>d.metric==='recoveryActions')).toMatchObject({value:1});
+   const completed=outcomes.find(x=>x.status===200)?.body.data.status==='COMPLETED';
+   if(completed)expect(usage.find(d=>d.metric==='followUps')).toMatchObject({value:1});else expect(usage.find(d=>d.metric==='followUps')).toBeUndefined();
    expect((await h.req('/recovery/'+candidate.id+'/actions','POST',{expectedUpdatedAt:candidate.updatedAt})).status).toBe(409);
    expect((await h.db.collection('messages').where('tenantId','==',h.tenant).get()).size).toBe(0);
   }finally{await h.close();}

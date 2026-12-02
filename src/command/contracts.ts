@@ -9,12 +9,13 @@ export const COMMAND_RESPONSE_SCHEMA='atendevendeia.command.read-response.v1';
 export const COMMAND_BINDINGS_SCHEMA='atendevendeia.command.read-bindings.v1';
 export const COMMAND_REQUEST_SIGNATURE_DOMAIN='ATENDEVENDEIA-COMMAND-READ-V1';
 export const COMMAND_RESPONSE_SIGNATURE_DOMAIN='ATENDEVENDEIA-COMMAND-READ-RESPONSE-V1';
-export const COMMAND_READ_KINDS=['health','commercial','usage'] as const;
+export const COMMAND_READ_KINDS=['health','commercial','usage','quota'] as const;
 export type CommandReadKind=typeof COMMAND_READ_KINDS[number];
 export type CommandReadRequest=
  | {schema_version:typeof COMMAND_READ_SCHEMA;kind:'health'}
  | {schema_version:typeof COMMAND_READ_SCHEMA;kind:'commercial'}
- | {schema_version:typeof COMMAND_READ_SCHEMA;kind:'usage';window_days?:number};
+ | {schema_version:typeof COMMAND_READ_SCHEMA;kind:'usage';window_days?:number}
+ | {schema_version:typeof COMMAND_READ_SCHEMA;kind:'quota'};
 
 export interface CommandReadBinding {
  keyId:string;
@@ -43,7 +44,7 @@ export interface CommandReadResponse<K extends CommandReadKind=CommandReadKind> 
  scope:CommandReadScope;
  as_of:string;
  request_nonce:string;
- data:K extends 'health'?CommandHealthSnapshot:K extends 'commercial'?CommandCommercialSnapshot:CommandUsageSnapshot;
+ data:K extends 'health'?CommandHealthSnapshot:K extends 'commercial'?CommandCommercialSnapshot:K extends 'quota'?CommandQuotaSnapshot:CommandUsageSnapshot;
 }
 export interface CommandHealthSnapshot {
  status:'ok';
@@ -128,7 +129,12 @@ export interface CommandUsageSnapshot {
 
 export const COMMAND_READ_LIMITS={maxBindings:100,maxLocalTenants:100,maxUsageEvents:5000,maxUsageGroups:500,maxRequestBytes:2048,maxResponseBytes:1024*1024,maxRegistryBytes:256*1024,maxSecretBytes:4096,readTimeoutMs:15000} as const;
 
+export interface CommandQuotaSnapshot {
+ schema_version:'atendevendeia.fmcc.quota.v1';product_code:'ATENDEVENDEIA';as_of:string;period_key:string;authority:'LOCAL_TRANSACTIONAL_COUNTERS';
+ tenants:readonly import('../plans/quotaModel').QuotaReadTenant[];
+}
 export interface CommandReadRepository {
+ quotas?(tenantIds:readonly string[],now:number):Promise<readonly import('../plans/quotaModel').QuotaReadTenant[]>;
  /** Must prove each canonical tenants/{tenantId} exists and has matching id,
   * then preserve every tenant, including one without a subscription. */
  subscriptions(tenantIds:readonly string[]):Promise<readonly {tenantId:string;subscription:unknown|null}[]>;

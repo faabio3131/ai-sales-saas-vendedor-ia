@@ -12,6 +12,7 @@ import {CommercialActivityPanel} from './CommercialActivityPanel';
 import {CommercialOperationsPanel} from './CommercialOperationsPanel';
 import {FiscalGovernancePanel} from './FiscalGovernancePanel';
 import {WorkspacePendingRequests} from './workspacePending';
+import {UsageQuotaPanel} from './UsageQuotaPanel';
 
 interface AttentionItem {
   kind: string;
@@ -230,6 +231,7 @@ export function ProductWorkspaceView() {
         ))}
       </section>
 
+      {crmAdmin&&page==='inicio'&&<UsageQuotaPanel key={tenantId+'-quota-'+role} tenantId={tenantId}/>}
       <section className="mt-5 grid gap-5 lg:grid-cols-[1.4fr_0.6fr]">
         <article className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5">
           <div className="mb-4 flex items-center justify-between gap-3">

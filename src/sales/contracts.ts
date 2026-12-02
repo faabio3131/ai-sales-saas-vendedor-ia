@@ -21,6 +21,7 @@ export interface SalesContext {
   nextAction?: string;
   confidence?: number;
   autonomyMode: AutonomyMode;
+  quotaOperationId?:string;
 }
 
 export interface SalesDecision {

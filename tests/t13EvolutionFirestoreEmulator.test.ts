@@ -90,7 +90,7 @@ describe.skipIf(!enabled)('Evolution real Firestore atomic inbound, CRM and outb
   const business=db.collection('businessProfiles').doc(key),caps=db.collection('unitCapabilityAssignments').doc(key);
   await Promise.all([business.create({...s,latestVersion:1}),business.collection('versions').doc('1').create(profile),caps.create({...s,latestVersion:1}),
    caps.collection('versions').doc('1').create({...s,schemaVersion:1,version:1,templateId:'GENERAL_STD',templateVersion:1,vertical:'OTHER',state:'ENABLED_INTERNAL',enabledCapabilities:['CORE_CUSTOMERS','CORE_KNOWLEDGE','CORE_AI_ASSIST'],pendingCapabilities:[],operationMode:'NATIVE_OPERATIONS',profileVersion:1,createdAt:at,createdBy:'owner',reason:'fixture'}),
-   db.collection('subscriptions').doc(s.tenantId).create({tenantId:s.tenantId,status:'ACTIVE',planCode:'PREMIUM',periodStart:'2020-01-01T00:00:00Z',periodEnd:'2099-01-01T00:00:00Z'}),
+   db.collection('subscriptions').doc(s.tenantId).create({id:s.tenantId,tenantId:s.tenantId,status:'ACTIVE',planCode:'PREMIUM',periodStart:'2020-01-01T00:00:00Z',periodEnd:'2099-01-01T00:00:00Z'}),
    db.collection('governanceUnitPolicies').doc(key).create({...s,version:1,mode:'AUTONOMOUS_GOVERNED',allowedTools:['RECOVERY_PREPARE'],maxOrderMinor:0,maxPaymentMinor:0,updatedAt:at,updatedBy:'owner'})]);
   const event=async(text:string,label:string)=>{
    const e={externalMessageId:label+'_'+randomUUID(),sender,text,occurredAt:new Date(Math.max(Date.now(),Math.floor(Date.parse(startedAt)/1000)*1000+1000)).toISOString()};

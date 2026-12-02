@@ -3,7 +3,7 @@ import {getPlanDefinition} from '../plans/catalog';
 import type {PlanCode,PlanDefinition,Subscription,SubscriptionStatus} from '../plans/model';
 import {resolveSubscriptionPlan} from '../plans/versionedCatalog';
 import type {AICapability} from '../ai/contracts';
-import {COMMAND_READ_LIMITS,type CommandCommercialSnapshot,type CommandEntitlementSnapshot,type CommandHealthSnapshot,type CommandReadBinding,type CommandReadRepository,type CommandReadRequest,type CommandSubscriptionSnapshot,type CommandUsageCounters,type CommandUsageGroup,type CommandUsageSnapshot} from './contracts';
+import {COMMAND_READ_LIMITS,type CommandCommercialSnapshot,type CommandEntitlementSnapshot,type CommandHealthSnapshot,type CommandReadBinding,type CommandReadRepository,type CommandReadRequest,type CommandSubscriptionSnapshot,type CommandUsageCounters,type CommandUsageGroup,type CommandUsageSnapshot,type CommandQuotaSnapshot} from './contracts';
 import {commandFailure,commandId,commandIso,commandObject} from './security';
 
 const plans:readonly PlanCode[]=['BASIC','STANDARD','PRO','PREMIUM'];
@@ -110,12 +110,18 @@ export function buildCommandUsageSnapshot(tenantIds:readonly string[],rows:reado
 
 export class CommandReadService {
  constructor(private readonly repository:CommandReadRepository,private readonly clock:()=>number=Date.now){}
- async read(binding:CommandReadBinding,request:CommandReadRequest):Promise<{asOf:string;data:CommandHealthSnapshot|CommandCommercialSnapshot|CommandUsageSnapshot}>{
+ async read(binding:CommandReadBinding,request:CommandReadRequest):Promise<{asOf:string;data:CommandHealthSnapshot|CommandCommercialSnapshot|CommandUsageSnapshot|CommandQuotaSnapshot}>{
   scopedTenants(binding.localTenantIds);
-  if(request.kind==='health')return {asOf:new Date(this.clock()).toISOString(),data:{status:'ok',product_code:'ATENDEVENDEIA',read_only:true,capabilities:[...binding.kinds]}};
+  if(request.kind==='health')return {asOf:new Date(this.clock()).toISOString(),data:{status:'ok',product_code:'ATENDEVENDEIA',read_only:true,capabilities:binding.kinds.filter(k=>k!=='quota')}};
   if(request.kind==='commercial'){
    const rows=await this.repository.subscriptions(binding.localTenantIds),asOf=new Date(this.clock()).toISOString();
    return {asOf,data:buildCommandCommercialSnapshot(binding.localTenantIds,rows,asOf)};
+  }
+  if(request.kind==='quota'){
+   if(!binding.kinds.includes('quota')||!this.repository.quotas)return commandFailure('COMMAND_READ_SCOPE_DENIED',403);
+   const now=this.clock(),asOf=new Date(now).toISOString(),tenants=await this.repository.quotas(binding.localTenantIds,now);
+   if(tenants.length!==binding.localTenantIds.length||new Set(tenants.map(t=>t.tenantId)).size!==tenants.length||tenants.some(t=>!binding.localTenantIds.includes(t.tenantId)))return invalid();
+   return {asOf,data:{schema_version:'atendevendeia.fmcc.quota.v1',product_code:'ATENDEVENDEIA',as_of:asOf,period_key:asOf.slice(0,7),authority:'LOCAL_TRANSACTIONAL_COUNTERS',tenants}};
   }
   const asOf=new Date(this.clock()).toISOString(),days=request.window_days??7,start=commandUsageWindow(asOf,days);
   const rows=await this.repository.usage(binding.localTenantIds,start,asOf,COMMAND_READ_LIMITS.maxUsageEvents);

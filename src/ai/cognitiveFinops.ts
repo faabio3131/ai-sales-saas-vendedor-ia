@@ -24,9 +24,10 @@ export function estimateModelCost(
   if (provider==='fm-cognitive' && model==='commercial-baseline-v1') {
     return {status:'NO_PAID_MODEL',modelCostMicroUsd:0};
   }
-  const price=snapshots.find(x=>x.provider===provider && x.model===model);
+  const matching=snapshots.filter(x=>x.provider===provider && x.model===model);
+  const price=matching.length===1?matching[0]:undefined;
   const inTokens=response?.inputTokens, outTokens=response?.outputTokens;
-  if (!price || !price.priceSnapshotId || inTokens===undefined || outTokens===undefined ||
+  if (!price || price.currency!=='USD' || !price.priceSnapshotId || inTokens===undefined || outTokens===undefined ||
     ![inTokens,outTokens,price.inputMicroUsdPerMillionTokens,price.outputMicroUsdPerMillionTokens]
       .every(x=>Number.isSafeInteger(x) && x>=0)) {
     return {status:'UNKNOWN'};
