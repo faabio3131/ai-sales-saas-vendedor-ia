@@ -51,9 +51,12 @@ describe.skipIf(!enabled)('C05 real Firestore quota admission',()=>{
   await h.subscription.update({status:'PAST_DUE'});
   await expect(h.reserve('second')).rejects.toMatchObject({code:'SUBSCRIPTION_INACTIVE'});
   await h.subscription.update({status:'ACTIVE',effectiveLimits:{aiActionsPerMonth:2}});
-  await h.db.collection('usageCounters').doc(quotaCounterId(h.tenantId,'aiActions',quotaPeriod(now))).update({tenantId:'foreign'});
-  await expect(h.reserve('second')).rejects.toMatchObject({code:'USAGE_COUNTER_INVALID'});
-  expect((await h.db.collection('usageOperations').doc(quotaOperationId(h.input('second'))).get()).exists).toBe(false);
+  const counter=h.db.collection('usageCounters').doc(quotaCounterId(h.tenantId,'aiActions',quotaPeriod(now)));
+  await counter.update({tenantId:'foreign'});
+  try{
+   await expect(h.reserve('second')).rejects.toMatchObject({code:'USAGE_COUNTER_INVALID'});
+   expect((await h.db.collection('usageOperations').doc(quotaOperationId(h.input('second'))).get()).exists).toBe(false);
+  }finally{await counter.update({tenantId:h.tenantId});}
  },60000);
  it('does not resurrect an operation on month rollover',async()=>{
   const h=await setup(1);await h.repository.reserve(h.input('prior'),()=>Date.parse('2026-11-30T23:59:59Z'));
@@ -128,5 +131,27 @@ describe.skipIf(!enabled)('C05 stale reservation reconciliation',()=>{
   await reconcileStaleAIQuota(h.db,now+15*60_000);
   expect((await h.db.collection('usageOperations').doc(op.id).get()).data()).toMatchObject({resolution:'CONSUMED',reconciled:true});
   expect(await h.repository.find(h.tenantId,'aiActions','2026-12')).toMatchObject({value:1});
+ },60000);
+ it('quarantines corrupt evidence without blocking healthy tenants or hiding unresolved integrity failures',async()=>{
+  const bad=await setup(2),healthy=await setup(2);
+  const badQuota=new FirestoreCognitiveQuota(()=>bad.db,()=>now),healthyQuota=new FirestoreCognitiveQuota(()=>healthy.db,()=>now);
+  const req=(tenantId:string,id:string):AIRequest=>({tenantId,capability:'FAST_CHAT',input:'synthetic',quotaScope:{operationId:id}});
+  const badOp=await badQuota.reserve(req(bad.tenantId,'poisoned')),healthyOp=await healthyQuota.reserve(req(healthy.tenantId,'healthy'));
+  const counter=bad.db.collection('usageCounters').doc(quotaCounterId(bad.tenantId,'aiActions','2026-12'));
+  await counter.update({tenantId:'foreign'});
+  const corruptBefore=(await counter.get()).data(),cutoff=now+15*60_000;
+  const result=await reconcileStaleAIQuota(bad.db,cutoff);
+  expect(result).toMatchObject({blocked:1,blockedOutstanding:true});
+  const badRef=bad.db.collection('usageOperations').doc(badOp.id),healthyRef=healthy.db.collection('usageOperations').doc(healthyOp.id);
+  const quarantined=(await badRef.get()).data();
+  expect(quarantined).toMatchObject({tenantId:bad.tenantId,state:'RESERVED',reconciliationBlocked:true,reconciliationBlockedReason:'USAGE_COUNTER_INVALID',reconciliationOriginalDeadline:new Date(cutoff).toISOString()});
+  expect(quarantined?.resolution).toBeUndefined();expect(quarantined?.reconcileAfter).toBeUndefined();
+  expect((await counter.get()).data()).toEqual(corruptBefore);
+  expect((await healthyRef.get()).data()).toMatchObject({tenantId:healthy.tenantId,resolution:'UNKNOWN',reconciled:true});
+  expect(await healthy.repository.find(healthy.tenantId,'aiActions','2026-12')).toMatchObject({value:1});
+  await expect(badQuota.finish(badOp,'CONSUMED')).rejects.toMatchObject({code:'AI_QUOTA_RECONCILIATION_BLOCKED'});
+  const repeat=await reconcileStaleAIQuota(bad.db,cutoff+1000);
+  expect(repeat).toMatchObject({blocked:0,blockedOutstanding:true});
+  expect((await badRef.get()).data()).toEqual(quarantined);
  },60000);
 });

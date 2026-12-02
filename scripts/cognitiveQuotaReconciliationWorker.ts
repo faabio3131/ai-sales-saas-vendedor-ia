@@ -6,5 +6,6 @@ async function main(){
  if(process.env.COGNITIVE_QUOTA_RECONCILIATION_ENABLED!=='true'){console.info('c05_reconciliation_disabled');return;}
  const result=await reconcileStaleAIQuota(getFirestore(ensureFirebaseAdminApp()),Date.now());
  console.info(JSON.stringify({event:'c05_reconciliation_cycle_completed',...result}));
+ if(result.blockedOutstanding){console.error('c05_reconciliation_integrity_review_required');process.exitCode=1;}
 }
 main().catch(()=>{console.error('c05_reconciliation_cycle_failed');process.exitCode=1;});

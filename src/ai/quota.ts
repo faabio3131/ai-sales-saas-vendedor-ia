@@ -60,6 +60,7 @@ export class FirestoreCognitiveQuota implements CognitiveQuotaPort{
   const db=this.database(),ref=db.collection('usageOperations').doc(op.id);
   await db.runTransaction(async tx=>{
    const row=this.same((await tx.get(ref)).data(),op);
+   if(row.reconciliationBlocked===true)return quotaError('AI_QUOTA_RECONCILIATION_BLOCKED','CONFLICT');
    if(row.resolution===resolution)return;
    if(row.resolution!==undefined)return quotaError('AI_QUOTA_RESOLUTION_CONFLICT','CONFLICT');
    tx.update(ref,{resolution,resolvedAt:new Date(this.clock()).toISOString(),reconcileAfter:FieldValue.delete()});
