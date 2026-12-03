@@ -2,9 +2,9 @@ import type {PlanCode,Subscription} from '../plans/model';
 import {getVersionedPlanDefinition,resolveSubscriptionPlan} from '../plans/versionedCatalog';
 import type {
  CommandLicenseApplyRequest,CommandLicenseReceiptRequest,CommandLicenseScope,CommandLicensePlanBinding,
- CommandLicensePrincipal,CommandLicenseResult,CommandLicenseReceiptRecord,
+ CommandLicensePrincipal,CommandLicenseResult,CommandLicenseReceiptRecord,CommandLicenseTransitionRequest,CommandLicenseLifecycleAction,
 } from './licenseContract';
-import {commandLicenseCanonicalJson,commandLicenseSha256,isCommandLicensePlanBinding,licenseUuid} from './licenseContract';
+import {COMMAND_LICENSE_APPLY_SCHEMA,COMMAND_LICENSE_RENEW_SCHEMA,COMMAND_LICENSE_TRANSITION_SCHEMA,COMMAND_LICENSE_LIFECYCLE_ACTIONS,commandLicenseCanonicalJson,commandLicenseSha256,isCommandLicensePlanBinding,licenseUuid} from './licenseContract';
 
 export type {CommandLicenseResult,CommandLicenseReceiptRecord} from './licenseContract';
 export class CommandLicenseDomainError extends Error {
@@ -32,12 +32,20 @@ export function validLicensePlanBinding(v:unknown):v is CommandLicensePlanBindin
 
 /** This is an authorization record, not a remotely self-provisioned tenant. A
  * single document per local tenant prevents two issuers taking ownership. */
+/** Explicit local opt-in to a versioned Command policy. A C04 binding alone
+ * authorizes only paid grants/renewal, never lifecycle revocation. */
+export interface CommandLicenseLifecyclePolicy {
+ policyId:string;policyVersion:number;actions:CommandLicenseLifecycleAction[];targetPlanBindings:CommandLicensePlanBinding[];
+}
+export function validLifecyclePolicy(v:unknown):v is CommandLicenseLifecyclePolicy{
+ return licenseObject(v)&&exact(v,['policyId','policyVersion','actions','targetPlanBindings'])&&licenseId(v.policyId)&&positive(v.policyVersion)&&Array.isArray(v.actions)&&v.actions.length>0&&v.actions.length<=COMMAND_LICENSE_LIFECYCLE_ACTIONS.length&&v.actions.every(x=>COMMAND_LICENSE_LIFECYCLE_ACTIONS.includes(x))&&new Set(v.actions).size===v.actions.length&&Array.isArray(v.targetPlanBindings)&&v.targetPlanBindings.length<=16&&v.targetPlanBindings.every(validLicensePlanBinding)&&new Set(v.targetPlanBindings.map(x=>licenseHash(x))).size===v.targetPlanBindings.length&&(!v.actions.includes('MIGRATE_PLAN')||v.targetPlanBindings.length>0);
+}
 export interface CommandLicenseWriteBinding {
  scope:CommandLicenseScope;version:number;generation:number;keyIds:string[];enabled:boolean;expiresAt:string;
- planBinding:CommandLicensePlanBinding;updatedAt:string;updatedBy:string;approvalReference:string;
+ planBinding:CommandLicensePlanBinding;updatedAt:string;updatedBy:string;approvalReference:string;lifecyclePolicy?:CommandLicenseLifecyclePolicy;
 }
 export function validLicenseWriteBinding(v:unknown):v is CommandLicenseWriteBinding{
- return licenseObject(v)&&exact(v,['scope','version','generation','keyIds','enabled','expiresAt','planBinding','updatedAt','updatedBy','approvalReference'])&&validLicenseScope(v.scope)&&positive(v.version)&&positive(v.generation)&&Array.isArray(v.keyIds)&&v.keyIds.length>0&&v.keyIds.length<=16&&v.keyIds.every(licenseId)&&new Set(v.keyIds).size===v.keyIds.length&&typeof v.enabled==='boolean'&&licenseIso(v.expiresAt)&&isCommandLicensePlanBinding(v.planBinding)&&licenseIso(v.updatedAt)&&licenseId(v.updatedBy)&&reference(v.approvalReference);
+ return licenseObject(v)&&exact(v,['scope','version','generation','keyIds','enabled','expiresAt','planBinding','updatedAt','updatedBy','approvalReference',...(Object.hasOwn(v,'lifecyclePolicy')?['lifecyclePolicy']:[])])&&(!Object.hasOwn(v,'lifecyclePolicy')||validLifecyclePolicy(v.lifecyclePolicy))&&validLicenseScope(v.scope)&&positive(v.version)&&positive(v.generation)&&Array.isArray(v.keyIds)&&v.keyIds.length>0&&v.keyIds.length<=16&&v.keyIds.every(licenseId)&&new Set(v.keyIds).size===v.keyIds.length&&typeof v.enabled==='boolean'&&licenseIso(v.expiresAt)&&isCommandLicensePlanBinding(v.planBinding)&&licenseIso(v.updatedAt)&&licenseId(v.updatedBy)&&reference(v.approvalReference);
 }
 export interface CommandLicenseState {
  scope:CommandLicenseScope;licenseId:string;revision:number;planBinding:CommandLicensePlanBinding;
@@ -58,7 +66,7 @@ export interface CommandLicenseSnapshot {
  tenant:unknown|null;binding:unknown|null;state:unknown|null;subscription:unknown|null;receipt:unknown|null;adoption:unknown|null;
 }
 export interface CommandLicenseMutation {
- subscription:Subscription;state:CommandLicenseState;receipt:CommandLicenseReceiptRecord;adoption:CommandLicenseAdoption|null;
+ subscription:Subscription;state:CommandLicenseState;receipt:CommandLicenseReceiptRecord;adoption:CommandLicenseAdoption|null;binding?:CommandLicenseWriteBinding;
 }
 export interface CommandLicenseDecision {result:CommandLicenseResult;mutation:CommandLicenseMutation|null;}
 /** Supplied by the authenticated HTTP boundary. The callback must stay valid
@@ -67,6 +75,8 @@ export interface CommandLicenseDecision {result:CommandLicenseResult;mutation:Co
 export interface CommandLicenseAttempt {assertCurrentAuthority():void;}
 export interface CommandLicenseRepository {
  apply(request:CommandLicenseApplyRequest,principal:CommandLicensePrincipal,bodySha256:string,nowMs:number,attempt?:CommandLicenseAttempt):Promise<CommandLicenseResult>;
+ transition?(request:CommandLicenseTransitionRequest,principal:CommandLicensePrincipal,bodySha256:string,nowMs:number,attempt?:CommandLicenseAttempt):Promise<CommandLicenseResult>;
+ fence?(request:CommandLicenseTransitionRequest,principal:CommandLicensePrincipal,bodySha256:string,nowMs:number,attempt?:CommandLicenseAttempt):Promise<CommandLicenseResult>;
  receipt(request:CommandLicenseReceiptRequest,principal:CommandLicensePrincipal,nowMs:number,attempt?:CommandLicenseAttempt):Promise<CommandLicenseResult>;
 }
 export interface CommandLicenseNonceStore {claim(bindingId:string,nonce:string,acceptedAtMs:number,retainUntilMs:number):Promise<boolean>;}
@@ -127,6 +137,9 @@ export function evaluateLicenseApply(snapshot:CommandLicenseSnapshot,request:Com
  // Historical fact is independent from expiration, subsequent revisions or a
  // consumed adoption. Only the current authorization is required to expose it.
  if(receipt)return {result:{outcome:'ALREADY_APPLIED',receipt,current:currentLicenseProjection(snapshot,request.scope)},mutation:null};
+ const renewal=request.schema_version===COMMAND_LICENSE_RENEW_SCHEMA;
+ if(request.schema_version!==COMMAND_LICENSE_APPLY_SCHEMA&&!renewal)return licenseDomainFailure('COMMAND_LICENSE_BODY_INVALID',400);
+ if(renewal&&(snapshot.state===null||!positive(request.expected_revision)||!licenseSha(request.expected_projection_sha256)||request.adoption_reference!==null))return licenseDomainFailure('COMMAND_LICENSE_RENEWAL_INVALID');
  if(!validLicensePlanBinding(request.plan_binding)||!licensePlanEqual(binding.planBinding,request.plan_binding))return licenseDomainFailure('COMMAND_LICENSE_PLAN_CONFLICT');
  if(!positive(request.revision)||!Number.isSafeInteger(request.expected_revision)||request.expected_revision<0||request.revision!==request.expected_revision+1)return licenseDomainFailure('COMMAND_LICENSE_REVISION_CONFLICT');
  if(!licenseIso(request.period_start)||!licenseIso(request.period_end)||request.period_start>=request.period_end||Date.parse(request.period_start)>nowMs||Date.parse(request.period_end)<=nowMs)return licenseDomainFailure('COMMAND_LICENSE_PERIOD_INVALID');
@@ -137,7 +150,7 @@ export function evaluateLicenseApply(snapshot:CommandLicenseSnapshot,request:Com
  const previous=snapshot.subscription as Subscription|null,state=snapshot.state as CommandLicenseState|null;
  let adoption:CommandLicenseAdoption|null=null;
  if(state!==null){
-  if(current.integrity!=='CONSISTENT'||state.licenseId!==request.license_id||state.revision!==request.expected_revision||!licensePlanEqual(state.planBinding,request.plan_binding)||!previous||!activeNow(previous,nowMs)||request.adoption_reference!==null)return licenseDomainFailure('COMMAND_LICENSE_REVISION_CONFLICT');
+  if(current.integrity!=='CONSISTENT'||state.licenseId!==request.license_id||state.revision!==request.expected_revision||!licensePlanEqual(state.planBinding,request.plan_binding)||!previous||!(renewal?previous.status==='ACTIVE'&&Date.parse(previous.periodStart)<=nowMs:activeNow(previous,nowMs))||request.adoption_reference!==null)return licenseDomainFailure('COMMAND_LICENSE_REVISION_CONFLICT');
   if(request.period_start!==previous.periodStart||request.period_end<=previous.periodEnd||settlement.period_start!==previous.periodEnd||settlement.period_end<=previous.periodEnd)return licenseDomainFailure('COMMAND_LICENSE_EXTENSION_INVALID');
  }else{
   if(request.expected_revision!==0)return licenseDomainFailure('COMMAND_LICENSE_REVISION_CONFLICT');
@@ -156,4 +169,51 @@ export function evaluateLicenseApply(snapshot:CommandLicenseSnapshot,request:Com
  const applied:CommandLicenseReceiptRecord={schema_version:'atendevendeia.command.license.receipt-record.v1',command_id:request.command_id,scope:{...request.scope},body_sha256:bodySha256,license_id:request.license_id,revision:request.revision,applied_at:at,projection_sha256:fingerprint,binding_version:binding.version};
  const next:CommandLicenseState={scope:{...request.scope},licenseId:request.license_id,revision:request.revision,planBinding:{...request.plan_binding},projectionSha256:fingerprint,lastCommandId:request.command_id,appliedAt:at};
  return {result:{outcome:'APPLIED',receipt:applied,current:{revision:next.revision,projection_sha256:fingerprint,integrity:'CONSISTENT'}},mutation:{subscription,state:next,receipt:applied,adoption}};
+}
+
+/** C06 consumer execution. Payment/cancellation/refund decisions stay in
+ * Command; this function only applies an explicitly authorized, signed local
+ * entitlement projection. No new payment, quota reset or second state store. */
+export function evaluateLicenseTransition(snapshot:CommandLicenseSnapshot,request:CommandLicenseTransitionRequest,principal:CommandLicensePrincipal,bodySha256:string,nowMs:number):CommandLicenseDecision{
+ const binding=authorizeLicenseSnapshot(snapshot,request.scope,principal,nowMs);
+ if(request.schema_version!==COMMAND_LICENSE_TRANSITION_SCHEMA||!licenseSha(bodySha256))return licenseDomainFailure('COMMAND_LICENSE_BODY_INVALID',400);
+ const receipt=historicalReceipt(snapshot,request.scope,request.command_id,request.license_id,bodySha256);
+ if(receipt)return {result:{outcome:'ALREADY_APPLIED',receipt,current:currentLicenseProjection(snapshot,request.scope)},mutation:null};
+ const policy=binding.lifecyclePolicy;
+ if(!policy||policy.policyId!==request.policy_id||policy.policyVersion!==request.policy_version||!policy.actions.includes(request.action))return licenseDomainFailure('COMMAND_LICENSE_LIFECYCLE_POLICY_DENIED',403);
+ const current=currentLicenseProjection(snapshot,request.scope),state=snapshot.state,prior=snapshot.subscription as Subscription|null;
+ if(!validLicenseState(state)||!prior||current.integrity!=='CONSISTENT'||state.licenseId!==request.license_id||state.revision!==request.expected_revision||request.revision!==state.revision+1||current.projection_sha256!==request.expected_projection_sha256||!licensePlanEqual(state.planBinding,binding.planBinding))return licenseDomainFailure('COMMAND_LICENSE_PROJECTION_CONFLICT');
+ const now=new Date(nowMs).toISOString();
+ if(!licenseIso(request.effective_at)||request.effective_at>now||!licenseIso(request.period_start)||!licenseIso(request.period_end)||request.period_start>=request.period_end||!validLicensePlanBinding(request.plan_binding))return licenseDomainFailure('COMMAND_LICENSE_LIFECYCLE_TERMS_INVALID');
+ const financial=request.financial_reference;
+ // Fresh observation is a technical transport fence, not a commercial grace.
+ if(financial&&(!licenseIso(financial.observed_at)||financial.observed_at>now||nowMs-Date.parse(financial.observed_at)>300000))return licenseDomainFailure('COMMAND_LICENSE_LIFECYCLE_EVIDENCE_STALE');
+ const samePlan=licensePlanEqual(state.planBinding,request.plan_binding),samePeriod=request.period_start===prior.periodStart&&request.period_end===prior.periodEnd;
+ let status:Subscription['status'];let changedBinding:CommandLicenseWriteBinding|undefined;
+ switch(request.action){
+  case 'SUSPEND':
+   if(prior.status!=='ACTIVE'||!samePlan||!samePeriod||request.effective_at<prior.periodEnd||financial?.kind!=='unpaid_verified')return licenseDomainFailure('COMMAND_LICENSE_LIFECYCLE_TERMS_INVALID');
+   status='PAST_DUE';break;
+  case 'CANCEL':
+   if(!['ACTIVE','PAST_DUE','EXPIRED'].includes(prior.status)||!samePlan||!samePeriod||request.effective_at<prior.periodEnd||financial!==null||!request.consent_reference)return licenseDomainFailure('COMMAND_LICENSE_LIFECYCLE_TERMS_INVALID');
+   status='CANCELLED';break;
+  case 'REFUND_REVOKE':
+   // A confirmed reversal and a policy authorizing revocation are distinct
+   // from an instruction to issue a refund. Preserve original paid window.
+   if(!['ACTIVE','PAST_DUE','EXPIRED'].includes(prior.status)||!samePlan||!samePeriod||financial?.kind!=='reversed_verified'||request.effective_at<prior.periodStart)return licenseDomainFailure('COMMAND_LICENSE_LIFECYCLE_TERMS_INVALID');
+   status='CANCELLED';break;
+  case 'REACTIVATE':
+   if(prior.status!=='PAST_DUE'||!samePlan||financial?.kind!=='settled_verified'||!request.consent_reference||request.period_start<prior.periodEnd||request.effective_at!==request.period_start||request.period_end<=now)return licenseDomainFailure('COMMAND_LICENSE_LIFECYCLE_TERMS_INVALID');
+   status='ACTIVE';break;
+  case 'MIGRATE_PLAN':
+   if(prior.status!=='ACTIVE'||samePlan||request.plan_binding.local_plan_code===prior.planCode||financial?.kind!=='settled_verified'||!request.consent_reference||request.period_start!==prior.periodEnd||request.effective_at!==request.period_start||request.period_end<=now||!policy.targetPlanBindings.some(p=>licensePlanEqual(p,request.plan_binding))||!Number.isSafeInteger(binding.version+1))return licenseDomainFailure('COMMAND_LICENSE_LIFECYCLE_TERMS_INVALID');
+   status='ACTIVE';
+   changedBinding={...binding,version:binding.version+1,planBinding:{...request.plan_binding},updatedAt:now,updatedBy:'command_lifecycle',approvalReference:request.approval_reference};break;
+  default:return licenseDomainFailure('COMMAND_LICENSE_LIFECYCLE_TERMS_INVALID');
+ }
+ const subscription:Subscription={id:prior.id,tenantId:prior.tenantId,planCode:request.plan_binding.local_plan_code,status,periodStart:request.period_start,periodEnd:request.period_end,createdAt:prior.createdAt,updatedAt:now,source:'COMMAND_C04',catalogRef:{version:request.plan_binding.catalog_version,sha256:request.plan_binding.catalog_sha256},...(samePlan&&prior.effectiveLimits?{effectiveLimits:{...prior.effectiveLimits}}:{})};
+ const fingerprint=licenseProjectionFingerprint(subscription);
+ const applied:CommandLicenseReceiptRecord={schema_version:'atendevendeia.command.license.receipt-record.v1',command_id:request.command_id,scope:{...request.scope},body_sha256:bodySha256,license_id:request.license_id,revision:request.revision,applied_at:now,projection_sha256:fingerprint,binding_version:changedBinding?.version??binding.version};
+ const next:CommandLicenseState={scope:{...request.scope},licenseId:request.license_id,revision:request.revision,planBinding:{...request.plan_binding},projectionSha256:fingerprint,lastCommandId:request.command_id,appliedAt:now};
+ return {result:{outcome:'APPLIED',receipt:applied,current:{revision:next.revision,projection_sha256:fingerprint,integrity:'CONSISTENT'}},mutation:{subscription,state:next,receipt:applied,adoption:null,...(changedBinding?{binding:changedBinding}:{})}};
 }

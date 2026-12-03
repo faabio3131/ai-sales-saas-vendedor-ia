@@ -1,8 +1,9 @@
+import {COMMAND_LICENSE_RENEW_SCHEMA,commandLicenseSha256,parseCommandLicenseTransitionBody,parseCommandLicenseMutationBody} from '../src/command/licenseContract';
 import {describe,it,expect} from 'vitest';
 import {randomUUID} from 'node:crypto';
-import {evaluateLicenseApply,evaluateLicenseReceipt,licenseProjectionFingerprint,validLicensePlanBinding,validLicenseAdoption,type CommandLicenseWriteBinding,type CommandLicenseAdoption,type CommandLicenseState} from '../src/command/licenseDomain';
+import {evaluateLicenseApply,evaluateLicenseTransition,evaluateLicenseReceipt,licenseProjectionFingerprint,validLicensePlanBinding,validLicenseAdoption,type CommandLicenseWriteBinding,type CommandLicenseAdoption,type CommandLicenseState} from '../src/command/licenseDomain';
 import type {Subscription} from '../src/plans/model';
-import {licenseNow,licenseScope,licensePrincipal,licenseRequest,licenseBodyHash,licenseReceiptRequest,licenseEmptySnapshot,licenseAfter,licenseExtension,licenseLegacySubscription,licenseAdoption} from './commandLicenseSupport';
+import {licenseNow,licenseScope,licensePrincipal,licenseRequest,licenseBodyHash,licenseReceiptRequest,licenseEmptySnapshot,licenseAfter,licenseExtension,licenseLegacySubscription,licenseAdoption,licenseTransition,lifecyclePolicy} from './commandLicenseSupport';
 
 describe('C04 native license projection and authority',()=>{
  it('creates only a canonical, frozen-catalog subscription and durable projection evidence',()=>{
@@ -108,5 +109,77 @@ describe('C04 native license projection and authority',()=>{
   expect(evaluateLicenseReceipt(after,licenseReceiptRequest(request),licensePrincipal(),licenseNow)).toMatchObject({outcome:'ALREADY_APPLIED',receipt:first.result.receipt,current:{integrity:'MISMATCH'}});
   const legacy=licenseLegacySubscription({...request.scope,local_tenant_id:'foreign_tenant'});
   expect(evaluateLicenseReceipt({...snapshot,subscription:legacy},licenseReceiptRequest(request),licensePrincipal(),licenseNow)).toMatchObject({outcome:'NOT_FOUND',current:{integrity:'MISMATCH'}});
+ });
+});
+
+ describe('C06 explicit paid renewal',()=>{
+ it('renews a managed same-plan license at and after exclusive expiration without extending unpaid coverage',()=>{
+  const initial=licenseRequest(),snapshot=licenseEmptySnapshot(),first=evaluateLicenseApply(snapshot,initial,licensePrincipal(),licenseBodyHash(initial),licenseNow),after=licenseAfter(snapshot,first,false);
+  const renewal={...licenseExtension(initial,first),schema_version:COMMAND_LICENSE_RENEW_SCHEMA as typeof COMMAND_LICENSE_RENEW_SCHEMA};
+  for(const now of [Date.parse(initial.period_end),Date.parse(initial.period_end)+86400000]){
+   const next=evaluateLicenseApply(after,renewal,licensePrincipal(),licenseBodyHash(renewal),now);
+   expect(next.mutation?.subscription).toMatchObject({id:first.mutation?.subscription.id,status:'ACTIVE',periodStart:initial.period_start,periodEnd:renewal.period_end});
+   expect(next.result.receipt?.revision).toBe(2);
+  }
+  expect(()=>evaluateLicenseApply(after,renewal,licensePrincipal(),licenseBodyHash(renewal),Date.parse(renewal.period_end))).toThrow('COMMAND_LICENSE_PERIOD_INVALID');
+  const gap={...renewal,settlement_reference:{...renewal.settlement_reference,period_start:'2026-12-02T00:00:00.000Z'}};
+  expect(()=>evaluateLicenseApply(after,gap,licensePrincipal(),licenseBodyHash(gap),Date.parse(initial.period_end))).toThrow('COMMAND_LICENSE_EXTENSION_INVALID');
+ });
+ it('refuses first grant, adoption, changed fingerprint and explicit inactive states',()=>{
+  const initial=licenseRequest(),snapshot=licenseEmptySnapshot(),first=evaluateLicenseApply(snapshot,initial,licensePrincipal(),licenseBodyHash(initial),licenseNow),after=licenseAfter(snapshot,first,false);
+  const renewal={...licenseExtension(initial,first),schema_version:COMMAND_LICENSE_RENEW_SCHEMA as typeof COMMAND_LICENSE_RENEW_SCHEMA};
+  expect(()=>evaluateLicenseApply(snapshot,{...initial,schema_version:COMMAND_LICENSE_RENEW_SCHEMA},licensePrincipal(),licenseBodyHash(initial),licenseNow)).toThrow('COMMAND_LICENSE_RENEWAL_INVALID');
+  for(const status of ['PAST_DUE','CANCELLED','EXPIRED'] as const){
+   const subscription={...(after.subscription as Subscription),status};
+   const hash=licenseProjectionFingerprint(subscription);
+   const inactive={...after,subscription,state:{...(after.state as CommandLicenseState),projectionSha256:hash}};
+   expect(()=>evaluateLicenseApply(inactive,{...renewal,expected_projection_sha256:hash},licensePrincipal(),licenseBodyHash(renewal),Date.parse(initial.period_end))).toThrow('COMMAND_LICENSE_REVISION_CONFLICT');
+  }
+ });
+});
+
+describe('C06 local entitlement transition authority',()=>{
+ function setup(){
+  const initial=licenseRequest(),snapshot=licenseEmptySnapshot(),first=evaluateLicenseApply(snapshot,initial,licensePrincipal(),licenseBodyHash(initial),licenseNow);
+  const after=licenseAfter(snapshot,first,false),at=Date.parse(initial.period_end)+1;
+  return {initial,first,after,at};
+ }
+ const sha=(request:unknown)=>commandLicenseSha256(JSON.stringify(request));
+ it('requires explicit versioned policy; validates exact signed transition schema',()=>{
+  const h=setup(),request=licenseTransition(h.initial,h.first.result,'SUSPEND',h.at);
+  expect(parseCommandLicenseMutationBody(Buffer.from(JSON.stringify(request)))).toEqual(request);
+  expect(()=>parseCommandLicenseTransitionBody(Buffer.from(JSON.stringify({...request,settlement_reference:{}})))).toThrow();
+  expect(()=>parseCommandLicenseTransitionBody(Buffer.from(JSON.stringify({...request,financial_reference:{...request.financial_reference,kind:'settled_verified'}})))).toThrow();
+  expect(()=>evaluateLicenseTransition(h.after,request,licensePrincipal(),sha(request),h.at)).toThrow('COMMAND_LICENSE_LIFECYCLE_POLICY_DENIED');
+  const binding=h.after.binding as CommandLicenseWriteBinding;binding.lifecyclePolicy=lifecyclePolicy();
+  expect(()=>evaluateLicenseTransition(h.after,{...request,policy_version:2},licensePrincipal(),sha(request),h.at)).toThrow('COMMAND_LICENSE_LIFECYCLE_POLICY_DENIED');
+  expect(()=>evaluateLicenseTransition(h.after,request,licensePrincipal(),sha(request),h.at-2)).toThrow('COMMAND_LICENSE_LIFECYCLE_TERMS_INVALID');
+  expect(()=>evaluateLicenseTransition(h.after,request,licensePrincipal(),sha(request),h.at+300001)).toThrow('COMMAND_LICENSE_LIFECYCLE_EVIDENCE_STALE');
+ });
+ it('suspends only expired paid coverage and reactivates PAST_DUE only with a new paid period',()=>{
+  const h=setup(),binding=h.after.binding as CommandLicenseWriteBinding;binding.lifecyclePolicy=lifecyclePolicy();
+  const suspend=licenseTransition(h.initial,h.first.result,'SUSPEND',h.at),held=evaluateLicenseTransition(h.after,suspend,licensePrincipal(),sha(suspend),h.at);
+  expect(held.mutation?.subscription).toMatchObject({status:'PAST_DUE',periodStart:h.initial.period_start,periodEnd:h.initial.period_end});
+  const after=licenseAfter(h.after,held,false),reactivate=licenseTransition(suspend,held.result,'REACTIVATE',h.at);
+  const active=evaluateLicenseTransition(after,reactivate,licensePrincipal(),sha(reactivate),h.at);
+  expect(active.mutation?.subscription).toMatchObject({id:h.first.mutation?.subscription.id,status:'ACTIVE',periodStart:h.initial.period_end,periodEnd:reactivate.period_end});
+  const bad={...reactivate,period_start:h.initial.period_start,effective_at:h.initial.period_start};
+  expect(()=>evaluateLicenseTransition(after,bad,licensePrincipal(),sha(bad),h.at)).toThrow('COMMAND_LICENSE_LIFECYCLE_TERMS_INVALID');
+ });
+ it('migrates only a permitted plan at the next paid cycle; preserves identity and moves the binding in the same mutation',()=>{
+  const h=setup(),binding=h.after.binding as CommandLicenseWriteBinding;binding.lifecyclePolicy=lifecyclePolicy();
+  const change=licenseTransition(h.initial,h.first.result,'MIGRATE_PLAN',h.at),result=evaluateLicenseTransition(h.after,change,licensePrincipal(),sha(change),h.at);
+  expect(result.mutation?.subscription).toMatchObject({id:h.first.mutation?.subscription.id,planCode:'PREMIUM',status:'ACTIVE',periodStart:h.initial.period_end});
+  expect(result.mutation?.binding).toMatchObject({version:2,planBinding:change.plan_binding});
+  expect(result.result.receipt?.binding_version).toBe(2);
+  expect(()=>evaluateLicenseTransition(h.after,{...change,plan_binding:{...change.plan_binding,mapping_id:'foreign'}},licensePrincipal(),sha(change),h.at)).toThrow('COMMAND_LICENSE_LIFECYCLE_TERMS_INVALID');
+ });
+ it.each(['CANCEL','REFUND_REVOKE'] as const)('keeps %s terminal without inventing or rewriting payment history',action=>{
+  const h=setup(),binding=h.after.binding as CommandLicenseWriteBinding;binding.lifecyclePolicy=lifecyclePolicy();
+  const at=action==='REFUND_REVOKE'?licenseNow:h.at,request=licenseTransition(h.initial,h.first.result,action,at);
+  const ended=evaluateLicenseTransition(h.after,request,licensePrincipal(),sha(request),at);
+  expect(ended.mutation?.subscription).toMatchObject({status:'CANCELLED',periodEnd:h.initial.period_end});
+  const after=licenseAfter(h.after,ended,false),reactivate=licenseTransition(request,ended.result,'REACTIVATE',h.at);
+  expect(()=>evaluateLicenseTransition(after,reactivate,licensePrincipal(),sha(reactivate),h.at)).toThrow('COMMAND_LICENSE_LIFECYCLE_TERMS_INVALID');
  });
 });

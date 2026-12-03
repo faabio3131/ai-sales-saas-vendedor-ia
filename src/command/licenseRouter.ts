@@ -1,7 +1,7 @@
 import express,{Router,type Request,type Response,type NextFunction} from 'express';
 import {
- COMMAND_LICENSE_APPLY_PATH,COMMAND_LICENSE_RECEIPT_PATH,COMMAND_LICENSE_LIMITS,COMMAND_LICENSE_RESPONSE_SCHEMA,
- CommandLicenseError,licenseFailure,commandLicenseSha256,commandLicenseResponseSignature,parseCommandLicenseApplyBody,parseCommandLicenseReceiptBody,
+ COMMAND_LICENSE_APPLY_PATH,COMMAND_LICENSE_RECEIPT_PATH,COMMAND_LICENSE_FENCE_PATH,COMMAND_LICENSE_LIMITS,COMMAND_LICENSE_RESPONSE_SCHEMA,
+ CommandLicenseError,licenseFailure,commandLicenseSha256,commandLicenseResponseSignature,parseCommandLicenseMutationBody,parseCommandLicenseReceiptBody,COMMAND_LICENSE_TRANSITION_SCHEMA,
 } from './licenseContract';
 import type {CommandLicenseKind,CommandLicenseIdentity,CommandLicensePrincipal,CommandLicenseResponse} from './licenseContract';
 import {CommandLicenseBindingResolver,authenticateCommandLicense,parseCommandLicenseIdentity,type CommandLicenseAuthority} from './licenseSecurity';
@@ -26,7 +26,7 @@ export function createCommandLicenseRouter(options:CommandLicenseRouterOptions={
   try{
    if(!resolver.enabled())licenseFailure('COMMAND_LICENSE_DISABLED',404);
    if(req.method!=='POST')licenseFailure('COMMAND_LICENSE_METHOD_DENIED',405);
-   if(req.originalUrl!==COMMAND_LICENSE_APPLY_PATH&&req.originalUrl!==COMMAND_LICENSE_RECEIPT_PATH||req.headers['content-encoding']!==undefined||!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(String(req.headers['content-type']??'')))licenseFailure('COMMAND_LICENSE_BODY_INVALID',400);
+   if(req.originalUrl!==COMMAND_LICENSE_APPLY_PATH&&req.originalUrl!==COMMAND_LICENSE_RECEIPT_PATH&&req.originalUrl!==COMMAND_LICENSE_FENCE_PATH||req.headers['content-encoding']!==undefined||!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(String(req.headers['content-type']??'')))licenseFailure('COMMAND_LICENSE_BODY_INVALID',400);
    next();
   }catch(error){next(error);}
  });
@@ -36,7 +36,7 @@ export function createCommandLicenseRouter(options:CommandLicenseRouterOptions={
   const raw=req.body as Buffer,identity=parseCommandLicenseIdentity(req.headers),authority=resolver.resolve(identity),now=clock();
   authenticateCommandLicense(authority,kind,identity,raw,now);
   attempts.set(res,{kind,identity,authority,raw});
-  const request=kind==='apply'?parseCommandLicenseApplyBody(raw):parseCommandLicenseReceiptBody(raw);
+  const request=kind==='receipt'?parseCommandLicenseReceiptBody(raw):parseCommandLicenseMutationBody(raw);
   if(request.scope.command_tenant_id!==identity.tenant||request.scope.command_product_id!==identity.product||request.scope.command_source_id!==identity.source)licenseFailure('COMMAND_LICENSE_SCOPE_DENIED',403);
   const principal:CommandLicensePrincipal={tenant:identity.tenant,product:identity.product,source:identity.source,keyId:identity.keyId,generation:identity.generation};
   let expired=false,timer:ReturnType<typeof setTimeout>|undefined;
@@ -52,7 +52,11 @@ export function createCommandLicenseRouter(options:CommandLicenseRouterOptions={
     if(!await nonces.claim(authority.bindingId,identity.nonce,now,Math.max(now+330000,(Number(identity.timestamp)+301)*1000)))licenseFailure('COMMAND_LICENSE_REPLAY_DENIED',409);
     assertCurrentAuthority();
     const attempt={assertCurrentAuthority};
-    return kind==='apply'?repository.apply(parseCommandLicenseApplyBody(raw),principal,commandLicenseSha256(raw),clock(),attempt):repository.receipt(parseCommandLicenseReceiptBody(raw),principal,clock(),attempt);
+    if(kind==='receipt')return repository.receipt(parseCommandLicenseReceiptBody(raw),principal,clock(),attempt);
+    const mutation=parseCommandLicenseMutationBody(raw);
+    if(kind==='fence'){if(mutation.schema_version!==COMMAND_LICENSE_TRANSITION_SCHEMA||!['SUSPEND','MIGRATE_PLAN','REACTIVATE','REFUND_REVOKE'].includes(mutation.action)||!repository.fence)return licenseFailure('COMMAND_LICENSE_FENCE_UNAVAILABLE',503);return repository.fence(mutation,principal,commandLicenseSha256(raw),clock(),attempt);}
+    if(mutation.schema_version===COMMAND_LICENSE_TRANSITION_SCHEMA){if(!repository.transition) return licenseFailure('COMMAND_LICENSE_LIFECYCLE_UNAVAILABLE',503);return repository.transition(mutation,principal,commandLicenseSha256(raw),clock(),attempt);}
+    return repository.apply(mutation,principal,commandLicenseSha256(raw),clock(),attempt);
    };
    const data=await Promise.race([work(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>{expired=true;reject(new CommandLicenseError('COMMAND_LICENSE_UNAVAILABLE'));},timeout);})]);
    const current=assertCurrentAuthority();
@@ -62,7 +66,7 @@ export function createCommandLicenseRouter(options:CommandLicenseRouterOptions={
    res.status(200);res.setHeader('Content-Type','application/json; charset=utf-8');res.setHeader('x-fm-command-response-signature',commandLicenseResponseSignature(current.secret,kind,identity.nonce,200,body));res.end(body);
   }finally{if(timer)clearTimeout(timer);}
  })().catch(next);};}
- router.post('/apply',handler('apply'));router.post('/receipt',handler('receipt'));
+ router.post('/apply',handler('apply'));router.post('/receipt',handler('receipt'));router.post('/fence',handler('fence'));
  router.use((error:unknown,_req:Request,res:Response,_next:NextFunction)=>{
   const size=error&&typeof error==='object'&&'type' in error&&error.type==='entity.too.large',known=error instanceof CommandLicenseError||error instanceof CommandLicenseDomainError;
   const code=known?error.code:size?'COMMAND_LICENSE_BODY_TOO_LARGE':'COMMAND_LICENSE_UNAVAILABLE',status=known?error.status:size?413:503;
