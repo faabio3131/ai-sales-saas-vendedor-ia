@@ -54,7 +54,7 @@ export function createCommandLicenseRouter(options:CommandLicenseRouterOptions={
     const attempt={assertCurrentAuthority};
     if(kind==='receipt')return repository.receipt(parseCommandLicenseReceiptBody(raw),principal,clock(),attempt);
     const mutation=parseCommandLicenseMutationBody(raw);
-    if(kind==='fence'){if(mutation.schema_version!==COMMAND_LICENSE_TRANSITION_SCHEMA||mutation.action!=='SUSPEND'||!repository.fence)return licenseFailure('COMMAND_LICENSE_FENCE_UNAVAILABLE',503);return repository.fence(mutation,principal,commandLicenseSha256(raw),clock(),attempt);}
+    if(kind==='fence'){if(mutation.schema_version!==COMMAND_LICENSE_TRANSITION_SCHEMA||!['SUSPEND','MIGRATE_PLAN'].includes(mutation.action)||!repository.fence)return licenseFailure('COMMAND_LICENSE_FENCE_UNAVAILABLE',503);return repository.fence(mutation,principal,commandLicenseSha256(raw),clock(),attempt);}
     if(mutation.schema_version===COMMAND_LICENSE_TRANSITION_SCHEMA){if(!repository.transition) return licenseFailure('COMMAND_LICENSE_LIFECYCLE_UNAVAILABLE',503);return repository.transition(mutation,principal,commandLicenseSha256(raw),clock(),attempt);}
     return repository.apply(mutation,principal,commandLicenseSha256(raw),clock(),attempt);
    };

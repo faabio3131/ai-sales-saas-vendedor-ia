@@ -102,7 +102,7 @@ export class FirestoreCommandLicenseRepository implements CommandLicenseReposito
   * mutually exclusive. A fence is permanent and does not advance revision. */
  async fence(input:CommandLicenseTransitionRequest,principal:CommandLicensePrincipal,bodySha256:string,nowMs:number,attempt?:CommandLicenseAttempt):Promise<CommandLicenseResult>{
   const request=parseCommandLicenseTransitionBody(Buffer.from(JSON.stringify(input),'utf8'));
-  if(request.action!=='SUSPEND'||!licenseSha(bodySha256))return licenseDomainFailure('COMMAND_LICENSE_BODY_INVALID',400);
+  if(!['SUSPEND','MIGRATE_PLAN'].includes(request.action)||!licenseSha(bodySha256))return licenseDomainFailure('COMMAND_LICENSE_BODY_INVALID',400);
   const db=this.database();
   return db.runTransaction(async tx=>{
    const snapshot=await this.snapshot(tx,db,request.scope,request.command_id,null,principal,nowMs,attempt);
@@ -120,11 +120,13 @@ export class FirestoreCommandLicenseRepository implements CommandLicenseReposito
      scope:request.scope,command_id:request.command_id,license_id:request.license_id,body_sha256:bodySha256},principal,now);
     attempt?.assertCurrentAuthority();return result;
    }
-   // Only expired SUSPEND bytes; verify the predecessor, not a fresh payment.
+   // Only expired financial transition bytes; verify the predecessor, not a fresh payment.
    if(!request.financial_reference||now-Date.parse(request.financial_reference.observed_at)<=300000||
      !validLicenseState(snapshot.state)||snapshot.state.licenseId!==request.license_id||
      current.integrity!=='CONSISTENT'||current.revision!==request.expected_revision||current.projection_sha256!==request.expected_projection_sha256||
-     !licensePlanEqual(snapshot.state.planBinding,request.plan_binding))return licenseDomainFailure('COMMAND_LICENSE_FENCE_DENIED');
+     (request.action==='SUSPEND'?request.financial_reference.kind!=='unpaid_verified'||!licensePlanEqual(snapshot.state.planBinding,request.plan_binding):
+       request.financial_reference.kind!=='settled_verified'||licensePlanEqual(snapshot.state.planBinding,request.plan_binding)||
+       request.plan_binding.local_plan_code===snapshot.state.planBinding.local_plan_code))return licenseDomainFailure('COMMAND_LICENSE_FENCE_DENIED');
    const fence:CommandLicenseFenceRecord={schema_version:COMMAND_LICENSE_FENCE_RECORD_SCHEMA,command_id:request.command_id,scope:request.scope,
     body_sha256:bodySha256,license_id:request.license_id,revision:request.revision,expected_revision:request.expected_revision,
     expected_projection_sha256:request.expected_projection_sha256,fenced_at:new Date(now).toISOString(),binding_version:binding.version};

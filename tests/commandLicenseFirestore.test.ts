@@ -218,6 +218,28 @@ describe.skipIf(!enabled)('C04 isolated transactional Firestore receiver',()=>{
   expect(await h.current()).toMatchObject({status:'CANCELLED'});expect(await h.inbox()).toHaveLength(4);
   expect(await h.receipt(h.request)).toMatchObject({receipt:{revision:1},current:{revision:4,integrity:'CONSISTENT'}});
  },60000);
+ it('C06 migration fencing retains old plan and permits exactly one fresh destination command',async()=>{
+  const h=await setup(),first=await h.apply(),at=Date.parse(h.request.period_end)+1;h.setTime(at);
+  await h.repository.configureBinding({...h.config,lifecyclePolicy:lifecyclePolicy()},1,actor);
+  const change=licenseTransition(h.request,first,'MIGRATE_PLAN',at),hash=commandLicenseSha256(JSON.stringify(change));
+  const apply=new FirestoreCommandLicenseRepository(()=>h.db,()=>at+300000);
+  const retire=new FirestoreCommandLicenseRepository(()=>h.db,()=>at+300001);
+  const [application,withdrawal]=await Promise.allSettled([apply.transition(change,h.principal,hash,at+300000),retire.fence(change,h.principal,hash,at+300001)]);
+  expect(withdrawal.status).toBe('fulfilled');
+  if(withdrawal.status!=='fulfilled')throw withdrawal.reason;
+  const inbox=(await h.inbox()).filter(row=>row.command_id===change.command_id);expect(inbox).toHaveLength(1);
+  if(withdrawal.value.outcome==='FENCED'){
+   expect(application.status).toBe('rejected');
+   expect(await h.current()).toMatchObject({planCode:h.request.plan_binding.local_plan_code});
+   await expect(apply.transition(change,h.principal,hash,at+300000)).rejects.toMatchObject({code:'COMMAND_LICENSE_FENCED'});
+   h.setTime(at+300001);const next=licenseTransition(h.request,first,'MIGRATE_PLAN',h.clock());
+   expect(await h.repository.transition(next,h.principal,commandLicenseSha256(JSON.stringify(next)),h.clock())).toMatchObject({outcome:'APPLIED',receipt:{revision:2}});
+  }else{
+   expect(withdrawal.value.outcome).toBe('ALREADY_APPLIED');expect(application.status).toBe('fulfilled');expect(inbox[0]).toEqual(withdrawal.value.receipt);
+  }
+  expect(await h.current()).toMatchObject({planCode:'PREMIUM',periodStart:h.request.period_end});
+  expect((await h.audits()).filter(a=>a.commandId===change.command_id&&['LICENSE_FENCED','LICENSE_APPLIED'].includes(a.event))).toHaveLength(1);
+ },60000);
  it('C06 migration changes the authorized mapping atomically and rejects old binding reuse',async()=>{
   const h=await setup(),first=await h.apply(),at=Date.parse(h.request.period_end)+1;h.setTime(at);
   await h.repository.configureBinding({...h.config,lifecyclePolicy:lifecyclePolicy()},1,actor);
