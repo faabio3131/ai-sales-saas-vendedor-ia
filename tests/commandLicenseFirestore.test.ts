@@ -73,6 +73,34 @@ describe.skipIf(!enabled)('C04 isolated transactional Firestore receiver',()=>{
   const next=licenseTransition(h.request,grant,'SUSPEND',h.clock());
   expect(await h.repository.transition(next,h.principal,commandLicenseSha256(JSON.stringify(next)),h.clock())).toMatchObject({outcome:'APPLIED',receipt:{revision:2}});
  },60000);
+ it('C06 concurrent apply and fence at the proof deadline can commit only one inbox record',async()=>{
+  const h=await setup(),grant=await h.apply(),at=Date.parse(h.request.period_end);
+  await h.repository.configureBinding({...h.config,lifecyclePolicy:lifecyclePolicy()},1,actor);
+  const request=licenseTransition(h.request,grant,'SUSPEND',at),hash=commandLicenseSha256(JSON.stringify(request));
+  // Separate fixed clocks model two in-flight server attempts around the TTL boundary.
+  const apply=new FirestoreCommandLicenseRepository(()=>h.db,()=>at+300000);
+  const retire=new FirestoreCommandLicenseRepository(()=>h.db,()=>at+300001);
+  const [application,withdrawal]=await Promise.allSettled([
+    apply.transition(request,h.principal,hash,at+300000),
+    retire.fence(request,h.principal,hash,at+300001),
+  ]);
+  expect(withdrawal.status).toBe('fulfilled');
+  if(withdrawal.status!=='fulfilled')throw withdrawal.reason;
+  const inbox=(await h.inbox()).filter(row=>row.command_id===request.command_id);
+  expect(inbox).toHaveLength(1);
+  if(withdrawal.value.outcome==='FENCED'){
+   expect(application.status).toBe('rejected');
+   expect(inbox[0]).toMatchObject({schema_version:'atendevendeia.command.license.fence-record.v1',body_sha256:hash});
+   expect(await h.current()).toMatchObject({status:'ACTIVE'});
+   await expect(apply.transition(request,h.principal,hash,at+300000)).rejects.toMatchObject({code:'COMMAND_LICENSE_FENCED'});
+  }else{
+   expect(withdrawal.value.outcome).toBe('ALREADY_APPLIED');
+   expect(application.status).toBe('fulfilled');
+   expect(inbox[0]).toEqual(withdrawal.value.receipt);
+   expect(await h.current()).toMatchObject({status:'PAST_DUE'});
+  }
+  expect((await h.audits()).filter(a=>a.commandId===request.command_id&&['LICENSE_FENCED','LICENSE_APPLIED'].includes(a.event))).toHaveLength(1);
+ },60000);
  it('C06 a committed suspension wins over a later fence and retains its receipt',async()=>{
   const h=await setup(),grant=await h.apply(),at=Date.parse(h.request.period_end);
   await h.repository.configureBinding({...h.config,lifecyclePolicy:lifecyclePolicy()},1,actor);h.setTime(at);
