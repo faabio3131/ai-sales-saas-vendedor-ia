@@ -218,6 +218,29 @@ describe.skipIf(!enabled)('C04 isolated transactional Firestore receiver',()=>{
   expect(await h.current()).toMatchObject({status:'CANCELLED'});expect(await h.inbox()).toHaveLength(4);
   expect(await h.receipt(h.request)).toMatchObject({receipt:{revision:1},current:{revision:4,integrity:'CONSISTENT'}});
  },60000);
+ it.each(['REACTIVATE','REFUND_REVOKE'] as const)('C06 %s fence is durable and never admits a late expired command',async action=>{
+  const h=await setup(),first=await h.apply(),at=Date.parse(h.request.period_end)+1;
+  h.setTime(at);await h.repository.configureBinding({...h.config,lifecyclePolicy:lifecyclePolicy()},1,actor);
+  const hash=(x:unknown)=>commandLicenseSha256(JSON.stringify(x));
+  const suspend=licenseTransition(h.request,first,'SUSPEND',at);
+  let prior=h.request as typeof h.request|typeof suspend,receipt=first;
+  if(action==='REACTIVATE'){receipt=await h.repository.transition(suspend,h.principal,hash(suspend),at);prior=suspend;}
+  const request=licenseTransition(prior,receipt,action,at);
+  await expect(h.repository.fence(request,h.principal,hash(request),at)).rejects.toMatchObject({code:'COMMAND_LICENSE_FENCE_DENIED'});
+  h.setTime(at+300001);
+  const [a,b]=await Promise.all([h.repository.fence(request,h.principal,hash(request),h.clock()),h.repository.fence(request,h.principal,hash(request),h.clock())]);
+  expect(a).toEqual(b);expect(a).toMatchObject({outcome:'FENCED',fence:{command_id:request.command_id,body_sha256:hash(request)}});
+  await expect(h.repository.transition(request,h.principal,hash(request),h.clock())).rejects.toMatchObject({code:'COMMAND_LICENSE_FENCED'});
+  await expect(h.repository.fence(request,h.principal,'b'.repeat(64),h.clock())).rejects.toMatchObject({code:'COMMAND_LICENSE_IDEMPOTENCY_CONFLICT'});
+  expect(await h.current()).toMatchObject({status:action==='REACTIVATE'?'PAST_DUE':'ACTIVE'});
+  const fresh=licenseTransition(prior,receipt,action,h.clock());
+  const applied=await h.repository.transition(fresh,h.principal,hash(fresh),h.clock());
+  expect(applied.outcome).toBe('APPLIED');
+  h.setTime(h.clock()+300001);
+  expect(await h.repository.fence(fresh,h.principal,hash(fresh),h.clock())).toMatchObject({outcome:'ALREADY_APPLIED',receipt:applied.receipt});
+  expect(await h.current()).toMatchObject({status:action==='REACTIVATE'?'ACTIVE':'CANCELLED'});
+  expect((await h.audits()).filter(a=>a.event==='LICENSE_FENCED'&&a.commandId===request.command_id)).toHaveLength(1);
+ },60000);
  it('C06 migration fencing retains old plan and permits exactly one fresh destination command',async()=>{
   const h=await setup(),first=await h.apply(),at=Date.parse(h.request.period_end)+1;h.setTime(at);
   await h.repository.configureBinding({...h.config,lifecyclePolicy:lifecyclePolicy()},1,actor);

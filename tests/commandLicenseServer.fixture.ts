@@ -103,14 +103,14 @@ async function control(message:Record<string,unknown>):Promise<unknown>{
   return {subscription:subscription.data()??null,state:state.data()??null,binding:binding.data()??null,
    receipts:receipts.docs.map(d=>d.data()),adoptions:adoptions.docs.map(d=>d.data()),audit:audit.docs.map(d=>d.data())};
  }
- if(message.action==='authorize_cancellation'||message.action==='authorize_suspension'||message.action==='authorize_migration'){
+ if(message.action==='authorize_cancellation'||message.action==='authorize_suspension'||message.action==='authorize_migration'||message.action==='authorize_reactivation'||message.action==='authorize_refund_revocation'){
   const current=(await db.collection(COMMAND_LICENSE_COLLECTIONS.bindings).doc(tenantId).get()).data();if(!current)fail();
   const {scope,generation,keyIds,expiresAt,planBinding,enabled}=current;
   if(typeof message.policyId!=='string'||!Number.isSafeInteger(message.policyVersion))fail();
   const targets=message.action==='authorize_migration'&&isCommandLicensePlanBinding(message.targetPlanBinding)?[message.targetPlanBinding]:[];
   if(message.action==='authorize_migration'&&!targets.length)fail();
   return repository.configureBinding({scope,generation,keyIds,expiresAt,planBinding,enabled,
-   lifecyclePolicy:{policyId:message.policyId,policyVersion:message.policyVersion as number,actions:[message.action==='authorize_cancellation'?'CANCEL':message.action==='authorize_migration'?'MIGRATE_PLAN':'SUSPEND'],targetPlanBindings:targets}},current.version,actor);
+   lifecyclePolicy:{policyId:message.policyId,policyVersion:message.policyVersion as number,actions:[message.action==='authorize_cancellation'?'CANCEL':message.action==='authorize_migration'?'MIGRATE_PLAN':message.action==='authorize_reactivation'?'REACTIVATE':message.action==='authorize_refund_revocation'?'REFUND_REVOKE':'SUSPEND'],targetPlanBindings:targets}},current.version,actor);
  }
  if(message.action==='revoke_binding'){
   const current=(await db.collection(COMMAND_LICENSE_COLLECTIONS.bindings).doc(tenantId).get()).data();if(!current)fail();
