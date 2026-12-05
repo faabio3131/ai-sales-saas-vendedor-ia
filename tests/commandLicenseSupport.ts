@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {COMMAND_LICENSE_APPLY_SCHEMA,COMMAND_LICENSE_RECEIPT_SCHEMA,commandLicenseSha256,type CommandLicenseApplyRequest,type CommandLicenseReceiptRequest,type CommandLicenseScope,type CommandLicensePlanBinding,type CommandLicensePrincipal} from '../src/command/licenseContract';
+import {COMMAND_LICENSE_TRANSITION_SCHEMA,COMMAND_LICENSE_APPLY_SCHEMA,type CommandLicenseTransitionRequest,type CommandLicenseLifecycleAction,type CommandLicenseResult,COMMAND_LICENSE_RECEIPT_SCHEMA,commandLicenseSha256,type CommandLicenseApplyRequest,type CommandLicenseReceiptRequest,type CommandLicenseScope,type CommandLicensePlanBinding,type CommandLicensePrincipal} from '../src/command/licenseContract';
 import {T12_CATALOG_V1_REFERENCE} from '../src/plans/versionedCatalog';
 import {licenseProjectionFingerprint,type CommandLicenseSnapshot,type CommandLicenseWriteBinding,type CommandLicenseAdoption,type CommandLicenseDecision} from '../src/command/licenseDomain';
 import type {Subscription} from '../src/plans/model';
@@ -23,3 +23,12 @@ export function licenseExtension(request:CommandLicenseApplyRequest,decision:Com
 }
 export function licenseLegacySubscription(scope=licenseScope()):Subscription{return {id:'local_subscription_'+scope.local_tenant_id,tenantId:scope.local_tenant_id,planCode:'PRO',status:'ACTIVE',periodStart:'2026-11-01T00:00:00.000Z',periodEnd:'2026-12-01T00:00:00.000Z',createdAt:'2026-10-31T00:00:00.000Z',updatedAt:'2026-11-01T00:00:00.000Z'};}
 export function licenseAdoption(request:CommandLicenseApplyRequest,subscription:Subscription):CommandLicenseAdoption{return {id:'adoption_'+request.scope.local_tenant_id,scope:request.scope,version:1,state:'APPROVED',licenseId:request.license_id,planBinding:request.plan_binding,expectedProjectionSha256:licenseProjectionFingerprint(subscription),approvedBy:'operator_fixture',approvalReference:'fixture:ADR-018-specific-adoption',approvedAt:'2026-11-30T11:00:00.000Z',expiresAt:'2026-12-01T00:00:00.000Z',consumedByCommandId:null,consumedAt:null};}
+
+export const lifecycleTargetPlan=():CommandLicensePlanBinding=>({...licensePlan(),mapping_id:'mapping_premium_fixture',commercial_plan_code:'ATENDE_PREMIUM_FIXTURE',local_plan_code:'PREMIUM'});
+export const lifecyclePolicy=()=>({policyId:'native_c06_fixture',policyVersion:1,actions:['MIGRATE_PLAN','SUSPEND','CANCEL','REACTIVATE','REFUND_REVOKE'] as CommandLicenseLifecycleAction[],targetPlanBindings:[lifecycleTargetPlan(),licensePlan()]});
+export function licenseTransition(prior:CommandLicenseApplyRequest|CommandLicenseTransitionRequest,result:CommandLicenseResult,action:CommandLicenseLifecycleAction,now:number,extra:Partial<CommandLicenseTransitionRequest>={}):CommandLicenseTransitionRequest{
+ if(!result.receipt)throw Error('Missing transition predecessor receipt');
+ const at=new Date(now).toISOString(),paid=action==='MIGRATE_PLAN'||action==='REACTIVATE';
+ return {schema_version:COMMAND_LICENSE_TRANSITION_SCHEMA,product_code:'ATENDEVENDEIA',command_id:randomUUID(),scope:prior.scope,license_id:prior.license_id,revision:result.receipt.revision+1,expected_revision:result.receipt.revision,expected_projection_sha256:result.receipt.projection_sha256,action,plan_binding:action==='MIGRATE_PLAN'?lifecycleTargetPlan():prior.plan_binding,
+ period_start:paid?prior.period_end:prior.period_start,period_end:paid?'2027-01-01T00:00:00.000Z':prior.period_end,effective_at:paid?prior.period_end:at,decision_id:'decision_'+randomUUID(),policy_id:'native_c06_fixture',policy_version:1,approval_reference:'contract:fixture-approved',consent_reference:action==='SUSPEND'||action==='REFUND_REVOKE'?null:'customer:fixture-consent',financial_reference:action==='CANCEL'?null:{kind:action==='SUSPEND'?'unpaid_verified':action==='REFUND_REVOKE'?'reversed_verified':'settled_verified',invoice_id:'invoice_'+randomUUID(),observation_id:'observation_'+randomUUID(),observed_at:at},...extra};
+}
