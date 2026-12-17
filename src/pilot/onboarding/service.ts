@@ -111,7 +111,7 @@ export class PilotRegistrationService{
   if(!record){add('OWNER_DRAFT',false,'Missing real, tenant-scoped onboarding record.');
    return {checks,catalogVersion,profileVersion};}
   const d=record.data,a=d.address,m=d.menu,f=d.fulfillment;
-  // Settings may be staged for any business vertical. T08 *pilot* approval
+  // Settings may be staged for all business verticals. T08 *pilot* approval
   // still applies only to the Food Service Pack; sector packs ship later.
   add('PILOT_FOOD_SERVICE_VERTICAL',(d.vertical??'FOOD_SERVICE')==='FOOD_SERVICE',
    'Other sectors may save tenant settings; their production pilot requires a separately certified vertical pack.');

@@ -80,3 +80,6 @@ O primeiro POST tenant-scoped retornou `500` porque o objeto de catálogo podia 
 OP-020 — Firebase/Auth/Firestore Real Activation: VALIDADO EXTERNAMENTE / FECHADO OPERACIONALMENTE.
 
 Este fechamento não declara piloto comercial validado, não ativa flags de release e não substitui gates futuros de hardening, observabilidade, menor privilégio IAM ou validação comercial.
+## Acesso ao readiness na candidata de hardening
+
+O probe `GET /api/operations/firebase-readiness` exige sessão de aplicativo válida e seleção de tenant autorizado por `x-tenant-id`. Use `GET /api/health` para a verificação pública de saúde do processo.

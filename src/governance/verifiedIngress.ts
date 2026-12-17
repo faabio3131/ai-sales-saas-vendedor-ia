@@ -13,7 +13,7 @@ import {deny} from './validation';
 /** Private server-side hook for a signature-verified provider envelope.
  * Not mounted as a public endpoint. T08 owns genuine WhatsApp webhook routing
  * (phone-number-id to tenant/unit) and external credential homologation.
- * The authenticated channel verifier must run before any trust record is written. */
+ * The authenticated channel verifier must run before writing trust records. */
 export class VerifiedCommercialChannelIngress {
  constructor(private readonly channel:ChannelService,
   private readonly conversations:ConversationRepository,

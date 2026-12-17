@@ -48,7 +48,7 @@ export function createApiRouter(): Router {
   router.use('/auth', createAuthRouter());
   router.get('/health', healthCheckHandler);
   router.get('/runtime/firebase-web', firebaseWebRuntimeConfigHandler);
-  router.get('/operations/firebase-readiness', (req, res, next) => {
+  router.get('/operations/firebase-readiness', authenticationMiddleware, tenantAuthorizationMiddleware, (req, res, next) => {
     firebaseRealReadinessHandler(req, res).catch(next);
   });
   router.get('/operations/ai-readiness', authenticationMiddleware, tenantAuthorizationMiddleware, (req, res, next) => {

@@ -48,7 +48,7 @@ export function getVersionedPlanDefinition(reference:PlanCatalogReference,code:P
 /** Legacy subscriptions omit every Command selector until explicit adoption.
  * C04 subscriptions must carry both the source marker and exact catalogue ref.
  * Foreign or incomplete metadata is never silently reinterpreted as legacy.
- * Overrides may repeat canonical values but cannot add or change any limit. */
+ * Overrides may repeat canonical values but cannot add or change limits. */
 export function resolveSubscriptionPlan(subscription:Subscription):PlanDefinition{
  if(!object(subscription)||!codes.includes(subscription.planCode))return invalid();
  if(Object.hasOwn(subscription,'commandCatalog')||Object.hasOwn(subscription,'commandLicense'))return invalid();
