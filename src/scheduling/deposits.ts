@@ -44,7 +44,7 @@ export class BookingDepositService{
   const providerId=a.providerId===undefined?undefined:id(a.providerId);
   this.live(s);
   const hash=digest(['DEPOSIT_PIX',bid,v,providerId??null]);
-  // Replays never call a provider. Persist claim before any external side effect.
+  // Replays never call a provider. Persist claim before the first external side effect.
   const replay=await this.store.transact(s,async tx=>{
    const r=await tx.receipt(key);
    if(!r)return null;

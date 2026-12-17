@@ -164,7 +164,7 @@ export class OrderPaymentService {
     const record=reserved.payment;
     if(authority){
       try{
-        // Revalidate after durable reservation, before any PSP creation.
+        // Revalidate after durable reservation, before creating a PSP charge.
         if(ONLINE.has(input.method))requirePilotLiveFeature('ONLINE_PAYMENT_CREATE',scope.tenantId,unitId);
         await authority.beforeDispatch(record);
       }catch{

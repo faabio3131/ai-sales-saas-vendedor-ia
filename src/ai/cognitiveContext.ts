@@ -48,7 +48,7 @@ export function redactCommercialText(input: string): string {
   for (const [regex, replacement] of REDACTION) value = value.replace(regex, replacement);
   return value;
 }
-/** Recursively remove credential-bearing fields before any external model or S2S call. */
+/** Recursively remove credential-bearing fields before external model or S2S calls. */
 function sanitizeUnknown(value:unknown,depth=0):unknown {
   if(depth>8)throw new Error('Cognitive input nesting limit.');
   if(value===undefined)return null; // JSON arrays preserve slots as null; object keys are omitted below.

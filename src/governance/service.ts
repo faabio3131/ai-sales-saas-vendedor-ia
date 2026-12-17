@@ -74,7 +74,7 @@ export class GovernedAutonomyService{
   if(!a)deny('AUTONOMY_APPROVAL_NOT_FOUND','NOT_FOUND');
   return a;
  }
- /** Reconcile a human operator's own command without redispatching any tool. */
+ /** Reconcile a human operator's own command without redispatching tools. */
  async receipt(ctx:TenantContext,unitId:string,idempotencyKey:string):Promise<ToolReceipt>{
   const s=this.scope(ctx,unitId);
   if(!ID.test(idempotencyKey))deny('AUTONOMY_IDEMPOTENCY_INVALID','VALIDATION');
@@ -89,7 +89,7 @@ export class GovernedAutonomyService{
   if(command.tool==='RECOVERY_PREPARE'&&
      !['OWNER','ADMIN','MANAGER','ATTENDANT'].includes(ctx.role??''))
    deny('AUTONOMY_RECOVERY_ROLE_DENIED');
-  // A committed receipt wins over any later state/policy changes: retrying a
+  // A committed receipt wins over later state/policy changes: retrying a
   // confirmed order or payment never creates a second operation.
   const previous=await this.store.getReceipt(s.tenantId,s.unitId,command.idempotencyKey);
   if(previous){

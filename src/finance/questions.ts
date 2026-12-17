@@ -111,7 +111,7 @@ export class FinanceQuestionService {
     invalid('FINANCE_QUESTION_FORBIDDEN');
   let metric=deriveMetric(text);
   let bootstrap:FinanceSnapshot|undefined;
-  // The AI may ONLY choose a deterministic metric name. Never send any
+  // The AI may ONLY choose a deterministic metric name. Never send
   // financial records or trust narrative/amounts from its model response.
   if(!metric&&this.ai){
    bootstrap=await this.financial.snapshot(context,unitId,{period:'day'});

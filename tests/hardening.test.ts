@@ -14,11 +14,44 @@ describe('BLK-180 Hardening', () => {
   it('applies security headers', () => {
     const { headers, response } = responseMock();
     const next = vi.fn();
-    securityHeaders({} as Request, response, next as unknown as NextFunction);
+    securityHeaders({ path: '/api/health' } as Request, response, next as unknown as NextFunction);
     expect(headers.get('X-Content-Type-Options')).toBe('nosniff');
     expect(headers.get('X-Frame-Options')).toBe('DENY');
     expect(headers.get('Referrer-Policy')).toBe('no-referrer');
+    expect(headers.get('Content-Security-Policy')).toBe("default-src 'none'; frame-ancestors 'none'");
+    expect(headers.has('Strict-Transport-Security')).toBe(false);
     expect(next).toHaveBeenCalledOnce();
+  });
+
+  it.each([{ secure: true }, { headers: { 'x-forwarded-proto': 'https' } }])(
+    'sets HSTS over HTTPS without applying the API policy to the portal',
+    (transport) => {
+      const { headers, response } = responseMock();
+      securityHeaders({ path: '/', ...transport } as unknown as Request, response, vi.fn());
+      expect(headers.get('Strict-Transport-Security')).toBe('max-age=31536000; includeSubDomains');
+      expect(headers.has('Content-Security-Policy')).toBe(false);
+    },
+  );
+
+  it('keeps FIFO order on access and removes expired entries at the boundary', () => {
+    let clock = 1000;
+    const limiter = createRateLimiter({ max: 1, maxBuckets: 2, windowMs: 1000, now: () => clock });
+    const request = (ip: string) => {
+      const next = vi.fn();
+      limiter({ ip } as Request, responseMock().response, next);
+      return next.mock.calls[0][0];
+    };
+
+    expect(request('192.0.2.1')).toBeUndefined();
+    clock = 1100;
+    expect(request('192.0.2.2')).toBeUndefined();
+    expect(request('192.0.2.1')).toMatchObject({ code: 'RATE_LIMIT_EXCEEDED' });
+    expect(request('192.0.2.3')).toBeUndefined();
+    expect(request('192.0.2.2')).toMatchObject({ code: 'RATE_LIMIT_EXCEEDED' });
+    expect(request('192.0.2.1')).toBeUndefined();
+    clock = 2100;
+    expect(request('192.0.2.4')).toBeUndefined();
+    expect(request('192.0.2.1')).toBeUndefined();
   });
 
   it('preserves valid request id and generates one when absent', () => {

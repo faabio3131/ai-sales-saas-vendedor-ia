@@ -144,7 +144,7 @@ export class HorizontalFinanceService{
  }
 }
 function metricOf(text:string):HorizontalMetric{
- // Allowlisted intent only: no model call, no data sent to any LLM.
+ // Allowlisted intent only: no model call, no data sent to LLMs.
  if(/\b(lucro|margem|saldo|imposto|tributo|despesa|senha|token|credencial|cpf|cvv|outra empresa|outro tenant|vendas|vendi|faturamento|a receber)\b/.test(text))
   return fail('FINANCE_METRIC_NOT_AVAILABLE','VALIDATION');
  const found:HorizontalMetric[]=[];

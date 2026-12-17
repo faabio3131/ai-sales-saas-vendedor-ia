@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 const root = fs.realpathSync(fileURLToPath(new URL('../', import.meta.url)));
 const manifestFile = 'patches/firestore-9.4.1-transaction-read.json';
 const expectedId = 'firestore-9.4.1-transaction-read';
+const upstreamIssue = 'https://github.com/googleapis/google-cloud-node/issues/9693';
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 
 function check(condition, message) {
@@ -86,6 +87,11 @@ function atomicReplace(file, before, after) {
 function run(mode) {
   const manifest = readJson(checkedFile(root, manifestFile));
   check(manifest.schemaVersion === 2 && manifest.id === expectedId, 'Unexpected patch manifest');
+  check(
+    manifest.source?.kind === 'repository-maintained-source-patch' &&
+      manifest.source.issueUrl === upstreamIssue && manifest.source.packageUrl === manifest.package?.resolved,
+    'Unexpected Firestore patch provenance',
+  );
   check(manifest.package?.name === '@google-cloud/firestore' && manifest.package.version === '9.4.1', 'Unexpected patched package');
   check(manifest.target?.file === 'build/src/index.js', 'Unexpected patched source file');
   check(manifest.patch?.file === `patches/${expectedId}.patch`, 'Unexpected patch artifact');
@@ -148,7 +154,7 @@ function run(mode) {
     }
     checkHash(fs.readFileSync(target), record.target.afterSha256, `installed Firestore source: ${record.target.file}`);
   }
-  const report = { event: 'FIRESTORE_TRANSPORT_PATCH', action, id: manifest.id, package: `${manifest.package.name}@${manifest.package.version}`, sha256: manifest.target.afterSha256, settlementSha256: manifest.settlement.target.afterSha256 };
+  const report = { event: 'FIRESTORE_TRANSPORT_PATCH', action, id: manifest.id, issueUrl: upstreamIssue, package: `${manifest.package.name}@${manifest.package.version}`, sha256: manifest.target.afterSha256, settlementSha256: manifest.settlement.target.afterSha256 };
   console.log(JSON.stringify(report));
   return report;
 }
